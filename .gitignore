@@ -1,0 +1,31 @@
+# Local configuration and secrets
+config.yaml
+config.*.yaml
+!config.example.yaml
+.env
+.env.*
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.uv-cache/
+.coverage
+htmlcov/
+logs/
+
+# Frontend and build outputs
+node_modules/
+frontend/dist/
+frontend/coverage/
+backend/app/web/static/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

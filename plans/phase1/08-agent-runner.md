@@ -1,0 +1,324 @@
+# Phase 1 / Plan 08：LangChain Agent Middleware 与 Runner 集成
+
+> 状态：Planned  
+> 依赖：
+> - Plan 02 共享契约、裁决项和 LangChain Spike
+> - PostgreSQL ORM/Repository/Migration Plan 已完成
+> - Plan 06 Provider Adapter、Context Builder 和 Fake Model
+> - Plan 07 Tool Registry、Executor、Ordered Coordinator 和 Fake Tool
+> 可并行项：可与 HTTP API、Redis/SSE Transport 和前端 UI 并行；本 Plan 自己实现 TaskRegistry，并使用 Fake EventSink，不等待 Redis 实现  
+> 独占路径：
+> - `backend/app/agent/factory.py`
+> - `backend/app/agent/middleware/**`
+> - `backend/app/agent/runner.py`
+> - `backend/app/services/task_registry.py`
+> - `backend/app/services/loop_recovery.py`
+> - `backend/tests/agent/test_agent_runner_integration.py`
+> - `backend/tests/agent/test_agent_runner_failures.py`
+> - `backend/tests/services/test_task_registry.py`
+> - `backend/tests/services/test_loop_recovery.py`
+
+## 1. 目标
+
+使用真实 `langchain.agents.create_agent`、真实 PostgreSQL Repository 和应用 Middleware 跑通完整 Agent Loop，但用 Fake Model、Fake Tool 和 Fake EventSink 隔离外部系统。
+
+本 Plan 要证明最关键的一致性闭环：
+
+```text
+模型流式输出
+→ 完整 assistant Message 提交 PostgreSQL
+→ Tool 严格顺序执行
+→ Tool Message 提交 PostgreSQL
+→ 下一次模型调用
+→ 最终 assistant 与 Conversation idle 原子提交
+```
+
+同时固定 Runner 是唯一 EventSink 写入者、未完成 delta 不落 PostgreSQL、可恢复 Tool 失败能够继续，以及致命错误会保留已完成历史并补齐悬空 Tool Call。本 Plan 还实现进程内 `TaskRegistry` 和使用真实 PostgreSQL 的启动修复。
+
+本 Plan 不接 HTTP，不连接 Redis，不使用真实 LLM。
+
+## 2. 输入与冻结契约
+
+### 2.1 输入
+
+- Plan 02：
+  - 全部共享 DTO/Protocol。
+  - `AgentLoopLauncher` 和 `AgentLoopLaunchRequest`。
+  - 已确认的 Completion ID、EventSink 故障、`[DONE]` 和流 API 契约。
+  - `create_agent` Middleware/stream 实测轨迹。
+- PostgreSQL Plan：
+  - Conversation/Message ORM。
+  - Message Repository 和事务 API。
+  - Conversation 行锁、`sequence_no` 分配、final+idle 原子提交、fail-and-repair。
+- Plan 06：
+  - Context Builder。
+  - 生产/Fake `ChatModelAdapter`。
+  - Scripted Streaming `BaseChatModel`。
+- Plan 07：
+  - Registry、Executor、Ordered Coordinator。
+  - Fake Tools。
+
+### 2.2 Factory 契约
+
+`AgentFactory` 只负责组合：
+
+```text
+BaseChatModel
++ LangChain BaseTools
++ system_prompt
++ application middleware
+→ create_agent(...)
+```
+
+约束：
+
+- 不包含 HTTP、Redis、数据库会话创建或 Task 创建逻辑。
+- Phase 1 不传 Checkpointer/Store，不手写 `StateGraph`。
+- Middleware 顺序显式、稳定并由集成测试固定。
+
+### 2.3 Middleware 契约
+
+至少实现：
+
+1. **Message Persistence Middleware**
+   - 使用完整 `AIMessage` 作为持久化事实，不使用 Runner 自己聚合的 delta 代替。
+   - 有 Tool Calls：先提交完整 assistant，再允许任何 Tool 执行。
+   - 无 Tool Calls：在同一事务中提交最终 assistant 并把 Conversation 置为 `idle`。
+   - 提交成功后才通过 Runtime Stream Writer 发出内部 `message.persisted`。
+
+2. **Tool Execution Middleware**
+   - 在完整 assistant Tool Calls 已注册后进入 Ordered Coordinator。
+   - Tool 真正开始前发内部 `tool.started`。
+   - 成功或可恢复失败均先提交唯一 Tool Message。
+   - 提交成功后依次发内部 `message.persisted`、`tool.completed` 或 `tool.failed`。
+   - 只有完成持久化后才把 `ToolMessage` 返回 Agent State。
+
+3. **Limit Middleware**
+   - 限制模型调用次数和 Tool Call 总数。
+   - 对外只产生应用稳定错误码，不依赖 LangChain 异常文本。
+
+Middleware 不得调用 EventSink/Redis；只能写 Runtime custom stream。
+
+### 2.4 Runner 契约
+
+Runner：
+
+- 从真实 PostgreSQL 加载上下文。
+- 创建模型、Tool snapshot 和 Agent。
+- 消费 Plan 02 已验证的 `messages/updates/custom` 流。
+- 把 Provider-neutral chunk/internal event/终态交给唯一 EventSink。
+- 使用可注入 Clock 与 Completion ID Factory，保证测试确定性。
+- 维护 Loop 开始、成功、致命失败和终态修复。
+- 不把 LangChain/LangGraph 内部状态或技术执行 ID暴露为业务实体。
+
+Runner 不持久化流式占位 assistant。完整 Message 的落库时机由 Middleware 保证。
+
+### 2.5 EventSink 测试契约
+
+本 Plan 使用 `FakeEventSink`：
+
+- 只在内存中追加 `OutboundStreamEvent`。
+- 返回确定性的伪 Stream ID。
+- 可配置在第 N 次 append 失败。
+- 记录精确顺序，不做 Redis/SSE 文本序列化。
+
+EventSink 失败行为必须严格遵循 Plan 02 已裁决策略；不得在本 Plan 另选语义。
+
+### 2.6 TaskRegistry 与恢复契约
+
+`TaskRegistry` 实现 Plan 02 的 `AgentLoopLauncher`，并以 `conversation_id` 为唯一 Key：
+
+- 使用 `asyncio.create_task()` 启动 Runner。
+- 同一 Conversation 已有活动 Task 时返回稳定 busy 错误，不能覆盖旧 Task。
+- Registry 持有 Task 强引用，并在 done callback 中清理。
+- HTTP 请求协程的完成/取消不传播到后台 Task；该行为通过 Launcher 边界保证，而不是依赖 FastAPI 对象。
+- shutdown 可以取消并等待本进程内未完成 Task。
+- Task 未捕获异常必须进入 Runner fatal boundary，不能只留在 callback 日志中。
+
+`LoopRecoveryService` 使用真实 PostgreSQL：
+
+- 应用启动时把遗留 `agent_status=running` 的 Conversation 修复为 `failed/server_restarted`。
+- 对已持久化但缺少匹配 Tool Message 的 Tool Call，只补写缺失的脱敏终止 Tool Message。
+- 修复只处理数据库历史，不尝试从 Redis 或 LangGraph state 恢复执行。
+- 重复运行恢复服务必须幂等。
+
+## 3. 明确交付物
+
+- `agent/factory.py`
+  - 基于 `create_agent` 的唯一构建入口。
+- `agent/middleware/message_persistence.py`
+- `agent/middleware/tool_execution.py`
+- `agent/middleware/limits.py`
+- `agent/middleware/__init__.py`
+- `agent/runner.py`
+  - Agent Loop 编排、流消费、唯一 EventSink 写入、终态与错误修复。
+- `services/task_registry.py`
+  - `AgentLoopLauncher` 的进程内实现、强引用、去重、done cleanup 与 shutdown。
+- `services/loop_recovery.py`
+  - 遗留 running Conversation 和悬空 Tool Call 的启动修复。
+- 使用真实 PostgreSQL 的集成测试：
+  - 成功多轮 Tool Loop。
+  - 多 Tool 严格顺序。
+  - 可恢复 Tool 失败。
+  - 模型/Tool/Middleware/限制致命失败。
+  - EventSink 故障。
+  - provider_state 保存恢复。
+- TaskRegistry 和 Loop Recovery 的自动化测试。
+- Fake EventSink 仅放在本 Plan 的测试模块或现有共享测试路径中，不新增 Redis 依赖。
+
+## 4. 实施步骤
+
+1. 确认 PostgreSQL 测试环境：
+   - 必须是 PostgreSQL，不得用 SQLite 代替。
+   - 执行真实 Alembic migration 或项目统一测试数据库初始化。
+   - 每个测试隔离数据，不能依赖执行顺序。
+2. 实现 Factory，严格使用 Plan 02 验证过的 `create_agent` 参数和 Middleware 顺序。
+3. 实现 Message Persistence Middleware：
+   - 从完整 `AIMessage` 提取标准内容、Tool Calls 和 Provider State。
+   - 使用真实 Repository 分配 `sequence_no`。
+   - 中间 assistant 提交后再发内部事件。
+   - 最终 assistant 与 `idle` 原子提交。
+4. 实现 Tool Execution Middleware：
+   - 使用 Plan 07 Ordered Coordinator 和 Executor。
+   - 对每个 Tool Call 形成且只形成一个 Tool Message。
+   - 可恢复错误形成脱敏 Tool Message 后继续 Agent。
+5. 实现 Limit Middleware，并对内置 Middleware 做 Adapter，避免异常文本进入稳定错误码。
+6. 实现 Runner：
+   - 写 loop started。
+   - 加载 Context、构造 model/tools/agent。
+   - 消费实际多模式异步流。
+   - 只把标准化的 Provider-neutral 输出交给 Fake EventSink。
+   - 成功后输出 message persisted、loop completed 和按契约决定的 `[DONE]`。
+7. 实现 fatal boundary：
+   - 不保存当前未完成 assistant delta。
+   - 保留此前已提交 assistant/tool Message。
+   - 查询已持久化但缺失结果的 Tool Calls。
+   - 按原数组顺序补写唯一、脱敏的终止 Tool Message。
+   - 把 Conversation 更新为 `failed` 并发出 loop failed。
+8. 添加所有成功/失败集成场景，断言 PostgreSQL 和 Fake EventSink 的双重轨迹。
+9. 实现 `TaskRegistry`：
+   - 实现冻结的 `AgentLoopLauncher`。
+   - 按 Conversation 去重并持有强引用。
+   - done callback 获取异常并完成清理。
+   - shutdown 显式取消和等待。
+10. 实现 `LoopRecoveryService`，用真实 PostgreSQL 验证 `server_restarted` 修复、Tool Result 补齐和重复执行幂等。
+
+## 5. 禁止越界
+
+- 不实现 FastAPI Endpoint、HTTP Schema、认证依赖或 SPA。
+- 不连接 Redis，不实现 Redis Stream、SSE frame、EventSource、游标或 heartbeat。
+- 不使用真实 OpenAI、DeepSeek、Qwen 或其他模型。
+- 不创建 Worker 或队列；TaskRegistry 仅管理当前 Python 进程内的 asyncio Task。
+- 不添加 Checkpointer、Store、Permission Mode、Hook、Memory 或上下文摘要。
+- 不注册待办、产物、OpenSandbox 或其他业务 Tool。
+- 不手写 `StateGraph`。
+- 不引入 Run、Execution 或 ToolCall 数据库表/API。
+- 不修改 PostgreSQL 模型/Repository、Plan 02 契约、Plan 06/07 实现；发现缺口时先报告给主 Agent。
+- 不修改 `SPEC.md`、全局依赖或独占路径之外的文件。
+
+## 6. 自动化验证
+
+### 6.1 Targeted
+
+测试前启动项目约定的 PostgreSQL 测试服务，然后执行：
+
+```bash
+uv run pytest backend/tests/agent/test_agent_runner_integration.py -q
+uv run pytest backend/tests/agent/test_agent_runner_failures.py -q
+uv run pytest backend/tests/services/test_task_registry.py -q
+uv run pytest backend/tests/services/test_loop_recovery.py -q
+```
+
+必须使用：
+
+- 真实 PostgreSQL。
+- Fake Streaming Model/Adapter。
+- Fake Tool。
+- Fake EventSink。
+
+不得使用：
+
+- SQLite。
+- Redis。
+- HTTP TestClient。
+- 真实 LLM 或任何外部网络。
+
+至少验证以下精确成功轨迹：
+
+```text
+loop.started
+model chunk(s) with fragmented tool_calls
+assistant committed
+message.persisted
+tool.started
+tool executed
+tool message committed
+message.persisted
+tool.completed
+second model call
+final text chunk(s)
+final assistant + conversation idle committed atomically
+message.persisted
+loop.completed
+[DONE] according to the frozen contract
+```
+
+至少验证以下失败轨迹：
+
+- Tool 参数错误 → 错误 Tool Message → tool.failed → 模型继续。
+- Tool timeout/超大输出按冻结分类处理。
+- 第二次模型调用失败时，之前 assistant/tool 保留，当前 delta 不落库。
+- 已持久化 Tool Call 尚无 Tool Message 时，fatal repair 只补缺失结果。
+- 模型调用或 Tool Call 达到限制时 Conversation 进入 `failed`。
+- EventSink 第 N 次失败时遵循 Plan 02 的 degraded/fatal 裁决，PostgreSQL 不产生伪 Message。
+- Provider 私有状态可以供下一次模型调用恢复，但 Fake EventSink 中完全不可见。
+- 同一 Conversation 不能在 TaskRegistry 中启动两个 Task。
+- Launcher 调用方结束不会取消后台 Task；done callback 会观察异常并移除强引用。
+- shutdown 会取消并等待所有未完成 Task。
+- startup recovery 把遗留 `running` 修复为 `failed/server_restarted`，只补缺失 Tool Message，重复运行不产生重复数据。
+
+### 6.2 Full regression
+
+```bash
+uv run pytest backend/tests -q
+uv run ruff check backend
+uv run mypy backend/app
+```
+
+全量测试仍必须保持无真实 LLM 网络访问。若项目有统一 PostgreSQL 测试脚本，优先使用该脚本并报告实际命令。
+
+## 7. 验收清单
+
+- [ ] 使用真实 `create_agent`，没有手写 `StateGraph`。
+- [ ] 集成测试使用真实 PostgreSQL，而不是 SQLite。
+- [ ] 模型、Tool 和 EventSink 全部为 Fake，未访问真实 LLM/Redis/HTTP。
+- [ ] 完整 assistant 总是在任何 Tool 副作用前提交。
+- [ ] 每个 Tool Message 总是在返回 Agent State/下一次模型调用前提交。
+- [ ] 多 Tool 严格按数组 index 执行并各自产生唯一 Tool Message。
+- [ ] 最终 assistant 与 Conversation `idle` 原子提交。
+- [ ] 未完成 delta 从不写入 PostgreSQL。
+- [ ] 可恢复 Tool 错误后 Agent 可以继续。
+- [ ] fatal repair 保留已完成历史并只补齐缺失 Tool Result。
+- [ ] Runner 是唯一 EventSink 调用者。
+- [ ] Middleware/Tool/Provider 不接触 EventSink。
+- [ ] Provider State 不进入 Fake EventSink 或公开事件 DTO。
+- [ ] Completion ID、EventSink 故障和 `[DONE]` 行为符合 Plan 02 冻结契约。
+- [ ] TaskRegistry 实现 `AgentLoopLauncher`，按 Conversation 去重并正确管理 Task 生命周期。
+- [ ] Loop Recovery 使用真实 PostgreSQL 通过 startup repair 与幂等测试。
+- [ ] targeted/full regression、Ruff、mypy 均通过。
+
+## 8. 交接说明
+
+交接给 HTTP 和 Redis/SSE Plan 时必须提供：
+
+- `AgentRunner.run(...)` 的稳定调用签名及所需依赖。
+- EventSink 接收到的全部 `OutboundStreamEvent` 类型和顺序。
+- Fake EventSink 的测试轨迹。
+- 成功、可恢复失败、致命失败三种 PostgreSQL 最终状态。
+- Runner 如何接受可注入 Clock、Completion ID Factory 和 Execution Context。
+- `AgentLoopLauncher`/TaskRegistry 的稳定调用方式、busy 错误和 shutdown 方法。
+- `LoopRecoveryService` 的 lifespan 调用时机和幂等保证。
+- 哪些异常已映射为稳定应用错误码。
+- targeted/full regression 的实际命令和结果。
+
+Redis/SSE 实现只需替换 EventSink Port，不得重新解释 Agent 生命周期；HTTP 只负责原子创建 user Message、将 Conversation 置为 `running` 并调用本 Plan 的 `AgentLoopLauncher`，不得复制 Agent Loop。

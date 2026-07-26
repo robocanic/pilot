@@ -1,0 +1,55 @@
+application:
+  environment: development
+  debug: true
+  base_url: http://127.0.0.1:8000
+  dev_auth_enabled: true
+  dev_user_id: 1
+  spa_dist_dir: backend/app/web/static
+
+database:
+  url: postgresql+asyncpg://harness:harness@127.0.0.1:5432/cloud_harness
+
+redis:
+  url: redis://127.0.0.1:6379/0
+
+logging:
+  level: INFO
+  format: "%(asctime)s %(levelname)-8s %(name)s %(message)s"
+  date_format: "%Y-%m-%d %H:%M:%S"
+  outputs:
+    - console
+  colors:
+    DEBUG: bright_black
+    INFO: green
+    WARNING: yellow
+    ERROR: red
+    CRITICAL: bright_red
+  file:
+    path: logs/pilot.log
+    max_bytes: 10485760
+    backup_count: 5
+
+llm:
+  provider: openai_chat_completions
+  compatibility_profile: custom
+  model: replace-with-model-name
+  base_url: https://example.invalid/v1
+  api_key: replace-with-provider-api-key
+  request_timeout_seconds: 60
+  max_retries: 2
+
+agent:
+  max_active_loops_per_user: 4
+  max_model_calls_per_loop: 12
+  max_tool_calls_per_loop: 24
+  max_message_length: 32768
+  context_message_limit: 200
+
+tool:
+  timeout_seconds: 60
+  max_output_bytes: 1048576
+
+sse:
+  heartbeat_seconds: 15
+  event_ttl_seconds: 86400
+  stream_maxlen: 10000

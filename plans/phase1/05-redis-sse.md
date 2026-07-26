@@ -1,0 +1,192 @@
+# Plan 05：Redis Streams 与可续接 SSE
+
+## 状态与边界
+
+- **状态**：Pending
+- **依赖**：
+  - Plan 01 与 Plan 02 已完成，Redis 配置、`AgentEventSink`、公开 SSE Schema 和 golden fixtures 已冻结。
+  - 基础后端工程、异步 Redis 客户端和测试配置已经可用。
+  - P02 已冻结 `ConversationStreamAccessPort`；本 Plan 使用 Fake 实现按 `conversation_id + user_id` 校验归属并读取 `agent_status`，不等待 P03/P04。
+  - `OpenAIChatCompletionChunk`、`HarnessEventEnvelope` 及共享 SSE fixtures 已由契约负责人冻结。
+- **可并行项**：
+  - 可与 Agent、Provider、Tool 执行实现并行；本 Plan 使用 Fake Event Producer，不等待真实 Agent。
+  - 可与 Plan 09、Plan 10 并行；双方只共享只读契约和 fixtures。
+- **独占路径**：
+  - `backend/app/services/streaming.py`
+  - `backend/app/api/v1/events.py`
+  - `backend/tests/unit/test_streaming*.py`
+  - `backend/tests/integration/test_sse*.py`
+  - 若需测试支持，仅限 `backend/tests/support/streaming/**`
+- **共享路径规则**：不得直接修改 `schemas/sse.py`、Conversation Repository、Agent Runner、应用总路由或配置总表。缺少依赖注入或路由注册时，在交接中列出，由最终接线 Plan 处理。
+
+## 目标
+
+实现 Conversation 维度的临时 Redis Stream 和 GET SSE 订阅端点，使 Agent 协程与浏览器连接解耦，并满足：
+
+- 浏览器断开不会取消事件生产者。
+- 页面刷新或网络重连后可以从最后 Redis Stream ID 之后续读。
+- 同一事件允许至少一次交付，客户端可以按事件 ID 实现等效一次展示。
+- 后端重启不恢复 Agent Loop；Redis 不是 PostgreSQL Message 的事实来源。
+
+本 Plan 不运行 LangChain Agent。测试通过 Fake Event Producer 按共享 golden fixture 写入事件。
+
+## 输入与冻结契约
+
+以下内容视为冻结输入，不得在本 Plan 中自行改名或扩展：
+
+- Redis Key：`conversation:{conversation_id}:events`。
+- Redis Stream ID 直接作为 SSE `id`；必须按 `<milliseconds>-<sequence>` 两段整数比较，禁止字符串字典序比较。
+- Redis Entry 至少包含：
+  - `event`：空字符串表示 EventSource 默认 `message`；否则为 `harness.*`。
+  - `data`：已经通过冻结 Schema 校验的 UTF-8 JSON，或终止标记 `[DONE]`。
+- 默认 `message` 的 JSON `data` 是标准 `chat.completion.chunk`；JSON 内 `id` 是 Completion ID，与 SSE `id` 无关。
+- Harness 事件使用 `event: harness.*` 和 `HarnessEventEnvelope(schema_version=1, ...)`。
+- 支持事件：
+  - `harness.loop.started`
+  - `harness.message.persisted`
+  - `harness.tool.started`
+  - `harness.tool.completed`
+  - `harness.tool.failed`
+  - `harness.loop.completed`
+  - `harness.loop.failed`
+  - `harness.stream.reset`
+- 一个成功 Agent Loop 只产生一次 `data: [DONE]`；中间 `finish_reason=tool_calls` 不产生 `[DONE]`。
+- 游标来源为查询参数 `after` 和请求头 `Last-Event-ID`：
+  - 两者均合法时选择更新者。
+  - 只有一个合法值时使用该值。
+  - 均无合法值时使用 `0-0`。
+  - 续读是排他的，不得重新返回等于游标的记录。
+- 每次新 Agent Loop 开始前由上游 Runner 清理旧 Stream；本服务只提供清理能力，不自行判断何时开始新 Loop。
+- 每次 `XADD` 后刷新 TTL，并使用近似 `MAXLEN`。
+- XREAD 阻塞时间必须短于 heartbeat 周期；空闲输出 `: ping` comment。
+- 在读取 Redis 前必须先完成用户归属校验。
+- Conversation 已不为 `running` 且事件已消费完时正常关闭。
+- 游标早于最早可用事件、运行期间 Stream 丢失，或终态 Conversation 的 Stream 不存在时，发送一次 `harness.stream.reset` 后关闭。
+- 共享 fixtures 位于契约 Plan 指定的 `contracts/phase1/` 下。本 Plan 只能读取，不能复制出另一套或改写。
+
+如果上述任一 Schema 或 fixture 缺失、相互冲突，停止实现对应部分并向契约负责人提交阻塞项；不得创造第二套临时协议。
+
+## 明确交付物
+
+1. `RedisAgentEventSink`，实现 P02 冻结的 `AgentEventSink.append`，并且是生产代码中唯一执行 Redis `XADD` 的 Adapter。
+2. `ConversationEventStore` 或等价的 SSE 读取/维护窄接口：
+   - `read_after`
+   - `clear`
+   - `refresh_ttl`
+   - `first_id` / 判断游标是否已被裁剪所需的最小查询
+3. Redis 实现：
+   - 单次 `XADD`。
+   - 近似 `MAXLEN`。
+   - 每次 append 后刷新 TTL。
+   - 阻塞 `XREAD` 和连接取消处理。
+4. Redis Stream ID 值对象或集中式解析/比较函数。
+5. SSE wire serializer：
+   - 默认 message 不写 `event:`。
+   - Harness event 显式写 `event:`。
+   - 每条数据正确写 `id:`、`data:` 和空行。
+   - heartbeat 不携带业务事件 ID。
+6. `GET /api/v1/conversations/{id}/events` 的独立 APIRouter，可供应用总路由接入。
+7. Fake Event Producer，能够把共享 `.sse` fixture 转换为 Redis entries，或使用同源结构化 fixture 逐条写入。
+8. 单元测试和使用真实 Redis 的集成测试。
+
+## 实施步骤
+
+1. **核对契约**
+   - 找到唯一的 SSE Pydantic Schema 和共享 fixtures。
+   - 用 Schema 解析所有 JSON fixture，确认没有 `provider_state`、密钥、DSN 或堆栈。
+2. **实现游标**
+   - 严格解析 Redis Stream ID。
+   - 覆盖非法、负数、缺段、超长和字典序陷阱。
+3. **实现 Event Store**
+   - Key 必须由已校验的十进制字符串 Conversation ID 构造。
+   - append 后设置 TTL；MAXLEN 使用配置值。
+   - `read_after` 返回有序、不可变的事件记录。
+4. **实现 SSE 生成器**
+   - 首次进入先鉴权，再检查 Stream/Conversation 状态。
+   - 循环执行短于 heartbeat 的 XREAD。
+   - 区分“暂时没有新事件”和“Stream 已丢失/游标已被裁剪”。
+   - 捕获客户端取消，仅结束当前生成器，不触碰 Agent Task Registry。
+5. **实现 API Router**
+   - 校验并选择 `after` 与 `Last-Event-ID`。
+   - 返回 `text/event-stream`。
+   - 设置 `Cache-Control: no-cache`，并添加关闭代理 buffering 所需的响应头。
+6. **建立 Fake Producer 测试路径**
+   - 使用固定 ID、Completion ID、时间戳和 Tool Call ID。
+   - 可以在任意 fixture checkpoint 暂停，以测试断开和续接。
+7. **完成自动化测试**
+   - 单元测试负责游标和 wire serializer。
+   - 集成测试必须连接真实 Redis，覆盖 XADD/XREAD/TTL/MAXLEN/重连。
+8. **输出接线说明**
+   - 明确总路由需要 include 的 router。
+   - 明确 Agent Runner 应调用的 append/clear 接口。
+   - 明确需要注入的 Redis、Conversation Reader 和配置项。
+
+## 禁止越界
+
+- 不实现或修改 LangChain Agent、Provider Adapter、Tool、Message 持久化和 Task Registry。
+- 不从 LLM HTTP 响应直接向浏览器转发 SSE。
+- 不允许 Middleware、Tool 或 Provider 直接操作 Redis；最终生产写入者仍只能是 Agent Runner。
+- 不创建 Run、Execution、Checkpoint 数据表或 API。
+- 不把 delta 写入 PostgreSQL。
+- 不增加 Worker、任务队列、多副本租约或后端重启恢复。
+- 不使用 `fakeredis` 作为集成验证结论；可以用于局部纯单元测试，但真实 Redis 测试不可省略。
+- 不修改冻结 Schema 或 fixtures 来迁就实现。
+- 不在本 Plan 中接入应用总路由、静态文件路由或 Docker 打包。
+
+## 自动化验证
+
+### Targeted
+
+准备一个真实 Redis，并通过独立测试 DB 或专用 Key 前缀隔离：
+
+```powershell
+$env:TEST_REDIS_URL = "redis://127.0.0.1:6379/15"
+uv run pytest backend/tests/unit/test_streaming*.py backend/tests/integration/test_sse*.py
+```
+
+必须自动覆盖：
+
+- Redis ID 数值比较和非法输入。
+- wire 格式、默认 message 与 named event。
+- `after` 排他续读。
+- `after` 与 `Last-Event-ID` 选择更新游标。
+- 断开后 Fake Producer 继续向 Redis 写入。
+- 重连只返回后续事件。
+- heartbeat 不进入业务 reducer。
+- TTL 刷新与 MAXLEN 裁剪。
+- 游标落后、Stream 丢失和终态无 Stream 时只发送一次 reset。
+- 跨用户访问在读取 Redis 前返回 `404`。
+- `[DONE]` 只有一次。
+
+### Full regression
+
+```powershell
+uv run pytest backend/tests
+```
+
+若完整测试需要尚未完成的 Agent 模块，可暂时标记为“上游未接线”，但本 Plan 的 targeted tests 必须全部通过，且不得以跳过真实 Redis 测试作为交付。
+
+## 验收清单
+
+- [ ] Fake Producer 不依赖 LangChain，也能完整重放 happy-path fixture。
+- [ ] `RedisAgentEventSink` 实现冻结 Port，生产代码中没有第二个直接 `XADD` 路径。
+- [ ] SSE 事件来自 Redis Stream，不绑定事件生产请求。
+- [ ] 刷新/重连可以从最后事件 ID 之后恢复。
+- [ ] 客户端断开不会取消生产者。
+- [ ] 默认 message 和 `harness.*` wire 格式符合冻结契约。
+- [ ] Redis Cursor 与 Completion ID 始终独立。
+- [ ] TTL、MAXLEN、heartbeat 和 reset 行为均有真实 Redis 测试。
+- [ ] SSE data 不包含 `provider_state`、Secret、DSN 或内部堆栈。
+- [ ] 未修改独占路径之外的业务文件。
+
+## 交接说明
+
+交接时必须提供：
+
+- 实际修改文件清单。
+- Targeted 与 full regression 的命令和结果。
+- Router 导出符号、Event Store 接口以及依赖注入示例。
+- Agent Runner 接入 append/clear 所需的最小调用说明。
+- 尚未接入的共享路径清单，不得自行抢改。
+- 对共享 fixtures 的覆盖矩阵。
+- 任何协议歧义必须作为契约阻塞项列出，不能隐藏在实现默认值中。
