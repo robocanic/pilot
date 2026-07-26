@@ -35,6 +35,7 @@ from backend.app.services import (
     LoopRecoveryService,
     TaskRegistry,
 )
+from backend.app.web import configure_spa
 from fastapi import FastAPI
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -145,6 +146,7 @@ def create_app(
         debug=resolved_settings.application.debug,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
+        swagger_ui_oauth2_redirect_url="/api/docs/oauth2-redirect",
         redoc_url=None,
         lifespan=application_lifespan,
     )
@@ -176,6 +178,10 @@ def create_app(
         route_prefix="",
     )
     app.include_router(build_api_router(events_router=events_router))
+    configure_spa(
+        app,
+        distribution_directory=resolved_settings.application.spa_dist_dir,
+    )
     return app
 
 

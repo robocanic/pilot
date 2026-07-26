@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-- **状态**：Pending
+- **状态**：Completed
 - **依赖**：
   - 后端 System、Conversation、Message、SSE Router 均已通过各自 targeted tests。
   - Agent Runner、Fake Streaming `BaseChatModel`、Fake LangChain Tool 和测试专用暂停门闩已交付。
@@ -217,19 +217,19 @@ docker build -t pilot-phase1:test .
 
 ## 验收清单
 
-- [ ] Vite 开发环境仅代理 `/api`。
-- [ ] FastAPI 正确提供 SPA、深链和静态资源。
-- [ ] 任意未知 `/api/*` 都是 JSON `404`。
-- [ ] 最终产物只有一个应用镜像，且不包含 Node runtime。
-- [ ] Uvicorn 明确为单 worker。
-- [ ] Compose 仅包含 Phase 1 依赖。
-- [ ] E2E 使用 Fake Model/Fake Tool，不访问真实 LLM。
-- [ ] 刷新发生在可控暂停点，不使用固定 sleep。
-- [ ] 刷新后从最后 Redis ID 继续，Fake Tool 仅执行一次。
-- [ ] 收到 Loop 成功终态和唯一 `[DONE]`。
-- [ ] 再刷新后只从 PostgreSQL 加载严格有序的一组 Message。
-- [ ] 生产应用不存在测试控制路由。
-- [ ] 未以接线名义新增业务功能。
+- [x] Vite 开发环境仅代理 `/api`。
+- [x] FastAPI 正确提供 SPA、深链和静态资源。
+- [x] 任意未知 `/api/*` 都是 JSON `404`。
+- [x] 最终产物只有一个应用镜像，且不包含 Node runtime。
+- [x] Uvicorn 明确为单 worker。
+- [x] Compose 仅包含 Phase 1 依赖。
+- [x] E2E 使用 Fake Model/Fake Tool，不访问真实 LLM。
+- [x] 刷新发生在可控暂停点，不使用固定 sleep。
+- [x] 刷新后从最后 Redis ID 继续，Fake Tool 仅执行一次。
+- [x] 收到 Loop 成功终态和唯一 `[DONE]`。
+- [x] 再刷新后只从 PostgreSQL 加载严格有序的一组 Message。
+- [x] 生产应用不存在测试控制路由。
+- [x] 未以接线名义新增业务功能。
 
 ## 交接说明
 
@@ -243,3 +243,70 @@ docker build -t pilot-phase1:test .
 - 所有 dependency override 与生产隔离方式。
 - 若仍有失败，按文件所有权明确退回具体上游 Plan；P12 不接管业务缺陷。
 
+## 实施结果
+
+> 完成日期：2026-07-26
+> 镜像：`pilot-phase1:test`
+> 运行形态：单 FastAPI/Uvicorn 进程，`workers=1`
+
+### 生产接线与打包
+
+- `frontend/vite.config.ts` 的开发服务器只代理 `/api`，生产资源基址为 `/`。
+- FastAPI 先注册 API Router 和 `/api` JSON fallback，再挂载 SPA。`/`、`/c/:id` 和
+  hashed asset 正常返回；缺失资源保持 `404`；未知 `/api/*` 的 GET、POST、TRACE 均为
+  JSON `404`，已知 API 的错误方法保持统一 JSON `405`。
+- `python -m backend.app.web.initialize` 在 migration 后通过
+  `UserRepository.ensure_dev_user()` 幂等初始化开发身份；应用启动本身不隐式创建用户。
+- Dockerfile 使用 Node/pnpm frozen 前端构建、uv frozen Python 依赖构建和 Python-only
+  runtime。最终容器以 UID 10001 运行，不包含 Node/npm，默认 CMD 依次执行 migration、
+  开发用户初始化和单 worker Uvicorn。
+- Compose 仅包含 app、PostgreSQL、Redis，三者均有 healthcheck；应用 readiness 检查使用
+  `/api/v1/health/ready`。
+
+### E2E 与隔离
+
+- 测试应用只在 `backend/tests/e2e_support` 中通过显式
+  `AgentRuntimeComponents` 注入 Fake Streaming Model 和 Fake Tool。生产
+  `create_app()` 的路由表没有任何 `/_test` 路由。
+- Model 在最终回复首个 chunk 后通过 `asyncio.Event` 暂停。Playwright 观察到临时文本和
+  sessionStorage Redis cursor 后刷新，确认新 SSE 请求携带该 cursor，再调用测试专用
+  release 端点；没有 fixed sleep 或 `waitForTimeout`。
+- 实测刷新续接 cursor 为真实 Redis Stream ID；Fake Tool 调用次数为 1，Model 调用次数为
+  2，最终 HTTP Message 角色严格为 `user → assistant → tool → assistant`，SSE 只有一个
+  `[DONE]`，公开响应不含 `provider_state`，再次刷新后没有重复临时消息或 Tool 卡片。
+
+### 实际验证
+
+```text
+uv run pytest -q
+# 176 passed in 34.63s
+
+pnpm --dir frontend test
+# 12 files, 46 tests passed
+
+pnpm --dir frontend typecheck
+# passed
+
+pnpm --dir frontend build
+# passed, 1737 modules
+
+playwright test --config frontend/e2e/playwright.config.ts
+# 1 passed in 5.0s（主 Agent 复跑）
+
+docker compose config --quiet
+# passed
+
+docker build \
+  --build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:22-alpine \
+  --build-arg PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim \
+  -t pilot-phase1:test .
+# passed
+```
+
+镜像 smoke 实测 `/`、`/c/123`、hashed JavaScript asset、
+`/api/v1/health/live`、`/api/v1/health/ready` 均为 `200`，
+`/api/does-not-exist` 为 JSON `404`。容器验证 Node/npm 不存在，且临时 smoke 容器已删除。
+
+本机 Docker daemon 配置的 `registry.docker-cn.com` 对默认 Docker Hub 镜像返回 EOF。
+Dockerfile 默认仍使用官方 `node`/`python` 镜像；本次通过等价的 Public ECR 官方镜像缓存
+覆盖构建参数完成真实构建、容器检查和 smoke，没有修改用户的 Docker daemon 配置。

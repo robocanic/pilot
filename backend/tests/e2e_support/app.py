@@ -1,0 +1,355 @@
+"""Runnable, test-only Phase 1 app with deterministic model barriers."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import cast, override
+
+from backend.app.agent import AgentExecutionContext
+from backend.app.agent.factory import AgentFactory
+from backend.app.agent.runner import SystemClock
+from backend.app.agent.tools import ToolDefinition, ToolOutput, ToolRegistry
+from backend.app.api import UUIDCompletionIdFactory
+from backend.app.core.config import (
+    AgentSettings,
+    AppEnvironment,
+    ApplicationSettings,
+    DatabaseSettings,
+    LLMCompatibilityProfile,
+    LLMProvider,
+    LLMSettings,
+    LogColor,
+    LoggingFileSettings,
+    LoggingSettings,
+    LogLevel,
+    LogOutput,
+    RedisSettings,
+    Settings,
+    SSESettings,
+    ToolSettings,
+)
+from backend.app.db import (
+    AsyncSessionFactory,
+    UserRepository,
+    session_scope,
+)
+from backend.app.main import AgentRuntimeComponents, create_app
+from backend.tests.fakes.llm import (
+    FakeChatModelAdapter,
+    ScriptedStep,
+    ScriptedStreamingChatModel,
+    ScriptedTextResponse,
+    ScriptedToolCall,
+    ScriptedToolResponse,
+)
+from backend.tests.fakes.tools import FakeToolArguments
+from fastapi import APIRouter, FastAPI
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.messages import BaseMessage
+from langchain_core.outputs import ChatGenerationChunk
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    PostgresDsn,
+    PrivateAttr,
+    RedisDsn,
+    SecretStr,
+)
+from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+
+_DEFAULT_DATABASE_URL = (
+    "postgresql+asyncpg://harness:harness@127.0.0.1:5432/cloud_harness_test"
+)
+_DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/13"
+
+
+class E2EScenarioState:
+    """Observable test state; never registered by the production app factory."""
+
+    def __init__(self) -> None:
+        self.final_chunk_paused = asyncio.Event()
+        self.release_final_chunk = asyncio.Event()
+        self.tool_completed = asyncio.Event()
+        self.tool_call_count = 0
+        self.model: BarrierStreamingChatModel | None = None
+
+    def reset(self) -> None:
+        self.final_chunk_paused.clear()
+        self.release_final_chunk.clear()
+        self.tool_completed.clear()
+        self.tool_call_count = 0
+
+
+class BarrierStreamingChatModel(ScriptedStreamingChatModel):
+    """Pause after publishing the first chunk of the final model response."""
+
+    _scenario: E2EScenarioState = PrivateAttr()
+    _paused: bool = PrivateAttr(default=False)
+
+    def __init__(
+        self,
+        *,
+        script: tuple[ScriptedStep, ...],
+        scenario: E2EScenarioState,
+    ) -> None:
+        super().__init__(script=script)
+        self._scenario = scenario
+
+    @override
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: object,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        async for chunk in super()._astream(
+            messages,
+            stop=stop,
+            run_manager=run_manager,
+            **kwargs,
+        ):
+            yield chunk
+            if self.call_count == 2 and not self._paused:
+                self._paused = True
+                self._scenario.final_chunk_paused.set()
+                await self._scenario.release_final_chunk.wait()
+
+
+class E2EScenarioStatus(BaseModel):
+    """Narrow response returned by the browser-test control route."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    final_chunk_paused: bool
+    final_chunk_released: bool
+    tool_completed: bool
+    tool_call_count: int
+    model_call_count: int
+
+
+def create_e2e_app() -> FastAPI:
+    """Build the production wiring with explicit no-network test dependencies."""
+    settings = _settings()
+    _require_test_database(str(settings.database.url))
+    scenario = E2EScenarioState()
+    registry = ToolRegistry(
+        default_timeout_seconds=settings.tool.timeout_seconds,
+        default_max_output_bytes=settings.tool.max_output_bytes,
+    )
+    registry.register(_scenario_tool(scenario))
+    model = BarrierStreamingChatModel(
+        script=(
+            ScriptedToolResponse(
+                message_id="e2e-tool-response",
+                calls=(
+                    ScriptedToolCall(
+                        id="call-e2e-echo",
+                        name="echo",
+                        argument_fragments=('{"value":', '"browser"}'),
+                    ),
+                ),
+            ),
+            ScriptedTextResponse(
+                message_id="e2e-final-response",
+                chunks=("Final answer ", "after refresh."),
+            ),
+        ),
+        scenario=scenario,
+    )
+    scenario.model = model
+    runtime = AgentRuntimeComponents(
+        provider_adapter=FakeChatModelAdapter(model),
+        tool_registry=registry,
+        tool_executor=registry.executor,
+        completion_id_factory=UUIDCompletionIdFactory(),
+        clock=SystemClock(),
+        agent_factory=AgentFactory(),
+    )
+    application = create_app(settings, agent_runtime=runtime)
+    application.state.e2e_scenario = scenario
+    _install_test_lifespan(application, scenario)
+    _install_control_routes(application, scenario)
+    return application
+
+
+def _scenario_tool(scenario: E2EScenarioState) -> ToolDefinition:
+    async def execute(
+        arguments: BaseModel,
+        context: AgentExecutionContext,
+    ) -> ToolOutput:
+        del context
+        parsed = FakeToolArguments.model_validate(arguments)
+        scenario.tool_call_count += 1
+        scenario.tool_completed.set()
+        return ToolOutput(root={"echo": parsed.value})
+
+    return ToolDefinition(
+        name="echo",
+        description="Return the supplied deterministic browser-test value.",
+        args_schema=FakeToolArguments,
+        handler=execute,
+    )
+
+
+def _install_test_lifespan(
+    application: FastAPI,
+    scenario: E2EScenarioState,
+) -> None:
+    production_lifespan = application.router.lifespan_context
+
+    @asynccontextmanager
+    async def e2e_lifespan(active_app: FastAPI) -> AsyncIterator[None]:
+        scenario.reset()
+        await _reset_test_data(active_app)
+        async with production_lifespan(active_app):
+            yield
+
+    application.router.lifespan_context = e2e_lifespan
+
+
+async def _reset_test_data(application: FastAPI) -> None:
+    session_factory = cast(
+        AsyncSessionFactory,
+        application.state.session_factory,
+    )
+    settings = cast(Settings, application.state.settings)
+    user_id = settings.application.dev_user_id
+    if user_id is None:
+        raise RuntimeError("The E2E application requires a development user")
+    async with session_scope(session_factory) as session:
+        await session.execute(
+            text(
+                "TRUNCATE TABLE messages, conversations, users "
+                "RESTART IDENTITY CASCADE"
+            )
+        )
+        await UserRepository(session).ensure_dev_user(
+            user_id=user_id,
+            display_name="Playwright User",
+        )
+    redis = cast(Redis, application.state.redis)
+    await redis.flushdb()
+
+
+def _install_control_routes(
+    application: FastAPI,
+    scenario: E2EScenarioState,
+) -> None:
+    router = APIRouter(prefix="/_test/e2e", tags=["test-only"])
+
+    @router.get("/status", response_model=E2EScenarioStatus)
+    async def get_status() -> E2EScenarioStatus:
+        model = scenario.model
+        return E2EScenarioStatus(
+            final_chunk_paused=scenario.final_chunk_paused.is_set(),
+            final_chunk_released=scenario.release_final_chunk.is_set(),
+            tool_completed=scenario.tool_completed.is_set(),
+            tool_call_count=scenario.tool_call_count,
+            model_call_count=0 if model is None else model.call_count,
+        )
+
+    @router.post("/release", response_model=E2EScenarioStatus)
+    async def release_final_chunk() -> E2EScenarioStatus:
+        scenario.release_final_chunk.set()
+        return await get_status()
+
+    # The production app may already end with an SPA fallback. Test routes must
+    # be matched before it, while remaining entirely absent from create_app().
+    for route in reversed(router.routes):
+        application.router.routes.insert(0, route)
+
+
+def _require_test_database(url: str) -> None:
+    database_name = make_url(url).database or ""
+    if "test" not in database_name.lower():
+        raise RuntimeError("PILOT_E2E_DATABASE_URL must name a dedicated test database")
+
+
+def _settings() -> Settings:
+    return Settings(
+        application=ApplicationSettings(
+            environment=AppEnvironment.TEST,
+            debug=False,
+            base_url=AnyHttpUrl(
+                os.environ.get(
+                    "PILOT_E2E_BASE_URL",
+                    "http://127.0.0.1:8012",
+                )
+            ),
+            dev_auth_enabled=True,
+            dev_user_id=1,
+            spa_dist_dir=Path(
+                os.environ.get(
+                    "PILOT_E2E_SPA_DIST_DIR",
+                    "backend/app/web/static",
+                )
+            ),
+        ),
+        database=DatabaseSettings(
+            url=PostgresDsn(
+                os.environ.get(
+                    "PILOT_E2E_DATABASE_URL",
+                    _DEFAULT_DATABASE_URL,
+                )
+            )
+        ),
+        redis=RedisSettings(
+            url=RedisDsn(
+                os.environ.get(
+                    "PILOT_E2E_REDIS_URL",
+                    _DEFAULT_REDIS_URL,
+                )
+            )
+        ),
+        logging=LoggingSettings(
+            level=LogLevel.INFO,
+            format="%(levelname)s %(message)s",
+            date_format="%Y-%m-%d %H:%M:%S",
+            outputs=frozenset({LogOutput.CONSOLE}),
+            colors={
+                LogLevel.DEBUG: LogColor.BRIGHT_BLACK,
+                LogLevel.INFO: LogColor.GREEN,
+                LogLevel.WARNING: LogColor.YELLOW,
+                LogLevel.ERROR: LogColor.RED,
+                LogLevel.CRITICAL: LogColor.BRIGHT_RED,
+            },
+            file=LoggingFileSettings(
+                path=Path("logs/e2e.log"),
+                max_bytes=1_048_576,
+                backup_count=1,
+            ),
+        ),
+        llm=LLMSettings(
+            provider=LLMProvider.OPENAI_CHAT_COMPLETIONS,
+            compatibility_profile=LLMCompatibilityProfile.CUSTOM,
+            model="e2e-fake-model",
+            base_url=AnyHttpUrl("https://example.invalid/v1"),
+            api_key=SecretStr("e2e-test-placeholder"),
+            request_timeout_seconds=10,
+            max_retries=0,
+        ),
+        agent=AgentSettings(
+            max_active_loops_per_user=1,
+            max_model_calls_per_loop=4,
+            max_tool_calls_per_loop=2,
+            max_message_length=32_768,
+            context_message_limit=200,
+        ),
+        tool=ToolSettings(
+            timeout_seconds=10,
+            max_output_bytes=1_048_576,
+        ),
+        sse=SSESettings(
+            heartbeat_seconds=1,
+            event_ttl_seconds=3_600,
+            stream_maxlen=1_000,
+        ),
+    )
