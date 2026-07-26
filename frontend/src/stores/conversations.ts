@@ -1,0 +1,124 @@
+import { defineStore } from "pinia";
+
+import { type ApiClient, ApiError, apiClient } from "@/api";
+import type {
+  AgentStatus,
+  ConversationCreate,
+  ConversationResponse,
+  ConversationSummary,
+  ConversationUpdate,
+  EntityId,
+  OpaqueCursor,
+} from "@/types";
+
+type ConversationState = {
+  items: ConversationSummary[];
+  current: ConversationResponse | null;
+  nextCursor: OpaqueCursor | null;
+  loading: boolean;
+  error: string | null;
+};
+
+export const useConversationStore = defineStore("conversations", {
+  state: (): ConversationState => ({
+    items: [],
+    current: null,
+    nextCursor: null,
+    loading: false,
+    error: null,
+  }),
+  getters: {
+    currentId: (state): EntityId | null => state.current?.id ?? null,
+    inputEnabled: (state): boolean => state.current?.agent_status !== "running",
+  },
+  actions: {
+    async loadInitial(client: ApiClient = apiClient): Promise<void> {
+      this.loading = true;
+      this.error = null;
+      try {
+        const result = await client.listConversations();
+        this.items = [...result.items];
+        this.nextCursor = result.next_cursor;
+      } catch (error: unknown) {
+        this.error = mapStoreError(error, "Unable to load conversations.");
+        throw error;
+      } finally {
+        this.loading = false;
+      }
+    },
+    async loadMore(client: ApiClient = apiClient): Promise<void> {
+      if (this.nextCursor === null || this.loading) {
+        return;
+      }
+      this.loading = true;
+      this.error = null;
+      try {
+        const result = await client.listConversations({ cursor: this.nextCursor });
+        const known = new Set(this.items.map((item) => item.id));
+        this.items.push(...result.items.filter((item) => !known.has(item.id)));
+        this.nextCursor = result.next_cursor;
+      } catch (error: unknown) {
+        this.error = mapStoreError(error, "Unable to load more conversations.");
+        throw error;
+      } finally {
+        this.loading = false;
+      }
+    },
+    async create(
+      input: ConversationCreate = {},
+      client: ApiClient = apiClient,
+    ): Promise<ConversationResponse> {
+      const conversation = await client.createConversation(input);
+      this.upsert(conversation);
+      this.current = conversation;
+      return conversation;
+    },
+    async select(
+      conversationId: EntityId,
+      client: ApiClient = apiClient,
+    ): Promise<ConversationResponse> {
+      const conversation = await client.getConversation(conversationId);
+      this.current = conversation;
+      this.upsert(conversation);
+      return conversation;
+    },
+    async rename(
+      conversationId: EntityId,
+      input: ConversationUpdate,
+      client: ApiClient = apiClient,
+    ): Promise<ConversationResponse> {
+      const conversation = await client.updateConversation(conversationId, input);
+      this.upsert(conversation);
+      if (this.current?.id === conversationId) {
+        this.current = conversation;
+      }
+      return conversation;
+    },
+    async remove(conversationId: EntityId, client: ApiClient = apiClient): Promise<void> {
+      await client.deleteConversation(conversationId);
+      this.items = this.items.filter((item) => item.id !== conversationId);
+      if (this.current?.id === conversationId) {
+        this.current = null;
+      }
+    },
+    upsert(conversation: ConversationSummary): void {
+      this.items = [
+        conversation,
+        ...this.items.filter((item) => item.id !== conversation.id),
+      ];
+    },
+    setAgentStatus(status: AgentStatus): void {
+      if (this.current === null) {
+        return;
+      }
+      this.current = { ...this.current, agent_status: status };
+      this.items = this.items.map((item) =>
+        item.id === this.current?.id ? { ...item, agent_status: status } : item,
+      );
+    },
+  },
+});
+
+function mapStoreError(error: unknown, fallback: string): string {
+  return error instanceof ApiError ? error.message : fallback;
+}

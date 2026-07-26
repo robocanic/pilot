@@ -1,0 +1,32 @@
+{
+  "name": "@cloud-harness/frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "vue-tsc --noEmit -p tsconfig.app.json && vite build",
+    "dev": "vite",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.node.json"
+  },
+  "dependencies": {
+    "dompurify": "3.4.12",
+    "element-plus": "2.14.3",
+    "markdown-it": "14.3.0",
+    "pinia": "4.0.2",
+    "vue": "3.5.40",
+    "vue-element-plus-x": "2.0.3",
+    "vue-router": "5.2.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.0",
+    "@types/node": "26.1.1",
+    "@vitejs/plugin-vue": "6.0.8",
+    "@vue/tsconfig": "0.8.1",
+    "typescript": "5.9.3",
+    "vite": "8.1.5",
+    "vitest": "4.1.10",
+    "vue-tsc": "3.3.8"
+  }
+}

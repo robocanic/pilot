@@ -20,6 +20,7 @@ logs/
 
 # Frontend and build outputs
 node_modules/
+.pnpm-store/
 frontend/dist/
 frontend/coverage/
 backend/app/web/static/

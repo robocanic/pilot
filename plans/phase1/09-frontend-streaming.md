@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-- **状态**：Pending
+- **状态**：Completed
 - **依赖**：
   - Plan 01 与 Plan 02 已完成；前端技术选型、HTTP/SSE 公共契约和 golden fixtures 已通过 Review。
   - HTTP OpenAPI、SSE JSON Schema、事件顺序和共享 fixtures 已冻结。
@@ -188,15 +188,15 @@ pnpm --dir frontend build
 
 ## 验收清单
 
-- [ ] HTTP、SSE 和 snapshot 均有窄而明确的类型边界。
-- [ ] 所有 SSE reducer 测试使用共享 fixtures 与 Fake EventSource。
-- [ ] 多轮模型调用、Tool Call 分片和 Tool 状态正确聚合。
-- [ ] 事件按 Redis ID 去重，至少一次交付不造成重复展示。
-- [ ] 页面刷新所需快照包含游标及其对应完整临时状态。
-- [ ] reset、completed、failed 的状态转换可重复、幂等。
-- [ ] Store 与 Element-Plus-X、DOM 组件完全解耦。
-- [ ] `provider_state` 未进入 API 类型、Store、snapshot 或日志。
-- [ ] 未修改独占路径之外的业务文件。
+- [x] HTTP、SSE 和 snapshot 均有窄而明确的类型边界。
+- [x] 所有 SSE reducer 测试使用共享 fixtures 与 Fake EventSource。
+- [x] 多轮模型调用、Tool Call 分片和 Tool 状态正确聚合。
+- [x] 事件按 Redis ID 去重，至少一次交付不造成重复展示。
+- [x] 页面刷新所需快照包含游标及其对应完整临时状态。
+- [x] reset、completed、failed 的状态转换可重复、幂等。
+- [x] Store 与 Element-Plus-X、DOM 组件完全解耦。
+- [x] `provider_state` 未进入 API 类型、Store、snapshot 或日志。
+- [x] 未修改独占路径之外的业务文件。
 
 ## 交接说明
 
@@ -210,3 +210,102 @@ pnpm --dir frontend build
 - 已覆盖 fixture 矩阵。
 - 尚需最终接线的 Vite proxy、真实 API base URL 和应用入口事项。
 - 任何上游契约问题单独列出，不在前端以兼容分支长期保留。
+
+## 实施结果与交接
+
+> 完成日期：2026-07-26
+> Node：24.14.0
+> pnpm：11.11.0
+> 结果：P09 targeted、全量测试、严格类型检查和生产构建均通过
+
+### 工程与依赖
+
+- 建立唯一前端 workspace：根 `pnpm-workspace.yaml`、根 `pnpm-lock.yaml` 和
+  `frontend/package.json`。
+- 生产依赖锁定为 Vue 3.5.40、Pinia 4.0.2、Vue Router 5.2.0、Element Plus
+  2.14.3、vue-element-plus-x 2.0.3、markdown-it 14.3.0、DOMPurify 3.4.12。
+- 开发依赖锁定为 Vite 8.1.5、Vitest 4.1.10、TypeScript 5.9.3、vue-tsc 3.3.8、
+  `@vitejs/plugin-vue` 6.0.8、`@playwright/test` 1.62.0、`@types/node` 26.1.1。
+- TypeScript 应用、测试和 Node 配置均启用 `strict` 与
+  `noUncheckedIndexedAccess`；外部 HTTP/SSE/snapshot 数据全部先作为 `unknown`
+  再经运行时 parser 收窄。
+- `.pnpm-store/` 已加入根 `.gitignore`，本地依赖缓存不进入版本控制。
+- `frontend/src/main.ts` 只提供可构建的 Pinia/Vue 空入口；P09 未实现页面、Router、
+  组件、Markdown 或 Element-Plus-X wrapper。
+
+### Transport 与 snapshot 接口
+
+- HTTP：`ApiClient` 通过显式 `BaseHttpTransport` 注入；生产使用
+  `BrowserHttpTransport`。所有 URL 固定在 `/api/v1`，统一解析成功 DTO 与
+  `ErrorEnvelope`，`POST messages` 严格要求 `202`。
+- SSE：`EventStreamClient` 通过 `BaseEventSourceFactory` /
+  `BaseEventSourceConnection` 注入；生产使用 `BrowserEventSourceFactory`，
+  测试使用 `FakeEventSourceFactory`。连接形式为
+  `/api/v1/conversations/{id}/events?after=<redis-stream-id>`。
+- Redis Stream ID 与 Completion ID 使用不同的 branded 类型；Entity ID 保持十进制
+  `string`。
+- Snapshot：`StreamSnapshotRepository` 通过 `BaseSnapshotStorage` 注入；生产使用
+  `SessionSnapshotStorage`。Key 为
+  `cloud-harness:stream:v1:{user_id}:{conversation_id}`。
+- Snapshot schema_version 为 1，包含 `conversation_id`、`request_message_id`、
+  `last_event_id`、`seen_event_ids`、全部 `streaming_messages`、Tool 展示状态、
+  `phase`、`error`、`loop_completed` 和 `received_done`。版本、结构或 request
+  Message 不匹配时删除；reset 和成功 `[DONE]` 清理后，同一事件处理不会再次保存。
+
+### Store 公共接口
+
+| Store | State / getters | Actions |
+| --- | --- | --- |
+| `sessionStore` | `user`、`config`、`loading`、`error`；`isReady` | `load`、`clear` |
+| `conversationStore` | `items`、`current`、`nextCursor`、`loading`、`error`；`currentId`、`inputEnabled` | `loadInitial`、`loadMore`、`create`、`select`、`rename`、`remove`、`upsert`、`setAgentStatus` |
+| `messageStore` | `byConversation`、加载/错误状态；`forConversation`、`latestUserMessageId` | `loadAll`、`acceptUserMessage`、`acceptPersistedMessage`、`upsert`、`clear` |
+| `conversationStreamStore` | `stream`、`connectionState`、`transportError`；`isRunning`、`inputEnabled` | `submitMessage`、`start`、`resume`、`open`、`consume`、`stop` |
+
+P10 优先通过 `useConversationStreaming()` 使用 `messages`、`inputEnabled`、`send`、
+`selectConversation` 和 `disconnect`，不直接接触 EventSource。测试目录中的
+`createFakeStoreHarness()` 展示了如何创建隔离 Pinia 和四个 Store；Fake
+EventSource、HTTP transport、snapshot storage 也全部只位于测试目录。
+
+### Reducer 与 fixture 覆盖
+
+- 共享样本只从 `contracts/phase1/http-golden.json` 和
+  `contracts/phase1/sse-golden.json` 读取；测试变体从已校验的共享 envelope/chunk
+  派生，不维护第二套 JSON fixture。
+- 覆盖 HTTP DTO/error、未知私有字段拒绝、Entity ID 字符串边界、多个 Completion ID、
+  Tool name/arguments 分片、`finish_reason=tool_calls`、assistant/tool persisted 合并、
+  Tool started/completed/failed、Redis ID 去重、snapshot 恢复/失效、Fake EventSource
+  单步/checkpoint/重复/error、`loop.failed`、reset、`loop.completed → [DONE]`。
+- `harness.loop.completed` 只标记 `completing`；随后 `[DONE]` 才执行一次 HTTP Message
+  重载、关闭连接和清理 snapshot，避免重复同步。
+- reset 和损坏事件会关闭流、清空不可信临时态、删除 snapshot 并通过 HTTP 重载；
+  网络 error 交给原生 EventSource 重连，不使用固定 timer。
+
+### 实际验证
+
+```text
+pnpm --dir frontend test:unit -- tests/streaming
+# 5 test files passed; 19 tests passed
+
+pnpm --dir frontend typecheck
+# vue-tsc app + tsc tests + tsc node configs passed
+
+pnpm --dir frontend test
+# 5 test files passed; 19 tests passed
+
+pnpm --dir frontend build
+# Vite production build passed; 17 modules transformed
+```
+
+### 修改文件
+
+- 根配置：`.gitignore`、`pnpm-workspace.yaml`、`pnpm-lock.yaml`。
+- 前端工程：`frontend/package.json`、`frontend/index.html`、`frontend/vite.config.ts`、
+  `frontend/vitest.config.ts`、`frontend/tsconfig*.json`、`frontend/src/main.ts`。
+- 数据与传输：`frontend/src/types/**`、`frontend/src/api/**`。
+- 状态与编排：`frontend/src/stores/**`、`frontend/src/composables/**`。
+- 测试：`frontend/tests/streaming/**`。
+- 本交接：`plans/phase1/09-frontend-streaming.md`。
+
+未修改后端或 `contracts/phase1/**`。Vite `/api` 开发代理、真实应用 Router/UI、
+Element-Plus-X wrapper、Markdown 渲染和 Playwright E2E 仍按 P10/P12 接线；当前无上游
+契约 blocker。
