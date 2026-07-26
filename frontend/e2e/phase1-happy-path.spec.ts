@@ -34,8 +34,13 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   const conversationId = conversationIdFrom(page);
 
   const composer = page.getByTestId("composer");
-  const editor = composer.locator('[contenteditable="true"]');
+  const editor = composer.getByRole("textbox", {
+    name: "Message Cloud Harness",
+  });
+  const sendButton = composer.getByRole("button", { name: "Send message" });
+  await expect(sendButton).toBeVisible();
   await editor.fill("Use the browser tool");
+  await expect(sendButton).toBeEnabled();
   await composer.locator(".elx-x-sender__send-button").click();
 
   const toolCard = page.getByTestId("tool-card");

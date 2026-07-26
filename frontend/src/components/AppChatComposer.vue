@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import type { XSender as XSenderComponent } from "vue-element-plus-x";
 
 import { submitComposerDraft } from "./composer";
@@ -20,6 +26,7 @@ const props = withDefaults(
 );
 
 const sender = ref<XSenderInstance | null>(null);
+const composer = ref<HTMLDivElement | null>(null);
 const draft = ref("");
 const validationError = ref<string | null>(null);
 
@@ -47,18 +54,37 @@ async function submit(): Promise<void> {
   }
 }
 
+async function applySenderAccessibility(): Promise<void> {
+  await nextTick();
+  const editor = composer.value?.querySelector<HTMLElement>(
+    '[contenteditable="true"]',
+  );
+  editor?.setAttribute("role", "textbox");
+  editor?.setAttribute("aria-label", props.placeholder);
+  editor?.setAttribute("aria-multiline", "true");
+  const sendButton = composer.value?.querySelector<HTMLButtonElement>(
+    ".elx-x-sender__send-button button",
+  );
+  sendButton?.setAttribute("aria-label", "Send message");
+}
+
+onMounted(() => {
+  void applySenderAccessibility();
+});
+
 watch(
-  () => props.disabled,
-  (disabled) => {
+  () => [props.disabled, props.loading, props.placeholder] as const,
+  ([disabled]) => {
     if (!disabled) {
       validationError.value = null;
     }
+    void applySenderAccessibility();
   },
 );
 </script>
 
 <template>
-  <div class="chat-composer" data-testid="composer">
+  <div ref="composer" class="chat-composer" data-testid="composer">
     <XSender
       ref="sender"
       :disabled="props.disabled"
