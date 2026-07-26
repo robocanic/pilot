@@ -1,6 +1,6 @@
 # Phase 1 / Plan 08：LangChain Agent Middleware 与 Runner 集成
 
-> 状态：Planned  
+> 状态：Completed（P08 scoped；全仓 pytest 由主 Agent 在并行 Plan 稳定后串行复验）  
 > 依赖：
 > - Plan 02 共享契约、裁决项和 LangChain Spike
 > - PostgreSQL ORM/Repository/Migration Plan 已完成
@@ -289,23 +289,23 @@ uv run mypy backend/app
 
 ## 7. 验收清单
 
-- [ ] 使用真实 `create_agent`，没有手写 `StateGraph`。
-- [ ] 集成测试使用真实 PostgreSQL，而不是 SQLite。
-- [ ] 模型、Tool 和 EventSink 全部为 Fake，未访问真实 LLM/Redis/HTTP。
-- [ ] 完整 assistant 总是在任何 Tool 副作用前提交。
-- [ ] 每个 Tool Message 总是在返回 Agent State/下一次模型调用前提交。
-- [ ] 多 Tool 严格按数组 index 执行并各自产生唯一 Tool Message。
-- [ ] 最终 assistant 与 Conversation `idle` 原子提交。
-- [ ] 未完成 delta 从不写入 PostgreSQL。
-- [ ] 可恢复 Tool 错误后 Agent 可以继续。
-- [ ] fatal repair 保留已完成历史并只补齐缺失 Tool Result。
-- [ ] Runner 是唯一 EventSink 调用者。
-- [ ] Middleware/Tool/Provider 不接触 EventSink。
-- [ ] Provider State 不进入 Fake EventSink 或公开事件 DTO。
-- [ ] Completion ID、EventSink 故障和 `[DONE]` 行为符合 Plan 02 冻结契约。
-- [ ] TaskRegistry 实现 `BaseAgentLoopLauncher`，按 Conversation 去重并正确管理 Task 生命周期。
-- [ ] Loop Recovery 使用真实 PostgreSQL 通过 startup repair 与幂等测试。
-- [ ] targeted/full regression、Ruff、mypy 均通过。
+- [x] 使用真实 `create_agent`，没有手写 `StateGraph`。
+- [x] 集成测试使用真实 PostgreSQL，而不是 SQLite。
+- [x] 模型、Tool 和 EventSink 全部为 Fake，未访问真实 LLM/Redis/HTTP。
+- [x] 完整 assistant 总是在任何 Tool 副作用前提交。
+- [x] 每个 Tool Message 总是在返回 Agent State/下一次模型调用前提交。
+- [x] 多 Tool 严格按数组 index 执行并各自产生唯一 Tool Message。
+- [x] 最终 assistant 与 Conversation `idle` 原子提交。
+- [x] 未完成 delta 从不写入 PostgreSQL。
+- [x] 可恢复 Tool 错误后 Agent 可以继续。
+- [x] fatal repair 保留已完成历史并只补齐缺失 Tool Result。
+- [x] Runner 是唯一 EventSink 调用者。
+- [x] Middleware/Tool/Provider 不接触 EventSink。
+- [x] Provider State 不进入 Fake EventSink 或公开事件 DTO。
+- [x] Completion ID、EventSink 故障和 `[DONE]` 行为符合 Plan 02 冻结契约。
+- [x] TaskRegistry 实现 `BaseAgentLoopLauncher`，按 Conversation 去重并正确管理 Task 生命周期。
+- [x] Loop Recovery 使用真实 PostgreSQL 通过 startup repair 与幂等测试。
+- [ ] targeted、Ruff、mypy 已通过；全仓 pytest 因并行窗口和命令超时未取得最终完成结果，由主 Agent 串行复验。
 
 ## 8. 交接说明
 
@@ -322,3 +322,139 @@ uv run mypy backend/app
 - targeted/full regression 的实际命令和结果。
 
 Redis/SSE 实现只需替换 EventSink Base 接口，不得重新解释 Agent 生命周期；HTTP 只负责原子创建 user Message、将 Conversation 置为 `running` 并调用本 Plan 的 `BaseAgentLoopLauncher`，不得复制 Agent Loop。
+
+## 9. 实施结果与交接
+
+> 完成日期：2026-07-26  
+> 实测数据库：PostgreSQL 17.10（P03 专用 `cloud_harness_test`）  
+> 结果：P08 独占实现和 13 个 targeted 场景通过；没有 P02/P03/P06/P07 契约变更
+
+### 稳定生产入口
+
+- `backend.app.agent.factory.AgentFactory.build(...)`
+  - 输入 `BaseChatModel`、不可变 Tool snapshot、system prompt 和显式 Middleware 序列。
+  - 唯一调用 `langchain.agents.create_agent`；不传 Checkpointer/Store，没有手写
+    `StateGraph`。
+- `backend.app.agent.runner.AgentRunner.run(context: AgentExecutionContext) -> None`
+  - 构造顺序固定为 `LimitMiddleware → MessagePersistenceMiddleware →
+    ToolExecutionMiddleware`。
+  - Runner 依赖注入 `BaseChatModelAdapter`、`ProviderConfig`、
+    `BaseMessagePersistence`、`BaseToolRegistry`、`BaseToolExecutor`、
+    `BaseAgentEventSink`、`BaseCompletionIdFactory`、`BaseClock`、`AgentFactory` 和限额。
+  - P11 从 `backend.app.agent.runner` 与 `backend.app.agent.factory` 直接装配；这些实现不从
+    `backend.app.agent` 根包反向导出，避免 `db.entities → agent → runner → db` 循环。
+- `RepositoryMessagePersistence`
+  - 每次 I/O 使用独立 `AsyncSession`；锁顺序为 User → Conversation。
+  - `persist_assistant()`、`persist_tool_result()`、`persist_final_and_complete()` 和
+    `fail_and_repair()` 实现冻结 `BaseMessagePersistence`。
+  - 完整 `AIMessage` 是 assistant 落库事实；final assistant 与 Conversation `idle`
+    同事务提交；fatal repair 只补 unmatched Tool Call。
+- `TaskRegistry`
+  - `start(AgentLoopLaunchRequest) -> None`，同 Conversation 重复启动抛
+    `AgentLoopBusyError(code="conversation_agent_busy")`。
+  - `async shutdown() -> None` 取消并等待全部强引用 Task；done callback 调用
+    `task.exception()` 观察边界外异常并移除引用。
+- `LoopRecoveryService.recover_user(user_id: int) -> int`
+  - 在 lifespan 启动时对 Phase 1 开发用户调用。
+  - 遗留 `running` 修复为 `failed/server_restarted`，只补缺失 Tool Message；第二次调用
+    返回 `0` 且不产生重复数据。
+
+### 顺序、一致性与事件轨迹
+
+成功 Tool Loop 的冻结轨迹为：
+
+```text
+harness.loop.started
+chat.completion.chunk(s)
+assistant committed
+harness.message.persisted
+harness.tool.started
+tool executed
+tool message committed
+harness.message.persisted
+harness.tool.completed / harness.tool.failed
+next model call
+final assistant + Conversation idle committed atomically
+harness.message.persisted
+harness.loop.completed
+[DONE]
+```
+
+- Completion ID 由 Runner 在每个 model-node 窗口创建。Runner 同时记录该窗口所有已验证的
+  chunk ID 和 LangChain `chunk_position=last` ID，使 P06 Fake 与锁定 LangChain sentinel
+  都能关联完整 `AIMessage`；公开 ID 不采用 Provider ID 或 Message ID。
+- `chunk_position=last` 是锁定版本追加的空 sentinel，只用于关闭 Completion 窗口；回归测试
+  明确断言最终文本 chunk 不重复、不丢失。
+- Tool 的 ordered turn 覆盖完整
+  `started → execute → persist tool → message.persisted → completed/failed`，不是只包住
+  Tool handler。集成测试在第一个 Tool 的持久化处设置 barrier，证明第二个 Tool 在前一个
+  terminal event 后才开始；数据库 Tool Message 顺序固定为原 `tool_calls[]` index。
+- EventSink 第一次异常后本轮单向 degraded，后续不再 append；Agent 与 PostgreSQL 继续到
+  正常终态，Conversation 不写流错误。成功路径只有一个、位于 `loop.completed` 后的
+  `OutboundDone`；失败路径无 `[DONE]`。
+- Middleware、Provider 和 Tool 不持有 EventSink；只有 Runner 把类型化 custom event
+  转换为公开 Harness Event。`provider_state` 只持久化/回传模型，公开事件负向断言不可见。
+
+### 失败语义
+
+- `AgentLimitError`：
+  - `agent_model_call_limit`
+  - `agent_tool_call_limit`
+- Persistence/stream 完整性错误使用 `agent_*` 稳定码，例如
+  `agent_completion_unmatched`、`agent_invalid_tool_arguments`。
+- Tool batch fatal 使用 P07 的 `tool_batch_invalid`、`tool_call_duplicate`、
+  `tool_batch_aborted`。
+- 未分类模型/Middleware/Tool 基础设施异常统一为
+  `agent_execution_failed / The Agent Loop could not complete.`，不暴露原异常。
+- 可恢复 Tool 错误仍使用 P07 冻结的 `tool_*` code，先持久化唯一错误 Tool Message，再发
+  `harness.tool.failed`，模型继续。
+- `CancelledError` 进入 repair boundary 后继续抛出；测试在首个 `loop.started` sink append
+  barrier 取消，证明 Conversation 修复为 `failed` 且取消没有被吞掉。
+
+### 修改文件
+
+- `backend/app/agent/factory.py`
+- `backend/app/agent/middleware/__init__.py`
+- `backend/app/agent/middleware/limits.py`
+- `backend/app/agent/middleware/message_persistence.py`
+- `backend/app/agent/middleware/tool_execution.py`
+- `backend/app/agent/runner.py`
+- `backend/app/services/task_registry.py`
+- `backend/app/services/loop_recovery.py`
+- `backend/tests/agent/test_agent_runner_integration.py`
+- `backend/tests/agent/test_agent_runner_failures.py`
+- `backend/tests/services/test_task_registry.py`
+- `backend/tests/services/test_loop_recovery.py`
+- `plans/phase1/08-agent-runner.md`
+
+主 Agent 在共享 `backend.app.services.__init__` 中统一导出
+`TaskRegistry`、两个 Launcher 错误、`LoopRecoveryService` 和 `LoopRecoveryError`；P08
+没有修改共享装配、P02 契约、P03 Repository、P06 Provider/Context、P07 Tool 或依赖。
+
+### 实际验证
+
+```text
+uv run pytest backend/tests/agent/test_agent_runner_integration.py -q
+# 2 passed
+
+uv run pytest backend/tests/agent/test_agent_runner_failures.py -q
+# 7 passed
+
+uv run pytest backend/tests/services/test_task_registry.py -q
+# 3 passed
+
+uv run pytest backend/tests/services/test_loop_recovery.py -q
+# 1 passed
+
+uv run ruff check backend
+# All checks passed（共享 schemas 导入顺序修复后复验）
+
+uv run mypy backend/app
+# Success: no issues found in 66 source files
+```
+
+全仓 `uv run pytest backend/tests -q` 第一次在工具 120 秒上限时运行至 47% 且当时无失败；
+第二次为响应 ordered-lifecycle 关键 review 主动终止，不能记为通过。主 Agent将在并行 P04
+停止改动后串行复验全仓 pytest；P08 targeted 已在 lifecycle 修复后全部重跑通过。测试仅使用
+真实 PostgreSQL、P06 Scripted Model、P07 Fake Tool 和内存 EventSink，没有访问真实
+LLM、Redis、HTTP 或外网。
