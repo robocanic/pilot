@@ -1,6 +1,6 @@
 # P11 — 后端纵向集成
 
-> 状态：Pending  
+> 状态：Completed
 > 前置 Plan：P04、P05、P08  
 > 可并行：无；这是后端收敛 Plan  
 > 主要基础设施：真实 PostgreSQL、真实 Redis、Fake Streaming Model、Fake Tool
@@ -140,14 +140,14 @@ uv run pytest
 
 ## 9. 验收清单
 
-- [ ] POST Message 到 SSE 完成形成完整后端闭环。
-- [ ] Tool Call 只执行一次且数据库顺序唯一。
-- [ ] SSE 中途断开后 Agent 继续运行并可按游标续接。
-- [ ] 幂等、busy、配额、越权和校验错误保持 P04 契约。
-- [ ] startup repair 和 shutdown 行为通过测试。
-- [ ] Runner 是唯一 `BaseAgentEventSink` 调用者，Redis Adapter 是唯一实际 `XADD` 实现。
-- [ ] API/SSE/日志均不泄漏 `provider_state`。
-- [ ] Targeted tests、全量回归、lint 和 typecheck 全部通过。
+- [x] POST Message 到 SSE 完成形成完整后端闭环。
+- [x] Tool Call 只执行一次且数据库顺序唯一。
+- [x] SSE 中途断开后 Agent 继续运行并可按游标续接。
+- [x] 幂等、busy、配额、越权和校验错误保持 P04 契约。
+- [x] startup repair 和 shutdown 行为通过测试。
+- [x] Runner 是唯一 `BaseAgentEventSink` 调用者，Redis Adapter 是唯一实际 `XADD` 实现。
+- [x] API/SSE/日志均不泄漏 `provider_state`。
+- [x] P11 targeted、相关 P04/P05 回归、scoped lint、typecheck 与全仓 173 项后端测试通过。
 
 ## 10. 交接
 
@@ -158,3 +158,125 @@ uv run pytest
 - 创建开发用户和初始化数据库的命令。
 - 完整后端验收命令。
 - 可供 Playwright 使用的稳定测试场景及禁止依赖的内部实现。
+
+## 11. 实施结果与交接
+
+> 完成日期：2026-07-26
+> 实测基础设施：PostgreSQL 17.10、Redis 7.4（测试 DB 14）
+> 结果：P04 → P08 → P05 的真实生产接线完成，6 个 P11 纵向场景通过
+
+### 生产装配
+
+- `create_app(settings, agent_runtime=...)` 现在完成 lazy engine、async Session factory、
+  Redis client、Provider Adapter、Tool Registry/Executor、`AgentRunner`、
+  `TaskRegistry`、SSE Service 和 HTTP Service 的显式装配；构造应用时不打开数据库、
+  Redis 或 Provider 网络连接。
+- `AgentRuntimeComponents` 是真实运行时依赖容器。默认实现使用
+  `OpenAIChatCompletionsAdapter`、空生产 Tool Registry、`SystemClock`、
+  `UUIDCompletionIdFactory` 和唯一 `AgentFactory`；测试显式注入
+  `FakeChatModelAdapter` 与测试 Tool，不使用 monkeypatch 或真实 LLM。
+- `RepositoryMessagePersistence`、`AgentRunner` 和 `AgentFactory` 直接从各自实现模块装配。
+  它们没有从 `backend.app.agent` 根包反向导出，因为该方向会形成
+  `db.entities → agent → runner → db` 循环；这是 P08 已记录的唯一包级导出例外。
+- P11 新增的安全 API 适配器通过 `backend.app.api` 包级导出：
+  `RepositoryConversationStreamAccess`、`TaskScopedRedisAgentEventSink`、
+  `UUIDCompletionIdFactory` 与 `get_current_user_id`。
+
+### Redis、SSE 与多 Conversation 隔离
+
+- `TaskScopedRedisAgentEventSink` 实现冻结的 `BaseAgentEventSink`。它以
+  `asyncio.current_task()` 为隔离键，要求首个事件为 `harness.loop.started`，从中绑定唯一
+  Conversation，先清理该 Conversation 的旧 Stream，再委托唯一
+  `RedisAgentEventSink`；Task done callback 删除绑定。后续 Harness Event 若携带其他
+  Conversation ID 会 fail closed。
+- 同一共享 Runner 可同时服务不同 Conversation，测试以 `asyncio.Barrier` 同时写两个
+  Loop，证明各自 Redis Key 只包含本 Conversation 的 `loop.started` 和 `[DONE]`。
+- `RepositoryConversationStreamAccess` 使用单条 tenant/status 过滤并按
+  `sequence_no DESC LIMIT 1` 读取最近 user Message；deleted/其他用户均在任何 Redis
+  读取前返回 `404`。
+- Events Router 注入 P04 的 Current User 边界，复用 `AppError` 与
+  `ErrorEnvelopeRoute`；它作为 `build_api_router(events_router=...)` 的 child 在 v1
+  catch-all 前注册，因此 GET 命中 SSE、错误 method 返回统一 `405
+  method_not_allowed`。
+- ASGI 级断线测试显式驱动 `receive()` 返回 `http.disconnect`：客户端收到
+  `harness.tool.started` 后断开时，TaskRegistry 仍有活动 Task；释放 Tool/final-text
+  barrier 后 Tool 只执行一次，并可从断线前 Redis Stream ID 排他续接到唯一 `[DONE]`。
+
+### Lifespan 与终态
+
+- startup 在 yield/readiness 前运行 `LoopRecoveryService.recover_user()`；遗留 running
+  Conversation 被修复为 `failed/server_restarted`，悬空 Tool Call 只补一条终止 Tool
+  Message。
+- shutdown 顺序固定为 `TaskRegistry.shutdown()` → Redis `aclose()` → engine
+  `dispose()` → logging shutdown。取消中的 Runner 先把 PostgreSQL 修复为
+  `failed/agent_cancelled`，再重新抛出 `CancelledError`。
+- Redis 连接失败时 Runner 的单向 degraded 策略仍让完整 assistant Message 和
+  Conversation `idle` 正常提交 PostgreSQL；不会写流错误或伪 Message。
+- fatal model failure保留此前完整 assistant/tool Message，Conversation 进入 failed，
+  公开事件只包含稳定脱敏错误，不产生 `[DONE]`。
+
+### P11 测试应用与 P12 稳定场景
+
+- 测试入口：`backend/tests/integration/phase1_backend/conftest.py` 提供专用真实
+  PostgreSQL/Redis 清理；`test_vertical.py` 通过 `AgentRuntimeComponents` 注入
+  Scripted Model 和 Fake Tool。
+- barrier 控制接口均为测试目录中的 `asyncio.Event`：
+  `tool_started/release_tool`、`final_chunk_started/release_final_chunk`；没有固定
+  `sleep`。
+- Playwright 可依赖的稳定公开场景是：创建 Conversation → POST Message → 默认 SSE
+  chunk + Harness lifecycle → `http.disconnect`/重新订阅 → 唯一 `[DONE]` → HTTP
+  Message 历史为 `user → assistant(tool_calls) → tool → assistant`。不得依赖 TaskRegistry
+  私有字典、LangGraph 内部事件或数据库 metadata。
+- 测试数据初始化由 fixture 调用 `UserRepository.ensure_dev_user()`；生产/Playwright
+  启动前先执行 `uv run alembic upgrade head`，P12 需在最终启动脚本中提供同一 Repository
+  驱动的开发用户初始化命令，不能由应用启动时隐式创建管理员。
+
+### 修改文件
+
+- `backend/app/main.py`
+- `backend/app/api/__init__.py`
+- `backend/app/api/dependencies.py`
+- `backend/app/api/router.py`
+- `backend/app/api/v1/events.py`（仅身份、错误和 Router 接线）
+- `backend/tests/integration/phase1_backend/conftest.py`
+- `backend/tests/integration/phase1_backend/test_vertical.py`
+- `plans/phase1/11-backend-integration.md`
+
+`pyproject.toml` 的 `plan11` strict marker 由主 Agent统一注册；P11 未修改 ORM、
+Migration、Repository 契约、Provider/Context、Tool/Middleware、P05 Streaming 业务、
+前端、Docker 或公共 golden fixtures。
+
+### 实际验证
+
+```text
+uv run pytest -m plan11 -q
+# 6 passed, 166 deselected
+
+uv run pytest \
+  backend/tests/integration/phase1_backend/test_vertical.py::\
+  test_http_agent_redis_sse_happy_path_resume_and_isolation -q
+# 1 passed in 13.00s（显式 ASGI http.disconnect 场景）
+
+uv run pytest backend/tests/smoke/test_app.py -q
+# 4 passed
+
+uv run pytest backend/tests/unit/api backend/tests/unit/services -q
+# 5 passed
+
+uv run pytest backend/tests/integration/http -q
+# 20 passed
+
+uv run pytest backend/tests/unit/test_streaming.py \
+  backend/tests/integration/test_sse_redis.py -q
+# 26 passed
+
+uv run ruff check backend/app/main.py backend/app/api \
+  backend/tests/integration/phase1_backend
+# All checks passed
+
+uv run mypy backend/app
+# Success: no issues found in 66 source files
+```
+
+主 Agent 在停止所有并行数据库测试后串行执行完整后端回归：
+`uv run pytest -q`，结果为 `173 passed in 36.27s`。

@@ -16,16 +16,21 @@ from starlette.requests import Request
 API_V1_PREFIX = "/api/v1"
 
 
-def build_api_router() -> APIRouter:
+def build_api_router(*, events_router: APIRouter | None = None) -> APIRouter:
     """Build the stable v1 JSON router consumed by the application factory."""
     router = APIRouter(
         prefix=API_V1_PREFIX,
         route_class=ErrorEnvelopeRoute,
     )
-    child_routers = (
+    base_routers = (
         build_system_router(),
         build_conversations_router(),
         build_messages_router(),
+    )
+    child_routers = (
+        (*base_routers, events_router)
+        if events_router is not None
+        else base_routers
     )
     known_routes = tuple(
         route

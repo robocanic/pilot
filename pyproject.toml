@@ -81,4 +81,5 @@ asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "plan01: Plan 01 engineering foundation tests",
+    "plan11: Plan 11 backend vertical integration tests",
 ]

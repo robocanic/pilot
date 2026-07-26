@@ -2,26 +2,143 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import cast
 
-from backend.app.api.router import api_router
+from backend.app.agent import (
+    BaseChatModelAdapter,
+    BaseCompletionIdFactory,
+    BaseToolExecutor,
+    BaseToolRegistry,
+    CompatibilityProfile,
+    ProviderConfig,
+    ProviderName,
+)
+from backend.app.agent.factory import AgentFactory
+from backend.app.agent.middleware import RepositoryMessagePersistence
+from backend.app.agent.providers import create_provider_registry
+from backend.app.agent.runner import AgentRunner, BaseClock, SystemClock
+from backend.app.agent.tools import ToolRegistry
+from backend.app.api import (
+    RepositoryConversationStreamAccess,
+    TaskScopedRedisAgentEventSink,
+    UUIDCompletionIdFactory,
+    build_api_router,
+    configure_http_api,
+    get_current_user_id,
+)
+from backend.app.api.v1 import build_events_router
 from backend.app.core.config import Settings
 from backend.app.core.logging import configure_logging, shutdown_logging
+from backend.app.db import create_engine, create_session_factory
+from backend.app.services import (
+    ConversationStreamingService,
+    LoopRecoveryService,
+    TaskRegistry,
+)
 from fastapi import FastAPI
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+_PHASE1_SYSTEM_PROMPT = "You are a helpful assistant."
+
+
+class AgentRuntimeComponents:
+    """Explicit replaceable runtime components for production and controlled tests."""
+
+    def __init__(
+        self,
+        *,
+        provider_adapter: BaseChatModelAdapter,
+        tool_registry: BaseToolRegistry,
+        tool_executor: BaseToolExecutor,
+        completion_id_factory: BaseCompletionIdFactory,
+        clock: BaseClock,
+        agent_factory: AgentFactory,
+    ) -> None:
+        self.provider_adapter = provider_adapter
+        self.tool_registry = tool_registry
+        self.tool_executor = tool_executor
+        self.completion_id_factory = completion_id_factory
+        self.clock = clock
+        self.agent_factory = agent_factory
+
+
+class _ApplicationResources:
+    def __init__(
+        self,
+        *,
+        engine: AsyncEngine,
+        redis: Redis,
+        task_registry: TaskRegistry,
+        recovery: LoopRecoveryService,
+        recovery_user_id: int,
+    ) -> None:
+        self.engine = engine
+        self.redis = redis
+        self.task_registry = task_registry
+        self.recovery = recovery
+        self.recovery_user_id = recovery_user_id
 
 
 @asynccontextmanager
 async def application_lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Own application resources; later plans extend this seam during assembly."""
+    """Repair stale loops before readiness and close resources in dependency order."""
+    resources = cast(_ApplicationResources, app.state.resources)
     try:
+        app.state.ready = False
+        await resources.recovery.recover_user(resources.recovery_user_id)
+        app.state.ready = True
         yield
     finally:
+        app.state.ready = False
+        await resources.task_registry.shutdown()
+        await resources.redis.aclose()
+        await resources.engine.dispose()
         shutdown_logging(app.state.logging_listener)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    """Create a configured FastAPI application without connecting to external services."""
+def create_app(
+    settings: Settings | None = None,
+    *,
+    agent_runtime: AgentRuntimeComponents | None = None,
+) -> FastAPI:
+    """Create a fully wired app without opening external connections."""
     resolved_settings = settings or Settings.load()
     logging_listener = configure_logging(resolved_settings.logging)
+    engine = create_engine(resolved_settings.database)
+    session_factory = create_session_factory(engine)
+    redis = Redis.from_url(str(resolved_settings.redis.url), decode_responses=True)
+    runtime = agent_runtime or _build_default_agent_runtime(resolved_settings)
+    provider_config = _provider_config(resolved_settings)
+    persistence = RepositoryMessagePersistence(
+        session_factory,
+        runtime.provider_adapter,
+    )
+    event_sink = TaskScopedRedisAgentEventSink(
+        redis,
+        event_ttl_seconds=resolved_settings.sse.event_ttl_seconds,
+        stream_maxlen=resolved_settings.sse.stream_maxlen,
+    )
+    runner = AgentRunner(
+        provider_adapter=runtime.provider_adapter,
+        provider_config=provider_config,
+        persistence=persistence,
+        tool_registry=runtime.tool_registry,
+        tool_executor=runtime.tool_executor,
+        event_sink=event_sink,
+        completion_id_factory=runtime.completion_id_factory,
+        clock=runtime.clock,
+        agent_factory=runtime.agent_factory,
+        system_prompt=_PHASE1_SYSTEM_PROMPT,
+        context_message_limit=resolved_settings.agent.context_message_limit,
+        max_model_calls=resolved_settings.agent.max_model_calls_per_loop,
+        max_tool_calls=resolved_settings.agent.max_tool_calls_per_loop,
+    )
+    task_registry = TaskRegistry(runner)
+    recovery = LoopRecoveryService(session_factory, persistence)
+    recovery_user_id = resolved_settings.application.dev_user_id
+    if recovery_user_id is None:
+        raise RuntimeError("Phase 1 requires a configured development user")
 
     app = FastAPI(
         title="Pilot",
@@ -33,5 +150,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved_settings
     app.state.logging_listener = logging_listener
-    app.include_router(api_router)
+    app.state.ready = False
+    app.state.resources = _ApplicationResources(
+        engine=engine,
+        redis=redis,
+        task_registry=task_registry,
+        recovery=recovery,
+        recovery_user_id=recovery_user_id,
+    )
+    configure_http_api(
+        app,
+        session_factory=session_factory,
+        redis=redis,
+        launcher=task_registry,
+    )
+    streaming_service = ConversationStreamingService(
+        redis,
+        RepositoryConversationStreamAccess(session_factory),
+        heartbeat_seconds=resolved_settings.sse.heartbeat_seconds,
+        event_ttl_seconds=resolved_settings.sse.event_ttl_seconds,
+    )
+    events_router = build_events_router(
+        streaming_service,
+        current_user_id_dependency=get_current_user_id,
+        route_prefix="",
+    )
+    app.include_router(build_api_router(events_router=events_router))
     return app
+
+
+def _build_default_agent_runtime(settings: Settings) -> AgentRuntimeComponents:
+    registry = create_provider_registry()
+    provider_adapter = registry.resolve(
+        settings.llm.provider.value,
+        settings.llm.compatibility_profile.value,
+    )
+    tools = ToolRegistry(
+        default_timeout_seconds=settings.tool.timeout_seconds,
+        default_max_output_bytes=settings.tool.max_output_bytes,
+    )
+    return AgentRuntimeComponents(
+        provider_adapter=provider_adapter,
+        tool_registry=tools,
+        tool_executor=tools.executor,
+        completion_id_factory=UUIDCompletionIdFactory(),
+        clock=SystemClock(),
+        agent_factory=AgentFactory(),
+    )
+
+
+def _provider_config(settings: Settings) -> ProviderConfig:
+    return ProviderConfig(
+        provider=ProviderName.OPENAI_CHAT_COMPLETIONS,
+        compatibility_profile=CompatibilityProfile(
+            settings.llm.compatibility_profile.value
+        ),
+        model=settings.llm.model,
+        base_url=settings.llm.base_url,
+        api_key=settings.llm.api_key,
+        request_timeout_seconds=settings.llm.request_timeout_seconds,
+        max_retries=settings.llm.max_retries,
+    )
