@@ -17,7 +17,7 @@
 - Plan 02 已完成并通过 Review：
   - `PersistedMessage`、Agent 执行上下文和公开 ID 边界已冻结；
   - HTTP/SSE golden fixtures 对 Message 字段的要求已冻结；
-  - 本 Plan 只实现数据库层，不复制 P02 的 DTO 或 Protocol。
+  - 本 Plan 只实现数据库层，不复制 P02 的 DTO 或 Base 接口。
 - 必须可启动真实 PostgreSQL。
 - 不依赖 Plan 04、Redis Stream、LangChain Agent 实现或前端实现。
 

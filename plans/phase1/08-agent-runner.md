@@ -42,8 +42,8 @@
 ### 2.1 输入
 
 - Plan 02：
-  - 全部共享 DTO/Protocol。
-  - `AgentLoopLauncher` 和 `AgentLoopLaunchRequest`。
+  - 全部共享 DTO/Base 接口。
+  - `BaseAgentLoopLauncher` 和 `AgentLoopLaunchRequest`。
   - 已确认的 Completion ID、EventSink 故障、`[DONE]` 和流 API 契约。
   - `create_agent` Middleware/stream 实测轨迹。
 - PostgreSQL Plan：
@@ -52,7 +52,7 @@
   - Conversation 行锁、`sequence_no` 分配、final+idle 原子提交、fail-and-repair。
 - Plan 06：
   - Context Builder。
-  - 生产/Fake `ChatModelAdapter`。
+  - 生产/Fake `BaseChatModelAdapter` 实现。
   - Scripted Streaming `BaseChatModel`。
 - Plan 07：
   - Registry、Executor、Ordered Coordinator。
@@ -126,7 +126,7 @@ EventSink 失败行为必须严格遵循 Plan 02 已裁决策略；不得在本 
 
 ### 2.6 TaskRegistry 与恢复契约
 
-`TaskRegistry` 实现 Plan 02 的 `AgentLoopLauncher`，并以 `conversation_id` 为唯一 Key：
+`TaskRegistry` 实现 Plan 02 的 `BaseAgentLoopLauncher`，并以 `conversation_id` 为唯一 Key：
 
 - 使用 `asyncio.create_task()` 启动 Runner。
 - 同一 Conversation 已有活动 Task 时返回稳定 busy 错误，不能覆盖旧 Task。
@@ -153,7 +153,7 @@ EventSink 失败行为必须严格遵循 Plan 02 已裁决策略；不得在本 
 - `agent/runner.py`
   - Agent Loop 编排、流消费、唯一 EventSink 写入、终态与错误修复。
 - `services/task_registry.py`
-  - `AgentLoopLauncher` 的进程内实现、强引用、去重、done cleanup 与 shutdown。
+  - `BaseAgentLoopLauncher` 的进程内实现、强引用、去重、done cleanup 与 shutdown。
 - `services/loop_recovery.py`
   - 遗留 running Conversation 和悬空 Tool Call 的启动修复。
 - 使用真实 PostgreSQL 的集成测试：
@@ -197,7 +197,7 @@ EventSink 失败行为必须严格遵循 Plan 02 已裁决策略；不得在本 
    - 把 Conversation 更新为 `failed` 并发出 loop failed。
 8. 添加所有成功/失败集成场景，断言 PostgreSQL 和 Fake EventSink 的双重轨迹。
 9. 实现 `TaskRegistry`：
-   - 实现冻结的 `AgentLoopLauncher`。
+   - 实现冻结的 `BaseAgentLoopLauncher`。
    - 按 Conversation 去重并持有强引用。
    - done callback 获取异常并完成清理。
    - shutdown 显式取消和等待。
@@ -303,7 +303,7 @@ uv run mypy backend/app
 - [ ] Middleware/Tool/Provider 不接触 EventSink。
 - [ ] Provider State 不进入 Fake EventSink 或公开事件 DTO。
 - [ ] Completion ID、EventSink 故障和 `[DONE]` 行为符合 Plan 02 冻结契约。
-- [ ] TaskRegistry 实现 `AgentLoopLauncher`，按 Conversation 去重并正确管理 Task 生命周期。
+- [ ] TaskRegistry 实现 `BaseAgentLoopLauncher`，按 Conversation 去重并正确管理 Task 生命周期。
 - [ ] Loop Recovery 使用真实 PostgreSQL 通过 startup repair 与幂等测试。
 - [ ] targeted/full regression、Ruff、mypy 均通过。
 
@@ -316,9 +316,9 @@ uv run mypy backend/app
 - Fake EventSink 的测试轨迹。
 - 成功、可恢复失败、致命失败三种 PostgreSQL 最终状态。
 - Runner 如何接受可注入 Clock、Completion ID Factory 和 Execution Context。
-- `AgentLoopLauncher`/TaskRegistry 的稳定调用方式、busy 错误和 shutdown 方法。
+- `BaseAgentLoopLauncher`/TaskRegistry 的稳定调用方式、busy 错误和 shutdown 方法。
 - `LoopRecoveryService` 的 lifespan 调用时机和幂等保证。
 - 哪些异常已映射为稳定应用错误码。
 - targeted/full regression 的实际命令和结果。
 
-Redis/SSE 实现只需替换 EventSink Port，不得重新解释 Agent 生命周期；HTTP 只负责原子创建 user Message、将 Conversation 置为 `running` 并调用本 Plan 的 `AgentLoopLauncher`，不得复制 Agent Loop。
+Redis/SSE 实现只需替换 EventSink Base 接口，不得重新解释 Agent 生命周期；HTTP 只负责原子创建 user Message、将 Conversation 置为 `running` 并调用本 Plan 的 `BaseAgentLoopLauncher`，不得复制 Agent Loop。

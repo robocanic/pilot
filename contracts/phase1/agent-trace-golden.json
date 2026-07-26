@@ -1,0 +1,24 @@
+{
+  "stream_modes": ["messages", "updates", "custom"],
+  "required_lifecycle_order": [
+    "before_agent",
+    "before_model",
+    "after_model",
+    "assistant_persisted",
+    "tool_0_started",
+    "tool_0_completed",
+    "tool_1_started",
+    "tool_1_completed",
+    "before_model",
+    "after_model",
+    "final_assistant_persisted",
+    "after_agent"
+  ],
+  "successful_terminal_order": [
+    "harness.loop.completed",
+    "[DONE]"
+  ],
+  "failed_terminal_order": [
+    "harness.loop.failed"
+  ]
+}

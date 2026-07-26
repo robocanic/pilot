@@ -1,12 +1,14 @@
 # Phase 1 / Plan 02：共享契约与 LangChain Agent Spike
 
-> 状态：Planned  
+> 状态：Completed  
 > 依赖：Plan 01 工程骨架、Python 测试与依赖锁定机制已经可用  
 > 可并行项：本 Plan 完成并冻结契约后，Provider/Context、Tool、PostgreSQL、Redis/SSE 等实现 Plan 可以并行  
 > 独占路径：
 > - `backend/app/agent/contracts.py`
 > - `backend/app/agent/dto.py`
+> - `backend/app/agent/__init__.py`
 > - `backend/app/schemas/sse.py`
+> - `backend/app/schemas/__init__.py`
 > - `backend/tests/agent/test_contracts.py`
 > - `backend/tests/agent/test_langchain_contract_spike.py`
 > - `backend/tests/agent/fixtures/contract_trace.py`
@@ -22,9 +24,9 @@
 - Middleware 生命周期、嵌套顺序以及 Runtime Stream Writer 的实际事件顺序。
 - 一个 `AIMessage` 包含多个 Tool Call 时，默认调度方式以及严格顺序执行的可行实现。
 - 流式 `AIMessageChunk`、完整 `AIMessage`、模型调用和公开 Completion ID 之间的关联方式。
-- Agent 内部事件、PostgreSQL 持久化 Port 和唯一 Redis 写入 Port 的边界。
+- Agent 内部事件、PostgreSQL 持久化 Base 接口和唯一 Redis 写入 Base 接口的边界。
 
-完成后，后续 subagent 不得各自重新定义相同 DTO 或 Protocol。
+完成后，后续 subagent 不得各自重新定义相同 DTO 或 Base 接口。
 
 ## 2. 输入与冻结契约
 
@@ -42,7 +44,7 @@
 
 ### 2.2 必须冻结的 DTO
 
-DTO 应使用不可变 dataclass、TypedDict 或 Pydantic Model；选择一种后保持统一。至少定义：
+DTO 统一使用配置为不可变的 Pydantic Model，不使用 dataclass 或 TypedDict。至少定义：
 
 - `AgentExecutionContext`
   - `user_id: int`
@@ -67,42 +69,55 @@ DTO 应使用不可变 dataclass、TypedDict 或 Pydantic Model；选择一种�
 
 数据库实体 ID 在 Python 内部使用 `int`；对外 JSON 字符串化由 API/SSE Schema 负责，不在 Agent DTO 中混用字符串 ID。
 
-### 2.3 必须冻结的 Protocol
+### 2.3 必须冻结的显式 Base 接口
 
 至少定义以下能力边界，方法名可以微调，但职责不得漂移：
 
 ```python
-class ChatModelAdapter(Protocol):
+class BaseChatModelAdapter(ABC):
+    @abstractmethod
     def create_model(self, config: ProviderConfig) -> BaseChatModel: ...
+    @abstractmethod
     def restore_message(self, message: PersistedMessage) -> BaseMessage: ...
+    @abstractmethod
     def extract_provider_state(self, message: AIMessage) -> dict[str, Any] | None: ...
 
 
-class MessagePersistencePort(Protocol):
+class BaseMessagePersistence(ABC):
+    @abstractmethod
     async def load_context(...) -> Sequence[PersistedMessage]: ...
+    @abstractmethod
     async def persist_assistant(...) -> PersistedMessage: ...
+    @abstractmethod
     async def persist_tool_result(...) -> PersistedMessage: ...
+    @abstractmethod
     async def persist_final_and_complete(...) -> PersistedMessage: ...
+    @abstractmethod
     async def fail_and_repair(...) -> None: ...
 
 
-class ToolRegistryPort(Protocol):
+class BaseToolRegistry(ABC):
+    @abstractmethod
     def snapshot(self, context: AgentExecutionContext) -> Sequence[BaseTool]: ...
 
 
-class ToolExecutorPort(Protocol):
+class BaseToolExecutor(ABC):
+    @abstractmethod
     async def execute(self, invocation: ToolInvocation) -> ToolExecutionResult: ...
 
 
-class AgentEventSink(Protocol):
+class BaseAgentEventSink(ABC):
+    @abstractmethod
     async def append(self, event: OutboundStreamEvent) -> str: ...
 
 
-class AgentLoopLauncher(Protocol):
-    async def start(self, request: AgentLoopLaunchRequest) -> None: ...
+class BaseAgentLoopLauncher(ABC):
+    @abstractmethod
+    def start(self, request: AgentLoopLaunchRequest) -> None: ...
 
 
-class ConversationStreamAccessPort(Protocol):
+class BaseConversationStreamAccess(ABC):
+    @abstractmethod
     async def get_stream_state(
         self,
         user_id: int,
@@ -112,20 +127,22 @@ class ConversationStreamAccessPort(Protocol):
 
 约束：
 
-- `MessagePersistencePort` 不知道 Redis、SSE 或 FastAPI。
-- `AgentEventSink` 不负责数据库提交。
-- Middleware 和 Tool 不直接调用 `AgentEventSink`；它们只通过 Runtime Stream Writer 产生 `InternalAgentEvent`。
-- Runner 是唯一同时观察模型流、内部事件和 Loop 终态并调用 `AgentEventSink` 的组件。
-- `AgentLoopLauncher` 不创建 HTTP 响应，也不重复执行创建 user Message 的事务；重复启动的稳定错误由后台任务层映射。
-- `ConversationStreamAccessPort` 只提供 SSE 鉴权和关闭判断所需的 Conversation 归属与 `agent_status`，不向 Streaming Service 暴露 ORM。
-- Protocol 不暴露 SQLAlchemy ORM、Redis client、FastAPI Request/Response 或 Provider SDK 原始响应。
+- `BaseMessagePersistence` 不知道 Redis、SSE 或 FastAPI。
+- `BaseAgentEventSink` 不负责数据库提交。
+- Middleware 和 Tool 不直接调用 `BaseAgentEventSink`；它们只通过 Runtime Stream Writer 产生 `InternalAgentEvent`。
+- Runner 是唯一同时观察模型流、内部事件和 Loop 终态并调用 `BaseAgentEventSink` 的组件。
+- `BaseAgentLoopLauncher` 不创建 HTTP 响应，也不重复执行创建 user Message 的事务；重复启动的稳定错误由后台任务层映射。
+- `BaseConversationStreamAccess` 只提供 SSE 鉴权和关闭判断所需的 Conversation 归属与 `agent_status`，不向 Streaming Service 暴露 ORM。
+- Base 接口不暴露 SQLAlchemy ORM、Redis client、FastAPI Request/Response 或 Provider SDK 原始响应。
+- 简单跨模块调用不增加接口层；共享类型和函数直接由所属包的 `__init__.py` 显式导出。
+- 只有确实存在多个可替换实现或基础设施边界时才定义 `Base` 抽象基类；禁止使用 `typing.Protocol`、隐式鸭子类型或仅转发调用的空壳 Port。
 
 ### 2.4 当前必须裁决的契约
 
 以下项目不得由执行 subagent 静默选择。Spike 要给出实测结果、推荐值和影响；由主 Agent/用户确认后写入契约测试。
 
 1. **Completion ID 的所有者和关联键**
-   - 当前 `ChatModelAdapter` Protocol 没有 Completion ID 方法，但 SSE 要求一次模型调用使用稳定 ID。
+   - 当前 `BaseChatModelAdapter` 没有 Completion ID 方法，但 SSE 要求一次模型调用使用稳定 ID。
    - 推荐：公开 Completion ID 由 Runner 通过可注入的 `CompletionIdFactory` 在每次模型调用首个 chunk 时创建；不得依赖 Provider ID 格式。
    - Spike 必须证明如何可靠识别模型调用边界，以及如何把 Middleware 的完整 `AIMessage` 与该 Completion ID 关联。
    - 若锁定版本无法提供可靠关联键，必须提出最小 Adapter 扩展，不能靠启发式文本匹配。
@@ -168,7 +185,7 @@ class ConversationStreamAccessPort(Protocol):
 ## 3. 明确交付物
 
 - 对 Plan 01 lockfile 中 LangChain、LangGraph、langchain-openai 精确版本的兼容性结论和契约冻结；如果版本不兼容，停止并由 P01 所有者受控调整 lockfile。
-- `contracts.py` 和 `dto.py` 中的上述共享类型与 Protocol。
+- `contracts.py` 和 `dto.py` 中的上述共享类型与 Base 接口，并由 `agent/__init__.py` 统一导出。
 - HTTP/SSE golden fixtures，包括成功、Harness 事件、统一错误和终止帧。
 - 一个 Scripted Streaming `BaseChatModel`，至少支持：
   - 第一次模型调用分片生成两个 Function Tool Call。
@@ -184,7 +201,7 @@ class ConversationStreamAccessPort(Protocol):
 
 1. 检查 Plan 01 生成的 Python 工程、测试命令和 lockfile，读取并记录三个框架包的精确版本；本 Plan 不自行修改 P01 独占的依赖文件。
 2. 用契约测试冻结当前 LangChain、LangGraph 和 langchain-openai 版本；如 Spike 证明不兼容，报告最小复现并请求 P01 所有者受控调整。
-3. 创建纯接口 DTO/Protocol，确保导入模块不会创建数据库连接、Redis 连接或 Provider HTTP client。
+3. 创建 Pydantic DTO 和显式 Base 抽象基类，并从包 `__init__.py` 导出；确保导入模块不会创建数据库连接、Redis 连接或 Provider HTTP client。
 4. 实现测试内 Scripted Model、Fake Tools、Fake Ports 和可注入 Clock/ID Factory。
 5. 使用真实 `create_agent` 运行：
    - `messages`
@@ -205,7 +222,7 @@ class ConversationStreamAccessPort(Protocol):
 - 不添加 Checkpointer、Store、Worker、S3、OpenSandbox 或业务 Tool。
 - 不手写 `StateGraph`。
 - 不修改 `SPEC.md`。
-- 不在共享 Protocol 中泄露 LangChain 内部 graph state、Redis ID 或 ORM 对象。
+- 不在共享 Base 接口中泄露 LangChain 内部 graph state、Redis ID 或 ORM 对象。
 - 不修改 `pyproject.toml`、lockfile 或其他 P01 独占文件。
 - 除列出的独占路径外，不修改其他文件；如必须扩大范围，先停止并向主 Agent说明。
 
@@ -234,19 +251,19 @@ uv run mypy backend/app
 
 ## 7. 验收清单
 
-- [ ] 三个框架依赖均为 P01 lockfile 中的精确版本，且兼容性由测试冻结。
-- [ ] DTO/Protocol 不依赖具体数据库、Redis、HTTP 或 Provider SDK 响应。
-- [ ] `AgentLoopLauncher`、`AgentEventSink` 和 HTTP/SSE golden fixtures 已冻结。
-- [ ] `create_agent` 多流输出形态由真实可执行测试固定。
-- [ ] Middleware 生命周期与 custom event 顺序由测试固定。
-- [ ] 两个 Tool 的真实副作用严格按 `tool_calls` 数组 index 执行。
-- [ ] 完整 assistant 可在 Tool 前持久化，完整 Tool Result 可在下一次模型调用前持久化。
-- [ ] Completion ID 生成和关联方案已获裁决并有测试。
-- [ ] Redis/EventSink 失败策略已获裁决并有测试入口。
-- [ ] 幂等 HTTP 状态码以及 `[DONE]` 的存储、ID 和失败规则已获裁决。
-- [ ] HTTP 列表/详情/分页、`message.persisted` 判别联合和 `stream.reset.reason` 已冻结。
-- [ ] targeted 测试、全量测试、Ruff 和 mypy 均通过。
-- [ ] 测试期间没有访问真实 LLM 或外网。
+- [x] 三个框架依赖均为 P01 lockfile 中的精确版本，且兼容性由测试冻结。
+- [x] DTO/Base 接口不依赖具体数据库、Redis、HTTP 或 Provider SDK 响应。
+- [x] `BaseAgentLoopLauncher`、`BaseAgentEventSink` 和 HTTP/SSE golden fixtures 已冻结。
+- [x] `create_agent` 多流输出形态由真实可执行测试固定。
+- [x] Middleware 生命周期与 custom event 顺序由测试固定。
+- [x] 两个 Tool 的真实副作用严格按 `tool_calls` 数组 index 执行。
+- [x] 完整 assistant 可在 Tool 前持久化，完整 Tool Result 可在下一次模型调用前持久化。
+- [x] Completion ID 生成和关联方案已获裁决并有测试。
+- [x] Redis/EventSink 失败策略已获裁决并有测试入口。
+- [x] 幂等 HTTP 状态码以及 `[DONE]` 的存储、ID 和失败规则已获裁决。
+- [x] HTTP 列表/详情/分页、`message.persisted` 判别联合和 `stream.reset.reason` 已冻结。
+- [x] targeted 测试、全量测试、Ruff 和 mypy 均通过。
+- [x] 测试期间没有访问真实 LLM 或外网。
 
 ## 8. 交接说明
 
@@ -257,7 +274,95 @@ uv run mypy backend/app
 - 一份实际观测到的 Agent 调用轨迹。
 - HTTP/SSE golden fixture 的路径及消费规则。
 - 全部待裁决契约的最终结论；仍未裁决的项目必须明确标为后续 Plan blocker。
-- 后续 Provider、Tool、Persistence、Runner subagent 应导入的 DTO/Protocol 路径。
+- 后续 Provider、Tool、Persistence、Runner subagent 应从包级 `__init__.py` 导入的 DTO/Base 接口。
 - 任何与 SPEC 示例不一致的真实框架行为。
 
 完成本 Plan 后，后续 Agent 不得复制一套近似接口；如需变更共享契约，必须回到本 Plan 的契约测试进行版本化修改。
+
+## 9. 实施结果与交接
+
+> 完成日期：2026-07-26  
+> 结果：P02 验收通过，无未裁决 blocker
+
+### 架构修订
+
+- 按用户裁决，不使用 `typing.Protocol` 或隐式鸭子类型作为应用接口。
+- 真实可替换的运行时边界统一为 `Base*` 抽象基类，位于
+  `backend/app/agent/contracts.py`。
+- DTO 统一为不可变、`extra="forbid"` 的 Pydantic Model；不使用 dataclass 或 TypedDict。
+- 后续 Plan 从 `backend.app.agent` 和 `backend.app.schemas` 包级 `__init__.py` 导入公共类型，
+  简单跨模块调用不再增加空壳 Port。
+- 本修订同步更新了 `SPEC.md`、Phase 1 总览以及引用旧接口名的后续 Plan，避免形成第二套约定。
+
+### 锁定版本与真实框架行为
+
+| 依赖 | 版本 |
+| --- | --- |
+| LangChain | 1.3.14 |
+| LangGraph | 1.2.9 |
+| langchain-openai | 1.4.1 |
+
+- `create_agent.astream(..., stream_mode=["messages", "updates", "custom"], version="v2")`
+  返回 `{"type", "ns", "data"}` 结构。
+- `messages` 同时包含 `AIMessageChunk` 与 `ToolMessage`；通过 `langgraph_node` 元数据区分。
+- LangChain 追加的 `chunk_position=last` 终止 chunk ID 与 `after_model` 完整
+  `AIMessage.id` 相同，可用于把 Runner 生成的 Completion ID 关联到完整 Message。
+- 默认 ToolNode 并发执行同一 assistant Message 的多个 Tool Call。实测默认副作用轨迹为
+  `slow:start → fast:start → fast:end → slow:end`。
+- 在 `awrap_tool_call` 外层加入按 index 的 Ordered Coordinator 后，轨迹固定为
+  `slow:start → slow:end → fast:start → fast:end`。
+- `after_model` 可在任一 Tool 进入前拿到完整 assistant；wrapper 可在 Tool Result 返回下一次
+  model 调用前发出类型化 custom event。
+
+### 冻结裁决
+
+完整裁决见 `contracts/phase1/decisions.md`。核心结论：
+
+- Completion ID 由 Runner 创建和拥有。
+- EventSink 首次写失败后本轮进入单向 degraded，不取消 Agent，不影响 PostgreSQL 完整
+  Message/终态提交，后续由 SSE reset 回到 HTTP/PostgreSQL。
+- `client_message_id` 幂等命中返回 `202`，不重置 Stream、不新增 Message、不重复启动。
+- `[DONE]` 是成功路径中位于 `harness.loop.completed` 之后的独立 Redis 记录和 SSE ID；
+  失败路径不发送。
+- reset reason 固定为 `cursor_expired`、`stream_missing`、
+  `terminal_stream_missing`、`corrupt_event`。
+- 分页默认 20、最大 100、opaque cursor、末页 `next_cursor=null`。
+- `harness.message.persisted.data.message_kind` 是 assistant/tool 的显式判别字段。
+
+### 产物
+
+- 包级公共 DTO/Base 接口：`backend/app/agent/**`。
+- SSE Pydantic Schema：`backend/app/schemas/**`。
+- HTTP/SSE/调用轨迹 golden fixtures 与裁决：`contracts/phase1/**`。
+- 测试专用 Scripted Streaming `BaseChatModel`、两个 Fake Tool、Recording Persistence、
+  Recording EventSink 和确定性 Completion ID Factory：`backend/tests/agent/**`。
+- 没有数据库、Redis、HTTP Endpoint、真实 Provider client 或生产 Fake。
+
+### 实际验证
+
+```text
+uv run pytest backend/tests/agent/test_contracts.py -q
+# 7 passed
+
+uv run pytest backend/tests/agent/test_langchain_contract_spike.py -q
+# 3 passed
+
+uv run ruff check backend
+# All checks passed
+
+uv run mypy backend/app
+# Success: no issues found in 13 source files
+
+uv run pytest backend/tests -q
+# 35 passed
+```
+
+所有模型调用均由测试内 Scripted `BaseChatModel` 完成，未读取真实 LLM API Key，未访问外网。
+运行 `uv` 时沿用 P01 的沙箱做法，把 `UV_CACHE_DIR` 指向仓库内被忽略的 `.uv-cache`。
+
+### 后续 Plan 导入规则
+
+- 从 `backend.app.agent` 导入 DTO 与 `Base*` 接口。
+- 从 `backend.app.schemas` 导入 SSE wire schema。
+- 不从实现子模块复制类型，不新增 `Protocol`，不靠对象“恰好有同名方法”进行结构化适配。
+- 如冻结契约不足，回到 P02 的 Schema、golden fixture 和契约测试做受控修改。

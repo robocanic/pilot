@@ -15,7 +15,7 @@ POST user Message
 → TaskRegistry 启动 Agent Runner
 → Fake Model / Fake Tool
 → 完整 Message 写 PostgreSQL
-→ Runner 单点调用 AgentEventSink
+→ Runner 单点调用 BaseAgentEventSink
 → Redis Adapter 写 Redis Stream
 → SSE 断线后按游标续接
 ```
@@ -26,9 +26,9 @@ POST user Message
 
 开始前必须确认：
 
-- P04 的 HTTP 契约和 `AgentLoopLauncher` Port 已通过测试。
-- P05 的 `AgentEventSink`/Redis Event Store 和 SSE Endpoint 已通过真实 Redis 测试。
-- P03/P04 的 Repository/Service 已能适配 P02 `ConversationStreamAccessPort`。
+- P04 的 HTTP 契约和 `BaseAgentLoopLauncher` 已通过测试。
+- P05 的 `BaseAgentEventSink`/Redis Event Store 和 SSE Endpoint 已通过真实 Redis 测试。
+- P03/P04 的 Repository/Service 已能适配 P02 `BaseConversationStreamAccess`。
 - P08 的 Runner、Middleware、TaskRegistry 和恢复 Port 已通过真实 PostgreSQL测试。
 - P02 的 golden fixtures、Completion ID 和内部事件契约没有未处理变更。
 
@@ -56,7 +56,7 @@ POST user Message
 ## 4. 交付物
 
 - 生产依赖注入装配：
-  - `ChatModelAdapter`
+  - `BaseChatModelAdapter`
   - Tool Registry
   - Agent Factory/Runner
   - TaskRegistry
@@ -72,8 +72,8 @@ POST user Message
 ## 5. 实施步骤
 
 1. 建立生产和测试两套显式依赖注入装配，不通过全局 monkeypatch 隐式替换模型。
-2. 把 P04 的 `AgentLoopLauncher` 连接到 P08 `TaskRegistry.start()`。
-3. 把 P08 Runner 的 `AgentEventSink` 连接到 P05 Redis 实现，保持 Runner 为唯一 EventSink 调用者、Redis Adapter 为唯一实际 `XADD` 实现。
+2. 把 P04 的 `BaseAgentLoopLauncher` 连接到 P08 `TaskRegistry.start()`。
+3. 把 P08 Runner 的 `BaseAgentEventSink` 连接到 P05 Redis 实现，保持 Runner 为唯一 EventSink 调用者、Redis Adapter 为唯一实际 `XADD` 实现。
 4. 装配 Message 提交、Agent 启动和启动失败修复路径。
 5. 装配 SSE Endpoint 的 Conversation 鉴权、状态查询和 Event Store。
 6. 在 lifespan 中加入启动修复；验证修复完成前 readiness 不成功。
@@ -145,7 +145,7 @@ uv run pytest
 - [ ] SSE 中途断开后 Agent 继续运行并可按游标续接。
 - [ ] 幂等、busy、配额、越权和校验错误保持 P04 契约。
 - [ ] startup repair 和 shutdown 行为通过测试。
-- [ ] Runner 是唯一 `AgentEventSink` 调用者，Redis Adapter 是唯一实际 `XADD` 实现。
+- [ ] Runner 是唯一 `BaseAgentEventSink` 调用者，Redis Adapter 是唯一实际 `XADD` 实现。
 - [ ] API/SSE/日志均不泄漏 `provider_state`。
 - [ ] Targeted tests、全量回归、lint 和 typecheck 全部通过。
 

@@ -15,14 +15,14 @@
 - Plan 03 已完成：
   - User/Conversation/Message Model、迁移、Session 和 Repository 已冻结；
   - 真实 PostgreSQL 测试环境可用。
-- P02 冻结的 HTTP JSON、分页、错误、幂等响应和 `AgentLoopLauncher` 契约已经通过 Review；本 Plan 不重新定义这些公共协议。
+- P02 冻结的 HTTP JSON、分页、错误、幂等响应和 `BaseAgentLoopLauncher` 契约已经通过 Review；本 Plan 不重新定义这些公共协议。
 - Redis 可用于 `/health/ready` 的 ping，但本 Plan 不依赖 Redis Stream。
 - 不依赖真实 Agent、LangChain、Tool、SSE、前端或真实 LLM。
 
 ## 可并行项
 
 - 可与前端页面开发并行，前提是本 Plan 先冻结 OpenAPI 和错误契约。
-- 可与 Agent 内部实现并行；双方只通过本 Plan 冻结的 `AgentLoopLauncher` Protocol 对接。
+- 可与 Agent 内部实现并行；双方只通过 P02 冻结的 `BaseAgentLoopLauncher` 对接。
 - 不得与其他 subagent 并行修改 `backend/app/api/**`、`backend/app/schemas/**` 或本 Plan 的 Service。
 - SSE Plan 可以使用已冻结路径 `/api/v1/conversations/{id}/events` 编写独立代码，但在合并前不得抢占本 Plan Router 文件。
 
@@ -81,7 +81,7 @@ SPEC.md
 - 创建 user Message、并发锁、幂等和 Agent Loop 启动边界；
 - 统一错误 Envelope、request ID、user 隔离；
 - 所有实体 ID 对前端序列化为十进制字符串；
-- 通过 Fake `AgentLoopLauncher` 独立验证消息提交。
+- 通过 Fake `BaseAgentLoopLauncher` 实现独立验证消息提交。
 
 本 Plan 不运行 Agent Loop。实际后台协程接线由后续 Plan 完成。
 
@@ -235,7 +235,7 @@ POST /api/v1/conversations/{id}/messages
   6. 创建 user Message；
   7. 首条消息时根据已清理文本更新标题；
   8. Conversation 更新为 `running`，清空旧错误，记录开始时间。
-- 数据库事务提交成功后才能调用 `AgentLoopLauncher`。
+- 数据库事务提交成功后才能调用 `BaseAgentLoopLauncher`。
 - 不允许 FastAPI `BackgroundTasks` 直接代替未来 TaskRegistry。
 
 ### 幂等契约
@@ -246,25 +246,23 @@ POST /api/v1/conversations/{id}/messages
 - 若同一 UUID 在其他 Conversation 使用，按各 Conversation 的唯一范围独立处理。
 - 唯一约束冲突必须转化为幂等读取，不能返回裸数据库异常。
 
-### AgentLoopLauncher 冻结契约
+### BaseAgentLoopLauncher 冻结契约
 
-在 `backend/app/services/agent_loop_launcher.py` 定义 Protocol：
+从 `backend.app.agent` 导入 P02 已冻结的 Base 接口并实现：
 
 ```python
-class AgentLoopLauncher(Protocol):
+class BaseAgentLoopLauncher(ABC):
+    @abstractmethod
     def start(
         self,
-        *,
-        user_id: int,
-        conversation_id: int,
-        request_message_id: int,
+        request: AgentLoopLaunchRequest,
     ) -> None: ...
 ```
 
 约束：
 
 - `start()` 只负责把已提交的执行交给未来进程内 TaskRegistry；它不接受 FastAPI Request/Response。
-- 实参均为数据库内部 `int`，不是 HTTP 字符串。
+- `AgentLoopLaunchRequest` 中的 ID 均为数据库内部 `int`，不是 HTTP 字符串。
 - Launcher 只能在事务提交后调用。
 - HTTP 请求结束不得取消未来 Launcher 创建的 Task。
 - 本 Plan 的测试只使用记录调用次数和参数的 Fake Launcher。
@@ -306,7 +304,7 @@ class AgentLoopLauncher(Protocol):
 4. bootstrap、live、ready API。
 5. Conversation CRUD 和两类游标分页。
 6. Message 提交 Service/API。
-7. `AgentLoopLauncher` Protocol、Disabled 实现和测试 Fake。
+7. `BaseAgentLoopLauncher` 的 Disabled 实现和测试 Fake。
 8. 使用真实 PostgreSQL的 Service/API 集成测试。
 9. OpenAPI 契约快照或等价的 Schema 回归测试。
 10. 给 Agent、SSE、前端 Plan 的明确交接。
@@ -314,7 +312,7 @@ class AgentLoopLauncher(Protocol):
 ## 实施步骤
 
 1. 阅读完整 SPEC、Plan 01/03 交接和当前代码。
-2. 先编写 Schema、错误 Envelope、分页和 Launcher Protocol 的契约测试。
+2. 先编写 Schema、错误 Envelope、分页和 Launcher Base 接口的契约测试。
 3. 接管 Plan 01 的 API Router 接缝，不修改应用工厂。
 4. 实现 request ID、统一异常映射和 Pydantic 校验错误映射。
 5. 实现 CurrentUserProvider 和开发身份依赖。
@@ -387,7 +385,7 @@ Targeted 测试至少覆盖：
 - 普通 API/OpenAPI/日志不包含 `provider_state`、内部 metadata 或 Secret；
 - 未知 `/api/*` 返回 JSON `404`。
 
-所有 Agent 启动测试必须使用 Fake `AgentLoopLauncher`，禁止导入或调用真实 LangChain/LLM。
+所有 Agent 启动测试必须使用 Fake `BaseAgentLoopLauncher` 实现，禁止导入或调用真实 LangChain/LLM。
 
 ### OpenAPI targeted
 
@@ -420,7 +418,7 @@ uv run pytest -q
 - [ ] deleted/越权统一 `404`。
 - [ ] Message 提交事务、行锁、sequence 和用户配额正确。
 - [ ] `client_message_id` 幂等且不重复调用 Launcher。
-- [ ] 仅使用 Fake AgentLoopLauncher 验证成功路径。
+- [ ] 仅使用 Fake BaseAgentLoopLauncher 实现验证成功路径。
 - [ ] Launcher 只在 commit 后调用，失败修复正确。
 - [ ] 未实现真实 Agent、TaskRegistry、Redis Stream 或 SSE。
 - [ ] 统一错误 Envelope 和 request ID 覆盖所有错误路径。
@@ -432,7 +430,7 @@ uv run pytest -q
 
 交给 Agent/TaskRegistry Plan：
 
-- `AgentLoopLauncher.start()` 的精确导入路径和签名；
+- `BaseAgentLoopLauncher.start()` 的精确包级导入路径和签名；
 - MessageSubmissionService 保证调用时数据库已提交；
 - `request_message_id` 是触发 user Message 的 BIGINT；
 - Launcher 同步失败的修复语义；

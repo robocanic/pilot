@@ -1,7 +1,7 @@
 # Phase 1 / Plan 06：OpenAI-compatible Provider Adapter 与 Context Builder
 
 > 状态：Planned  
-> 依赖：Plan 02 共享 DTO/Protocol 与 LangChain Spike 已完成；Provider/Profile 配置 Schema 已由基础配置 Plan 提供或接口已经冻结  
+> 依赖：Plan 02 共享 DTO/Base 接口与 LangChain Spike 已完成；Provider/Profile 配置 Schema 已由基础配置 Plan 提供或接口已经冻结  
 > 可并行项：可与 PostgreSQL Repository、Redis/SSE、Tool Registry 和前端 Plan 并行；不得与 Plan 02 同时修改共享契约  
 > 独占路径：
 > - `backend/app/agent/providers/**`
@@ -30,7 +30,7 @@
 ### 2.1 输入
 
 - Plan 02 的：
-  - `ChatModelAdapter`
+  - `BaseChatModelAdapter`
   - `ProviderConfig`
   - `PersistedMessage`
   - Scripted Model 所需的最小测试约定
@@ -52,12 +52,15 @@
 
 ### 2.2 冻结契约
 
-`ChatModelAdapter` 必须继续满足：
+`BaseChatModelAdapter` 必须继续满足：
 
 ```python
-class ChatModelAdapter(Protocol):
+class BaseChatModelAdapter(ABC):
+    @abstractmethod
     def create_model(self, config: ProviderConfig) -> BaseChatModel: ...
+    @abstractmethod
     def restore_message(self, message: PersistedMessage) -> BaseMessage: ...
+    @abstractmethod
     def extract_provider_state(self, message: AIMessage) -> dict[str, Any] | None: ...
 ```
 
@@ -115,13 +118,13 @@ Sequence[BaseMessage]
   - 完整消息组截断算法。
 - `backend/tests/fakes/llm.py`
   - 可脚本化的 Streaming `BaseChatModel`。
-  - Fake `ChatModelAdapter`。
+  - Fake `BaseChatModelAdapter` 实现。
   - 支持 Tool Call 分片、最终文本、usage、finish reason、provider_state 和异常注入。
 - Provider/Profile/Context 的单元测试，不访问真实外部服务。
 
 ## 4. 实施步骤
 
-1. 导入 Plan 02 已冻结的 Protocol/DTO，不复制定义。
+1. 从 `backend.app.agent` 导入 Plan 02 已冻结的 Base 接口/DTO，不复制定义。
 2. 定义 Profile 能力矩阵和稳定配置错误码，例如：
    - 未知 Provider/Profile。
    - 缺少模型名或 API Key。
@@ -152,7 +155,7 @@ Sequence[BaseMessage]
 - 不访问真实 OpenAI、DeepSeek、Qwen 或其他模型服务。
 - 不添加 Anthropic、Gemini、Responses API SDK。
 - 不实现 Memory、Summarization、Checkpointer 或 Store。
-- 不修改 Plan 02 的共享 Protocol；如果现有契约不足，先报告并由主 Agent回到 Plan 02 裁决。
+- 不修改 Plan 02 的共享 Base 接口；如果现有契约不足，先报告并由主 Agent回到 Plan 02 裁决。
 - 不修改 `SPEC.md`、全局依赖或独占路径之外的文件。
 
 ## 6. 自动化验证

@@ -4,9 +4,9 @@
 
 - **状态**：Pending
 - **依赖**：
-  - Plan 01 与 Plan 02 已完成，Redis 配置、`AgentEventSink`、公开 SSE Schema 和 golden fixtures 已冻结。
+  - Plan 01 与 Plan 02 已完成，Redis 配置、`BaseAgentEventSink`、公开 SSE Schema 和 golden fixtures 已冻结。
   - 基础后端工程、异步 Redis 客户端和测试配置已经可用。
-  - P02 已冻结 `ConversationStreamAccessPort`；本 Plan 使用 Fake 实现按 `conversation_id + user_id` 校验归属并读取 `agent_status`，不等待 P03/P04。
+  - P02 已冻结 `BaseConversationStreamAccess`；本 Plan 使用 Fake 实现按 `conversation_id + user_id` 校验归属并读取 `agent_status`，不等待 P03/P04。
   - `OpenAIChatCompletionChunk`、`HarnessEventEnvelope` 及共享 SSE fixtures 已由契约负责人冻结。
 - **可并行项**：
   - 可与 Agent、Provider、Tool 执行实现并行；本 Plan 使用 Fake Event Producer，不等待真实 Agent。
@@ -68,7 +68,7 @@
 
 ## 明确交付物
 
-1. `RedisAgentEventSink`，实现 P02 冻结的 `AgentEventSink.append`，并且是生产代码中唯一执行 Redis `XADD` 的 Adapter。
+1. `RedisAgentEventSink`，实现 P02 冻结的 `BaseAgentEventSink.append`，并且是生产代码中唯一执行 Redis `XADD` 的 Adapter。
 2. `ConversationEventStore` 或等价的 SSE 读取/维护窄接口：
    - `read_after`
    - `clear`
@@ -169,7 +169,7 @@ uv run pytest backend/tests
 ## 验收清单
 
 - [ ] Fake Producer 不依赖 LangChain，也能完整重放 happy-path fixture。
-- [ ] `RedisAgentEventSink` 实现冻结 Port，生产代码中没有第二个直接 `XADD` 路径。
+- [ ] `RedisAgentEventSink` 实现冻结 Base 接口，生产代码中没有第二个直接 `XADD` 路径。
 - [ ] SSE 事件来自 Redis Stream，不绑定事件生产请求。
 - [ ] 刷新/重连可以从最后事件 ID 之后恢复。
 - [ ] 客户端断开不会取消生产者。

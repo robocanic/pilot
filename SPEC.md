@@ -92,11 +92,11 @@ Phase 1 拆为 12 个可独立执行和验证的 Plan。这里的“独立”表
 | Plan | 名称 | 主要产物 | 前置 |
 | --- | --- | --- | --- |
 | P01 | 工程基线 | Python 依赖、配置、目录、Compose、后端测试入口 | 无 |
-| P02 | 契约冻结与 LangChain Spike | 公共 DTO/Protocol、golden fixtures、框架兼容性结论 | P01 |
+| P02 | 契约冻结与 LangChain Spike | 公共 DTO/Base 接口、golden fixtures、框架兼容性结论 | P01 |
 | P03 | PostgreSQL | ORM、Alembic、Repository、事务原语 | P02 |
 | P04 | HTTP API | 身份、错误、Conversation/Message API、Fake Launcher 接口 | P03 |
 | P05 | Redis Streams 与 SSE | Event Store、SSE Endpoint、游标、重放和 reset | P02 |
-| P06 | Provider 与 Context | `ChatModelAdapter`、compatibility profile、消息转换 | P02 |
+| P06 | Provider 与 Context | `BaseChatModelAdapter`、compatibility profile、消息转换 | P02 |
 | P07 | Tool 系统 | Registry、Executor、Ordered Coordinator、Fake Tool | P02 |
 | P08 | Agent Runner | `create_agent`、Middleware、Runner、TaskRegistry | P03、P06、P07 |
 | P09 | 前端 Streaming | 前端工程与依赖、EventSource 抽象、Pinia reducer、刷新恢复 | P02 |
@@ -512,9 +512,9 @@ Repository 负责数据库访问；Service 负责编排业务；API 层只处理
 
 - `agent/factory.py`：使用 Provider Adapter、Tool Registry、System Prompt 和 Middleware 构建 `create_agent` 实例，不包含 HTTP 逻辑。
 - `agent/context.py`：把 PostgreSQL Message 和服务端私有 `provider_state` 转换为 LangChain Message，并负责上下文边界。
-- `agent/contracts.py` 和 `agent/dto.py`：保存 P02 冻结的内部 Port 与 DTO；后续 Plan 只能消费，不能各自复制一套。
+- `agent/contracts.py` 和 `agent/dto.py`：保存 P02 冻结的内部 Base 接口与 DTO；公共类型由 `agent/__init__.py` 统一导出，后续 Plan 只能消费，不能各自复制一套。
 - `agent/middleware/`：实现 Message 持久化、顺序 Tool 执行和调用限制等 Agent 生命周期约束。
-- `agent/runner.py`：在后台协程中运行 Agent、转换流式事件并维护 Agent Loop 终态；它是本轮 Agent Loop 唯一允许调用出站 `AgentEventSink` 的编排组件，Redis Adapter 在该 Port 后执行实际 `XADD`。
+- `agent/runner.py`：在后台协程中运行 Agent、转换流式事件并维护 Agent Loop 终态；它是本轮 Agent Loop 唯一允许调用出站 `BaseAgentEventSink` 的编排组件，Redis Adapter 在该 Base 接口后执行实际 `XADD`。
 - `db/models/`：SQLAlchemy ORM 模型，描述 PostgreSQL 表、字段、关系和约束。
 - `db/repositories/`：封装 SQLAlchemy 查询和写入，不定义 HTTP 请求响应。
 - `schemas/`：Pydantic 模型，负责 API/SSE 的输入校验、输出序列化和 OpenAPI Schema，不创建数据库表。
@@ -719,7 +719,7 @@ Phase 1 至少包含以下内部 Middleware 职责：
 
 Middleware 的执行顺序属于应用契约，必须由集成测试固定。Agent Runner 负责整个 Agent Loop 的开始、成功完成、致命失败和终态修复，不把这些职责交给 Provider SDK。
 
-Middleware 不得绕过 Runner 独立调用 `AgentEventSink` 或 Redis。Middleware 通过 LangChain Runtime Stream Writer 产生应用内部类型化事件；Runner 按 `astream(version="v2")` 的到达顺序，把 `messages`、`custom` 和终态事件统一转换并调用 `AgentEventSink`，Redis Adapter 再写入同一个 Redis Stream，从而保证 token delta、`harness.message.persisted`、Tool 生命周期和 `[DONE]` 的顺序。
+Middleware 不得绕过 Runner 独立调用 `BaseAgentEventSink` 或 Redis。Middleware 通过 LangChain Runtime Stream Writer 产生应用内部类型化事件；Runner 按 `astream(version="v2")` 的到达顺序，把 `messages`、`custom` 和终态事件统一转换并调用 `BaseAgentEventSink`，Redis Adapter 再写入同一个 Redis Stream，从而保证 token delta、`harness.message.persisted`、Tool 生命周期和 `[DONE]` 的顺序。
 
 ### 9.2 Tool 抽象与执行
 
@@ -747,19 +747,22 @@ Middleware 不得绕过 Runner 独立调用 `AgentEventSink` 或 Redis。Middlew
 应用层定义 Provider-neutral 的 LangChain Chat Model Adapter。Provider Adapter 不拥有独立的 Agent Loop，也不向业务层暴露 Provider SDK 的自定义流式接口。Adapter 至少负责创建 `BaseChatModel`、恢复 Provider 私有消息状态和从完整 `AIMessage` 提取需要持久化的 Provider State：
 
 ```python
-class ChatModelAdapter(Protocol):
+class BaseChatModelAdapter(ABC):
+    @abstractmethod
     def create_model(
         self,
         config: ProviderConfig,
     ) -> BaseChatModel:
         ...
 
+    @abstractmethod
     def restore_message(
         self,
         message: PersistedMessage,
     ) -> BaseMessage:
         ...
 
+    @abstractmethod
     def extract_provider_state(
         self,
         message: AIMessage,
@@ -767,7 +770,7 @@ class ChatModelAdapter(Protocol):
         ...
 ```
 
-Agent Factory 把 `ChatModelAdapter.create_model()` 返回的 `BaseChatModel` 交给 `create_agent`。数据库 Message 通过 Adapter/Context Builder 转换为 LangChain `HumanMessage`、`AIMessage` 和 `ToolMessage`；业务层不得处理 Provider SDK 的原始响应对象。
+Agent Factory 把 `BaseChatModelAdapter.create_model()` 返回的 `BaseChatModel` 交给 `create_agent`。数据库 Message 通过 Adapter/Context Builder 转换为 LangChain `HumanMessage`、`AIMessage` 和 `ToolMessage`；业务层不得处理 Provider SDK 的原始响应对象。简单的跨模块复用通过包级 `__init__.py` 导出；只有存在可替换实现的运行时边界才定义显式 `Base` 抽象基类，不使用 `typing.Protocol` 或隐式鸭子类型充当应用接口。
 
 Agent Runner 使用 LangChain Agent 的 `astream()` 消费流：
 
@@ -794,7 +797,7 @@ openai_chat_completions
 `llm` 配置段至少包含 `provider`、`compatibility_profile`、`model`、`base_url`、
 `api_key`、`request_timeout_seconds` 和 `max_retries`。
 
-后续原生 OpenAI Responses、Anthropic Messages 和 Gemini `generateContent` 通过新增 `ChatModelAdapter` 实现，不改变 LangChain Agent Factory、PostgreSQL Message 结构和浏览器 SSE 协议。
+后续原生 OpenAI Responses、Anthropic Messages 和 Gemini `generateContent` 通过新增 `BaseChatModelAdapter` 实现，不改变 LangChain Agent Factory、PostgreSQL Message 结构和浏览器 SSE 协议。
 
 ### 9.4 Agent Loop 执行顺序
 
@@ -807,16 +810,16 @@ openai_chat_completions
 7. API 返回 `202 Accepted`，响应中只有 Conversation 和刚创建的用户 Message。
 8. Agent 协程写入 `harness.loop.started`，从 PostgreSQL 加载完整上下文，通过 Provider Adapter 创建 `BaseChatModel`，并从当前 Registry 构造 LangChain Tools。
 9. Agent Factory 使用模型、Tools、System Prompt 和应用 Middleware 调用 `create_agent`；Runner 通过 `agent.astream(..., stream_mode=["messages", "updates", "custom"], version="v2")` 运行本轮 Agent。
-10. Runner 把 `messages` 流中的 `AIMessageChunk` 转换为标准 `chat.completion.chunk` 并先调用 `AgentEventSink`；Redis Adapter 将其 `XADD` 到 Redis，同时 Runner 在内存中按 Completion ID 聚合当前 assistant Message。Provider 私有字段不得进入浏览器事件。
+10. Runner 把 `messages` 流中的 `AIMessageChunk` 转换为标准 `chat.completion.chunk` 并先调用 `BaseAgentEventSink`；Redis Adapter 将其 `XADD` 到 Redis，同时 Runner 在内存中按 Completion ID 聚合当前 assistant Message。Provider 私有字段不得进入浏览器事件。
 11. 当前模型调用结束后，Message Persistence Middleware 校验完整 `AIMessage`，提取 `provider_state` 并形成数据库 assistant Message：
-    - 如果包含 `tool_calls`，在事务中分配 `sequence_no`、持久化 assistant Message，提交后通过 Runtime Stream Writer 发出内部 `message.persisted` 事件，然后才允许 Tool 执行；Runner 将该事件转换为 `harness.message.persisted` 并交给 `AgentEventSink`。
+    - 如果包含 `tool_calls`，在事务中分配 `sequence_no`、持久化 assistant Message，提交后通过 Runtime Stream Writer 发出内部 `message.persisted` 事件，然后才允许 Tool 执行；Runner 将该事件转换为 `harness.message.persisted` 并交给 `BaseAgentEventSink`。
     - 如果不包含 `tool_calls`，它就是最终 assistant Message；在同一事务中持久化该 Message 并把 Conversation 恢复为 `idle`。
 12. Tool Execution Middleware 对 assistant Message 中的 Tool Call 按数组顺序执行：
     - 等待顺序执行协调器允许当前 `tool_call_id` 进入 Tool Executor。
     - 写入 `harness.tool.started`。
     - 聚合并校验 arguments，调用 Tool Executor。
     - 无论成功还是可恢复失败，都在事务中持久化一条匹配 `tool_call_id` 的 tool Message。
-    - 提交后通过 Runtime Stream Writer 依次发出内部 `message.persisted` 和 `tool.completed` 或 `tool.failed` 事件，Runner 将其转换为对应 `harness.*` 事件并交给 `AgentEventSink`；最后把对应 LangChain `ToolMessage` 返回 Agent State。
+    - 提交后通过 Runtime Stream Writer 依次发出内部 `message.persisted` 和 `tool.completed` 或 `tool.failed` 事件，Runner 将其转换为对应 `harness.*` 事件并交给 `BaseAgentEventSink`；最后把对应 LangChain `ToolMessage` 返回 Agent State。
 13. 所有 Tool Message 持久化并进入 Agent State 后，LangChain Agent 自动再次调用模型，重复步骤 10–12，直到产生无 Tool Call 的最终 assistant Message 或达到循环限制。
 14. 步骤 11 中最终 assistant Message 与 Conversation `agent_status=idle` 的事务提交后，Runner 依次写入 `harness.message.persisted`、`harness.loop.completed`、唯一的 `data: [DONE]`，然后让 SSE 在事件消费完毕后关闭。
 15. Agent Loop 遇到致命错误时，Runner 保留此前已经完成的 assistant/tool Message，不持久化当前尚未完成的 assistant delta；对任何已持久化但尚无结果的 Tool Call 补写 `tool_not_executed` 或 `tool_result_unknown` 等脱敏终止 Tool Message，然后把 Conversation 更新为 `failed`，写入 `harness.loop.failed`。
@@ -1186,7 +1189,7 @@ Phase 1：
 - Message Persistence Middleware 总是在 Tool 执行或下一次模型调用前提交完整 assistant Message。
 - Tool Execution Middleware 总是在把 `ToolMessage` 返回 Agent State 前提交对应数据库 tool Message。
 - Middleware 顺序变化会导致集成测试失败，LangChain/LangGraph 升级不得静默改变落库和事件时序。
-- Middleware、Tool 和 Provider Adapter 不直接调用 Redis 或 `AgentEventSink`；同一 Agent Loop 的全部 SSE 事件只由 Runner 单点有序提交给 `AgentEventSink`，Redis Adapter 是唯一执行实际 `XADD` 的实现。
+- Middleware、Tool 和 Provider Adapter 不直接调用 Redis 或 `BaseAgentEventSink`；同一 Agent Loop 的全部 SSE 事件只由 Runner 单点有序提交给 `BaseAgentEventSink`，Redis Adapter 是唯一执行实际 `XADD` 的实现。
 - `request_message_id` 能把同一 Agent Loop 产生的全部 assistant/tool Message 关联到触发 user Message。
 - Tool 参数经过 Pydantic 校验；未知 Tool、非法参数、超时和超大输出产生稳定且脱敏的错误。
 - 可恢复 Tool 失败产生 `harness.tool.failed` 和错误 Tool Message 后，模型仍可继续调用。
@@ -1208,7 +1211,7 @@ Phase 1：
 - 应用启动时清理遗留的 `agent_status=running` Conversation，并为缺失结果的 Tool Call 补写 `server_restarted` 终止 Tool Message。
 - `/api/*` 的 404 不返回 `index.html`。
 
-LLM 测试使用 Fake Streaming `BaseChatModel` 和 Fake `ChatModelAdapter`，不访问真实外部 API。
+LLM 测试使用 Fake Streaming `BaseChatModel` 和 Fake `BaseChatModelAdapter` 实现，不访问真实外部 API。
 
 ### 17.2 前端
 
@@ -1274,7 +1277,7 @@ PostgreSQL Enum、JSONB、约束、行锁和并发必须在真实 PostgreSQL 上
 - 所有 PostgreSQL 模型继承统一审计/软删除 Mixin。
 - 左侧对话列表与中间对话流可用。
 - 可以创建、切换、改名和软删除对话。
-- 可以通过 OpenAI-compatible `ChatModelAdapter` 创建 LangChain `BaseChatModel`，并调用配置的 OpenAI、DeepSeek、Qwen 等兼容模型。
+- 可以通过 OpenAI-compatible `BaseChatModelAdapter` 创建 LangChain `BaseChatModel`，并调用配置的 OpenAI、DeepSeek、Qwen 等兼容模型。
 - compatibility profile 能隔离 Provider 参数差异，并在服务端保存 Tool Call 所必需但不向前端暴露的 continuation state。
 - `langchain.agents.create_agent`、应用 Middleware、通用 Tool Registry、Pydantic 参数校验、顺序 Tool Executor 和 Tool Message 持久化可用；Phase 1 不手写 `StateGraph`。
 - 一个 Agent Loop 支持至少两次模型调用和一次 Tool Call。
