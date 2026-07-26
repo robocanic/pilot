@@ -1,0 +1,342 @@
+import {
+  defineComponent,
+  h,
+  nextTick,
+  ref,
+  type PropType,
+} from "vue";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import ComposerScript from "@/components/AppChatComposer.vue";
+import ConversationItemScript from "@/components/AppConversationItem.vue";
+import MessageListScript from "@/components/AppMessageList.vue";
+import ShellScript from "@/components/AppShell.vue";
+import {
+  parseConversationResponse,
+  type ConversationSummary,
+} from "@/types";
+
+import { loadHttpGolden } from "../streaming/fixtures";
+import {
+  findTestNode,
+  invokeBinding,
+  mountForTest,
+  readBindingRef,
+  runScriptSetup,
+  trigger,
+} from "./renderer";
+
+const senderControl: {
+  text: string;
+  clearCount: number;
+} = {
+  text: "",
+  clearCount: 0,
+};
+
+const SenderStub = defineComponent({
+  name: "XSender",
+  emits: {
+    change: (): boolean => true,
+    submit: (): boolean => true,
+  },
+  setup(_props, { emit, expose }) {
+    expose({
+      getModelValue: () => ({
+        html: "",
+        text: senderControl.text,
+        mention: [],
+        trigger: {},
+        select: {},
+        input: {},
+      }),
+      clear: () => {
+        senderControl.text = "";
+        senderControl.clearCount += 1;
+      },
+    });
+    return () =>
+      h("sender-editor", {
+        onInput: (value: unknown): void => {
+          if (typeof value !== "string") {
+            throw new Error("Sender input must be a string.");
+          }
+          senderControl.text = value;
+          emit("change");
+        },
+        onKeydown: (key: unknown): void => {
+          if (key === "Enter") {
+            emit("submit");
+          }
+        },
+      });
+  },
+});
+
+const InteractiveComposer = defineComponent({
+  props: {
+    disabled: { type: Boolean, required: true },
+    loading: { type: Boolean, required: true },
+    maxLength: { type: Number, required: true },
+    placeholder: { type: String, default: "Message Cloud Harness" },
+    onSend: {
+      type: Function as PropType<(content: string) => Promise<void>>,
+      required: true,
+    },
+  },
+  setup(props, context) {
+    const bindings = runScriptSetup(ComposerScript, props, context);
+    const sender = readBindingRef(bindings, "sender");
+    const validationError = readBindingRef(bindings, "validationError");
+    return () =>
+      h("composer-host", [
+        h(SenderStub, {
+          ref: sender,
+          onChange: (): unknown => invokeBinding(bindings, "syncDraft"),
+          onSubmit: (): unknown => invokeBinding(bindings, "submit"),
+        }),
+        h("composer-error", String(validationError.value ?? "")),
+      ]);
+  },
+});
+
+const InteractiveConversationItem = defineComponent({
+  props: {
+    conversation: {
+      type: Object as PropType<ConversationSummary>,
+      required: true,
+    },
+    active: { type: Boolean, required: true },
+  },
+  emits: {
+    select: (_conversationId: string): boolean => true,
+    rename: (_conversationId: string, _title: string): boolean => true,
+    remove: (_conversationId: string): boolean => true,
+  },
+  setup(props, context) {
+    const bindings = runScriptSetup(ConversationItemScript, props, context);
+    const editing = readBindingRef(bindings, "editing");
+    const titleDraft = readBindingRef(bindings, "titleDraft");
+    const titleInput = readBindingRef(bindings, "titleInput");
+    return () => {
+      if (editing.value === true) {
+        return h("conversation-title-input", {
+          ref: titleInput,
+          value: titleDraft.value,
+          onInput: (value: unknown): void => {
+            if (typeof value !== "string") {
+              throw new Error("Conversation title must be a string.");
+            }
+            titleDraft.value = value;
+          },
+          onKeydown: (key: unknown): unknown =>
+            key === "Enter"
+              ? invokeBinding(bindings, "commitRename")
+              : key === "Escape"
+                ? invokeBinding(bindings, "cancelRename")
+                : undefined,
+        });
+      }
+      return h("conversation-actions", [
+        h("rename-button", {
+          onClick: (): unknown => invokeBinding(bindings, "beginRename"),
+          onKeydown: (key: unknown): unknown =>
+            key === "Enter"
+              ? invokeBinding(bindings, "beginRename")
+              : undefined,
+        }),
+        h("delete-button", {
+          onClick: (): void => context.emit("remove", props.conversation.id),
+          onKeydown: (key: unknown): void => {
+            if (key === "Enter") {
+              context.emit("remove", props.conversation.id);
+            }
+          },
+        }),
+      ]);
+    };
+  },
+});
+
+const InteractiveShell = defineComponent({
+  props: {
+    mobileOpen: { type: Boolean, required: true },
+  },
+  emits: {
+    "update:mobileOpen": (_open: boolean): boolean => true,
+  },
+  setup(props, context) {
+    const bindings = runScriptSetup(ShellScript, props, context);
+    const mobileOpen = readBindingRef(bindings, "mobileOpen");
+    return () =>
+      h("shell-host", [
+        h("mobile-menu-button", {
+          onClick: (): void => {
+            mobileOpen.value = true;
+          },
+        }),
+        h("drawer-state", String(mobileOpen.value)),
+      ]);
+  },
+});
+
+const InteractiveShellHost = defineComponent({
+  setup() {
+    const mobileOpen = ref(false);
+    return () =>
+      h(InteractiveShell, {
+        mobileOpen: mobileOpen.value,
+        "onUpdate:mobileOpen": (open: boolean): void => {
+          mobileOpen.value = open;
+        },
+      });
+  },
+});
+
+const InteractiveMessageList = defineComponent({
+  props: {
+    messages: { type: Array, required: true },
+    streamingMessages: { type: Array, required: true },
+    tools: { type: Array, required: true },
+    loading: { type: Boolean, required: true },
+  },
+  setup(props, context) {
+    const bindings = runScriptSetup(MessageListScript, props, context);
+    const scroller = readBindingRef(bindings, "scroller");
+    return () =>
+      h("message-scroller", {
+        ref: scroller,
+        onScroll: (): unknown =>
+          invokeBinding(bindings, "updateFollowPreference"),
+        onFollow: (): unknown =>
+          invokeBinding(bindings, "scrollToLatestIfFollowing"),
+      });
+  },
+});
+
+describe("real script-setup component interactions", () => {
+  beforeEach(() => {
+    senderControl.text = "";
+    senderControl.clearCount = 0;
+  });
+
+  it("drives Composer input and Enter, clearing only after success", async () => {
+    const onSend = vi.fn<(content: string) => Promise<void>>().mockResolvedValue();
+    const mounted = mountForTest(InteractiveComposer, {
+      disabled: false,
+      loading: false,
+      maxLength: 100,
+      onSend,
+    });
+    const editor = findTestNode(mounted.root, "sender-editor");
+
+    await trigger(editor, "onInput", "  Hello  ");
+    await trigger(editor, "onKeydown", "Enter");
+    await flushPromises();
+
+    expect(onSend).toHaveBeenCalledWith("Hello");
+    expect(senderControl).toEqual({ text: "", clearCount: 1 });
+    mounted.app.unmount();
+  });
+
+  it("keeps Composer content and displays an error when Enter submission fails", async () => {
+    const onSend = vi
+      .fn<(content: string) => Promise<void>>()
+      .mockRejectedValue(new Error("busy"));
+    const mounted = mountForTest(InteractiveComposer, {
+      disabled: false,
+      loading: false,
+      maxLength: 100,
+      onSend,
+    });
+    const editor = findTestNode(mounted.root, "sender-editor");
+
+    await trigger(editor, "onInput", "Keep me");
+    await trigger(editor, "onKeydown", "Enter");
+    await flushPromises();
+
+    expect(onSend).toHaveBeenCalledWith("Keep me");
+    expect(senderControl).toEqual({ text: "Keep me", clearCount: 0 });
+    expect(findTestNode(mounted.root, "composer-error").children[0]?.text).toContain(
+      "draft has been kept",
+    );
+    mounted.app.unmount();
+  });
+
+  it("drives ConversationItem keyboard rename and delete activation", async () => {
+    const conversation = parseConversationResponse(
+      loadHttpGolden().conversation_detail,
+    );
+    const renamed = vi.fn<(conversationId: string, title: string) => void>();
+    const removed = vi.fn<(conversationId: string) => void>();
+    const mounted = mountForTest(InteractiveConversationItem, {
+      conversation,
+      active: true,
+      onRename: renamed,
+      onRemove: removed,
+    });
+
+    await trigger(findTestNode(mounted.root, "rename-button"), "onKeydown", "Enter");
+    await nextTick();
+    const input = findTestNode(mounted.root, "conversation-title-input");
+    expect(input.focusCount).toBe(1);
+    expect(input.selectCount).toBe(1);
+    await trigger(input, "onInput", "Renamed with keyboard");
+    await trigger(input, "onKeydown", "Enter");
+    await nextTick();
+    expect(renamed).toHaveBeenCalledWith(
+      conversation.id,
+      "Renamed with keyboard",
+    );
+
+    await trigger(findTestNode(mounted.root, "delete-button"), "onKeydown", "Enter");
+    expect(removed).toHaveBeenCalledWith(conversation.id);
+    mounted.app.unmount();
+  });
+
+  it("opens the mobile Drawer model from the menu control", async () => {
+    const mounted = mountForTest(InteractiveShellHost, {});
+
+    await trigger(findTestNode(mounted.root, "mobile-menu-button"), "onClick");
+    await nextTick();
+
+    expect(findTestNode(mounted.root, "drawer-state").children[0]?.text).toBe(
+      "true",
+    );
+    mounted.app.unmount();
+  });
+
+  it("auto-scrolls only while the user remains near the bottom", async () => {
+    const mounted = mountForTest(InteractiveMessageList, {
+      messages: [],
+      streamingMessages: [],
+      tools: [],
+      loading: false,
+    });
+    const scroller = findTestNode(mounted.root, "message-scroller");
+    await flushPromises();
+    expect(scroller.scrollTop).toBe(500);
+
+    scroller.scrollTop = 100;
+    scroller.scrollHeight = 800;
+    await trigger(scroller, "onScroll");
+    scroller.scrollHeight = 900;
+    await trigger(scroller, "onFollow");
+    await nextTick();
+    expect(scroller.scrollTop).toBe(100);
+
+    scroller.scrollTop = 800;
+    await trigger(scroller, "onScroll");
+    scroller.scrollHeight = 1_000;
+    await trigger(scroller, "onFollow");
+    await nextTick();
+    expect(scroller.scrollTop).toBe(1_000);
+    mounted.app.unmount();
+  });
+});
+
+async function flushPromises(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await nextTick();
+}

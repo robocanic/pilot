@@ -1,0 +1,35 @@
+:root {
+  color-scheme: light;
+  --color-background: #ffffff;
+  --color-surface: #f4f4f4;
+  --color-surface-hover: #ebebeb;
+  --color-border: #e0e0e0;
+  --color-text: #161616;
+  --color-text-secondary: #525252;
+  --color-action: #161616;
+  --color-action-text: #ffffff;
+  --color-focus: #0f62fe;
+  --color-info: #0043ce;
+  --color-success: #198038;
+  --color-warning: #8e6a00;
+  --color-danger: #da1e28;
+  --color-danger-surface: #fff1f1;
+  --color-user-message: #e8e8e8;
+  --radius-small: 0.45rem;
+  --radius-medium: 0.75rem;
+  --sidebar-width: clamp(17rem, 23vw, 21rem);
+  --content-width: 54rem;
+  --el-color-primary: var(--color-action);
+  --el-color-primary-light-3: #393939;
+  --el-color-primary-light-5: #6f6f6f;
+  --el-color-primary-light-7: #a8a8a8;
+  --el-color-primary-light-8: #c6c6c6;
+  --el-color-primary-light-9: #e8e8e8;
+  --el-color-primary-dark-2: #000000;
+  --el-border-color: var(--color-border);
+  --el-border-color-light: var(--color-border);
+  --el-text-color-primary: var(--color-text);
+  --el-text-color-regular: var(--color-text-secondary);
+  --el-bg-color: var(--color-background);
+  --el-fill-color-light: var(--color-surface);
+}

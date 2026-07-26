@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-- **状态**：Pending
+- **状态**：Completed
 - **依赖**：
   - Vue 3、TypeScript、Vue Router、Pinia、Element Plus、Element-Plus-X、markdown-it、DOMPurify 和前端测试依赖已由前端基础/Plan 09 安装。
   - Plan 09 已完成 targeted tests，并冻结 Store 公共接口、Fake Stores 和前端依赖。
@@ -174,16 +174,16 @@ pnpm --dir frontend build
 
 ## 验收清单
 
-- [ ] 左侧 Conversation 列表和中间对话流可用。
-- [ ] 页面只依赖 Store 与 `App*` 包装组件。
-- [ ] 正式 Message、临时 assistant 和 Tool 状态展示关系明确。
-- [ ] running、reconnecting、failed 状态对用户可见。
-- [ ] Composer 不会触发同 Conversation 的并发 Agent Loop。
-- [ ] Markdown 输出经过 DOMPurify。
-- [ ] 桌面和移动端布局符合 Phase 1。
-- [ ] 无右侧栏、上传、Artifact、Sandbox 或登录功能。
-- [ ] targeted、typecheck 和 build 全部通过。
-- [ ] 未修改独占路径之外的业务文件。
+- [x] 左侧 Conversation 列表和中间对话流可用。
+- [x] 页面只依赖 Store 与 `App*` 包装组件。
+- [x] 正式 Message、临时 assistant 和 Tool 状态展示关系明确。
+- [x] running、reconnecting、failed 状态对用户可见。
+- [x] Composer 不会触发同 Conversation 的并发 Agent Loop。
+- [x] Markdown 输出经过 DOMPurify。
+- [x] 桌面和移动端布局符合 Phase 1。
+- [x] 无右侧栏、上传、Artifact、Sandbox 或登录功能。
+- [x] targeted、typecheck 和 build 全部通过。
+- [x] 未修改独占路径之外的业务文件。
 
 ## 交接说明
 
@@ -196,3 +196,86 @@ pnpm --dir frontend build
 - 使用 Fake Stores 和 Plan 09 Fake EventSource 的示例。
 - 任何 Store 接口缺口或组件库兼容问题。
 - 不得把 UI 未完成项留给 P12 以“接线”名义实现。
+
+## 实施结果与交接
+
+> 完成日期：2026-07-26
+> 结果：P10 targeted、完整前端回归、严格类型检查和生产构建均通过
+
+### 路由与启动
+
+- `frontend/src/main.ts` 创建 Vue 应用并安装 Pinia、Vue Router、Element Plus 与
+  Element-Plus-X；应用入口为 `App.vue`。
+- `createAppRouter()` 注册 `/` 与 `/c/:conversationId`。`/` 在初始化 Store 后跳转到
+  最近 Conversation；没有历史时保留新会话空状态。
+- `ConversationWorkspaceView` 只消费 P09 Store/Composable，并通过 `App*` wrapper
+  呈现。路由切换和组件卸载都会关闭旧 Conversation 流。
+
+### UI 行为
+
+- 桌面使用左侧 Conversation 列表与中间消息流双栏；移动端通过 Element Plus Drawer
+  显示同一 Conversation 导航，不存在右侧空栏。
+- Conversation 支持创建、切换、内联改名、软删除和分页加载。删除运行中的
+  Conversation 保留原列表项并显示服务端可理解错误。
+- 正式 user/assistant/tool Message 与按 Completion ID 分组的临时 assistant 分开消费；
+  Tool trace 按 assistant `tool_calls` 声明顺序合并，并以 `tool_call_id` 将正式结果和实时状态
+  收敛为单张卡片；实时状态覆盖同一调用的正式状态。`content=null` 的纯 Tool Call
+  assistant 不生成空消息气泡，有实际正文时仍保留 assistant 气泡。
+- Tool 卡片显示 requested、running、completed、failed 文本状态。刷新后仅将精确匹配
+  `{"error":{"code":"…","message":"…"}}` 的正式 Tool 内容恢复为失败，其余业务输出按成功展示。
+- Composer 通过 `useConversationStreaming().send()` 提交，空值和最大长度在 UI
+  边界校验；成功后清空，失败时保留草稿；running/提交中禁止重复发送。
+- `AppMarkdown` 使用 `markdown-it`（关闭模型原始 HTML）渲染，再由 DOMPurify 清理；
+  外链统一增加 `target="_blank"` 与 `rel="noopener noreferrer"`。
+- 自动滚动只在用户仍处于列表底部附近时跟随，不抢走向上阅读时的位置；流式正文不放入
+  `aria-live`。
+
+### E2E 稳定标识
+
+- `desktop-layout`
+- `mobile-menu`
+- `mobile-drawer`
+- `sidebar`
+- `new-conversation`
+- `conversation-item`
+- `status-banner`
+- `message-list`
+- `message`
+- `tool-card`
+- `composer`
+
+### 测试与 Fake 使用
+
+- `frontend/tests/ui/workspace.test.ts` 使用 P09 `createFakeStoreHarness()` 验证 CRUD、
+  运行中删除、发送后正式 user Message 立即进入 Store、失败后输入恢复，以及快速 A→B
+  路由切换时旧请求不能覆盖最终 B 状态且旧流会断开。
+- `frontend/tests/ui/rendering.test.ts` 使用 P09 `FakeEventSourceFactory` 和共享 fixture
+  派生事件，推进多个 Completion ID 及 Tool completed/failed 状态并验证 SSR DOM；另验证
+  persisted + live Tool trace 的顺序、去重和刷新失败恢复。
+- `frontend/tests/ui/component-interactions.test.ts` 用 Vue custom renderer 挂载真实 SFC
+  `setup`，覆盖 Composer 输入与 Enter 提交（成功清空、失败保留）、ConversationItem
+  键盘改名/删除、移动 Drawer model 和不抢阅读位置的自动滚动。
+- Markdown、Router 和 Tool trace 纯模型均有独立测试；测试不访问真实 LLM、PostgreSQL、
+  Redis 或网络。
+
+### 实际验证
+
+```text
+pnpm --dir frontend test:unit -- tests/ui
+# 12 test files passed; 46 tests passed（包含 P09 回归）
+
+pnpm --dir frontend test
+# 12 test files passed; 46 tests passed
+
+pnpm --dir frontend typecheck
+# vue-tsc app + tsc tests + tsc node configs passed
+
+pnpm --dir frontend build
+# Vite production build passed; 1737 modules transformed
+```
+
+构建仅报告单个前端 chunk 超过 500 kB 的非阻断提示。P10 未修改 P09 Store、Transport、
+共享 fixture、依赖或锁文件，也未修改后端。P09 的 Vitest 配置需要加载已安装的
+`@vitejs/plugin-vue` 才能编译组件测试；该最小前置修正由 P09 所有者处理，不属于 P10
+提交。当前无 Store 接口缺口或组件库兼容 blocker。Vite `/api` 开发代理和生产 SPA
+装配仍由 P12 按既定边界完成。
