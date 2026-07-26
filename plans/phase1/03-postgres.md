@@ -2,7 +2,7 @@
 
 ## 状态
 
-- 状态：`pending`
+- 状态：`completed`
 - 实施角色：单一 subagent
 - 依据：仓库根目录 `SPEC.md` 和已完成的 Plan 01
 - 完成后更新为：`completed`，并在交接说明中记录 migration revision、Repository 契约和验证结果
@@ -330,19 +330,19 @@ uv run pytest -q
 
 ## 验收清单
 
-- [ ] 只有一个 Alembic head。
-- [ ] 空 PostgreSQL 可 `upgrade head`。
-- [ ] migration 往返成功。
-- [ ] 三个 Model 使用 BIGINT Identity 和统一公共 Mixin。
-- [ ] 所有普通 Repository 查询强制 `user_id` 且排除 deleted。
-- [ ] Message 角色约束、唯一约束和索引符合 SPEC。
-- [ ] `provider_state` 仅服务端可用。
-- [ ] Conversation 行锁和 sequence 分配通过并发测试。
-- [ ] User→Conversation 锁顺序和用户配额原语已冻结。
-- [ ] 软删除事务和 `updated_at` 行为通过测试。
-- [ ] 开发用户初始化幂等。
-- [ ] Ruff、mypy、pytest 全量通过。
-- [ ] 未修改 API、Agent、SSE、共享依赖或 SPEC。
+- [x] 只有一个 Alembic head。
+- [x] 空 PostgreSQL 可 `upgrade head`。
+- [x] migration 往返成功。
+- [x] 三个 Model 使用 BIGINT Identity 和统一公共 Mixin。
+- [x] 所有普通 Repository 查询强制 `user_id` 且排除 deleted。
+- [x] Message 角色约束、唯一约束和索引符合 SPEC。
+- [x] `provider_state` 仅服务端可用。
+- [x] Conversation 行锁和 sequence 分配通过并发测试。
+- [x] User→Conversation 锁顺序和用户配额原语已冻结。
+- [x] 软删除事务和 `updated_at` 行为通过测试。
+- [x] 开发用户初始化幂等。
+- [x] Ruff、mypy、pytest 全量通过。
+- [x] 未修改 API、Agent、SSE、共享依赖或 SPEC。
 
 ## 交接说明
 
@@ -373,3 +373,167 @@ uv run pytest -q
 - 所有结果及测试数量；
 - 已冻结的 Repository 签名；
 - 未完成项、风险或工作树原有修改。
+
+## 实施结果与交接
+
+> 完成日期：2026-07-26  
+> migration revision：`20260726_0001`  
+> 实测 PostgreSQL：17.10  
+> 结果：P03 验收通过，无未完成项
+
+### 数据库产物与导入路径
+
+- 公共包入口为 `backend.app.db`；P04 和后续 Agent Plan 从该包导入具体 Repository、
+  Pydantic command/record/cursor、Session helper、ORM Model 与数据库 Enum。
+- `Base`、`RecordStatus`、`UserRole` 位于 `backend.app.db.base`；`AgentStatus` 与
+  `MessageRole` 复用 P02 的 `backend.app.agent` 包级导出，不复制第二套 DTO Enum。
+- ORM Model 为 `backend.app.db.models.User`、`Conversation`、`Message`，并统一继承
+  `AuditMixin`。关系均配置为 `lazy="raise"`，避免 ORM 属性访问隐式 I/O。
+- Repository 返回 `UserRecord`、`ConversationRecord`、`MessageRecord` 等不可变 Pydantic
+  value，不把 ORM 对象传到 API/Agent。
+- 没有为简单数据库模块调用新增 ABC/Protocol；三个具体 Repository 由
+  `backend.app.db.__init__` 直接导出。
+
+### Session 接入
+
+```python
+engine = create_engine(settings.database)
+session_factory = create_session_factory(engine)
+
+async with session_scope(session_factory) as session:
+    users = UserRepository(session)
+    conversations = ConversationRepository(session)
+    messages = MessageRepository(session)
+```
+
+- `create_engine()` 只创建 lazy async engine，导入和实例化时不建立连接。
+- 一个并发任务使用一个 `AsyncSession`；Repository 不自行提交 Service 编排的事务。
+- P11 在 lifespan 装配 engine/session factory，并在关闭时 `await engine.dispose()`。
+
+### 冻结的 Repository 方法
+
+```text
+UserRepository
+  get_normal_by_id(user_id)
+  lock_normal_by_id(user_id)
+  ensure_dev_user(*, user_id, display_name, role, email)
+
+ConversationRepository
+  create_for_user(user_id, command)
+  get_normal_for_user(user_id, conversation_id)
+  lock_normal_for_user(user_id, conversation_id)
+  list_normal_for_user(user_id, *, cursor, limit)
+  count_running_for_user(user_id)
+  update_title(user_id, conversation_id, *, title)
+  mark_running(user_id, conversation_id)
+  mark_idle(user_id, conversation_id)
+  mark_failed(user_id, conversation_id, *, error_code, error_message)
+  soft_delete_with_messages(user_id, conversation_id)
+  list_running_for_recovery(user_id)
+
+MessageRepository
+  get_normal_for_user(user_id, conversation_id, message_id)
+  get_request_user_message(user_id, conversation_id, request_message_id)
+  find_user_by_client_message_id(user_id, conversation_id, client_message_id)
+  list_normal_for_conversation(
+      user_id, conversation_id, *, sequence_cursor, limit
+  )
+  next_sequence_no_while_conversation_locked(user_id, conversation_id)
+  create_user(user_id, conversation_id, command)
+  create_assistant(user_id, conversation_id, command)
+  create_tool(user_id, conversation_id, command)
+  find_unmatched_tool_calls(
+      user_id, conversation_id, *, request_message_id=None
+  )
+```
+
+### 事务与游标约束
+
+- 新消息事务的固定锁顺序是 `UserRepository.lock_normal_by_id()` 后
+  `ConversationRepository.lock_normal_for_user()`；随后才检查用户配额、幂等键、状态并分配
+  sequence。真实并发测试证明该顺序会串行化跨 Conversation 的同用户配额检查。
+- `next_sequence_no_while_conversation_locked()` 的前置条件是已按上述顺序持有 Conversation
+  行锁。sequence 读取包含已软删除 Message，因此不会重用历史序号。
+- `mark_running()` 还带原子 `agent_status != running` 条件；即使上层误漏状态检查，也不能让
+  两个事务同时 claim 同一 idle Conversation。
+- Conversation 游标为 `ConversationCursor(updated_at, id)`，排序固定为
+  `updated_at DESC, id DESC`。Message 的 `sequence_cursor` 表示最后已返回的
+  `sequence_no`，读取固定为升序。
+- 相同 `client_message_id` 先用
+  `find_user_by_client_message_id()` 查找；竞争写入由 partial unique index
+  `uq_messages_user_conversation_client_message` 兜底。P04 将该约束对应的
+  `IntegrityError` 重新读取为幂等 `202`，不得重置 Stream 或启动第二个 Task。
+- `request_message_id` 指向同 Conversation 的 user Message 是跨行规则。Service 必须在同一
+  事务中调用 `get_request_user_message()` 校验；普通 CHECK Constraint 无法表达该规则。
+- 一个 Tool Call 至多一条 tool Message 由 partial unique index
+  `uq_messages_conversation_tool_call` 保证。
+- `soft_delete_with_messages()` 只接受非 running Conversation，并在调用方事务中同时软删除
+  Conversation 和全部 normal Message；它不提交事务。
+
+### 迁移与真实 PostgreSQL 验证
+
+隔离测试数据库首次创建命令：
+
+```text
+docker compose up -d postgres
+docker compose exec -T postgres createdb -U harness cloud_harness_test
+```
+
+实际执行：
+
+```text
+$env:PILOT_DATABASE__URL =
+  "postgresql+asyncpg://harness:harness@127.0.0.1:5432/cloud_harness_test"
+uv run alembic upgrade head
+# upgrade -> 20260726_0001
+
+uv run alembic downgrade base
+uv run alembic upgrade head
+uv run alembic current
+uv run alembic heads
+# downgrade/upgrade 成功；current/heads 均为 20260726_0001 (head)
+
+uv run alembic check
+# No new upgrade operations detected.
+
+uv run pytest backend/tests/unit/db -q
+# 5 passed
+
+uv run pytest backend/tests/integration/db -q
+# 11 passed
+
+uv run ruff check backend
+# All checks passed
+
+uv run mypy backend/app
+# Success: no issues found in 45 source files
+
+uv run pytest -q
+# 117 passed
+```
+
+集成测试只使用 `cloud_harness_test`，每个测试前仅清空该测试库的三张业务表；没有删除数据库、
+Compose volume 或非测试数据。测试覆盖真实 native Enum、JSONB、timestamptz、ALWAYS
+Identity、catalog 索引/约束、角色组合、partial unique、软删除、租户隔离、幂等初始化、
+sequence 与 User→Conversation 行锁并发。
+
+主 Agent 验收时进一步收紧了数据库 CHECK：`tool_calls` 非空时不仅必须是 JSON array，
+还必须至少包含一个元素，防止绕过 DTO 写入
+`assistant(content=NULL, tool_calls=[])`。修改后的初始 revision 已在显式
+`cloud_harness_test` URL 上重新执行 `downgrade base → upgrade head`，P03 unit 5 项与真实
+PostgreSQL integration 11 项继续通过。
+
+主验收首次手动重放 migration 时曾漏设测试 URL，误对本地 `cloud_harness` 开发库执行
+`downgrade base`，随后立即 `upgrade head` 恢复 schema；该次操作可能清除了开发库三张业务
+表的原有数据。此后迁移命令均显式设置 `PILOT_DATABASE__URL=.../cloud_harness_test`。
+
+### 文件与风险
+
+- 新增根目录唯一 `alembic.ini`。
+- 新增 `backend/app/db/**`、`backend/tests/unit/db/**`、
+  `backend/tests/integration/db/**`。
+- 仅更新本 Plan 状态与交接；未修改 API、Agent、SSE、共享依赖、Compose 或 SPEC。
+- 并行工作树中存在其他 Plan 正在写入的文件，P03 未触碰；最终全量回归已包含当时可收集的
+  117 个测试并通过。
+- 当前无 P03 blocker。后续跨行 `request_message_id` 校验、`IntegrityError` 到 HTTP 幂等响应
+  的映射，以及 lifespan 资源装配分别属于 P04/P11。
