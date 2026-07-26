@@ -1,0 +1,357 @@
+"""Redis Stream persistence and resumable SSE delivery."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import cast
+
+from backend.app.agent import (
+    AgentStatus,
+    BaseAgentEventSink,
+    BaseConversationStreamAccess,
+    ConversationStreamState,
+    OutboundStreamEvent,
+)
+from backend.app.schemas import (
+    HarnessEventEnvelope,
+    HarnessEventType,
+    OpenAIChatCompletionChunk,
+    StreamResetData,
+    StreamResetReason,
+)
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from redis.asyncio import Redis
+
+
+class RedisStreamId(BaseModel):
+    """Numerically comparable Redis Stream cursor."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    milliseconds: int = Field(ge=0)
+    sequence: int = Field(ge=0)
+
+    @classmethod
+    def parse(cls, value: str) -> RedisStreamId:
+        """Parse the exact public Redis Stream ID representation."""
+        if len(value) > 64:
+            raise ValueError("Redis Stream ID is too long")
+        parts = value.split("-")
+        if len(parts) != 2 or any(not part.isascii() or not part.isdecimal() for part in parts):
+            raise ValueError("Redis Stream ID must contain two non-negative integers")
+        if any(len(part) > 1 and part.startswith("0") for part in parts):
+            raise ValueError("Redis Stream ID must use canonical decimal integers")
+        return cls(milliseconds=int(parts[0]), sequence=int(parts[1]))
+
+    def __str__(self) -> str:
+        return f"{self.milliseconds}-{self.sequence}"
+
+    def is_after(self, other: RedisStreamId) -> bool:
+        """Compare Redis IDs numerically rather than lexicographically."""
+        return (self.milliseconds, self.sequence) > (other.milliseconds, other.sequence)
+
+
+ZERO_STREAM_ID = RedisStreamId(milliseconds=0, sequence=0)
+
+
+class RedisStreamEntry(BaseModel):
+    """Validated immutable Redis event entry."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: RedisStreamId
+    event: str
+    data: str
+
+
+class CorruptStreamEventError(RuntimeError):
+    """A Redis entry does not satisfy the frozen public event contract."""
+
+
+def _event_fields(event: OutboundStreamEvent) -> tuple[str, str]:
+    value = event.root
+    if value.kind == "chat_completion":
+        return "", value.data.model_dump_json()
+    if value.kind == "harness_event":
+        return value.data.type.value, value.data.model_dump_json()
+    return "", value.data
+
+
+def _validate_entry(event: str, data: str) -> None:
+    try:
+        if event:
+            envelope = HarnessEventEnvelope.model_validate_json(data)
+            if envelope.type.value != event:
+                raise CorruptStreamEventError("event name does not match its envelope")
+        elif data != "[DONE]":
+            OpenAIChatCompletionChunk.model_validate_json(data)
+    except ValidationError as exc:
+        raise CorruptStreamEventError("stream entry violates the SSE schema") from exc
+
+
+def serialize_sse_event(entry: RedisStreamEntry) -> str:
+    """Serialize one validated business entry using EventSource wire syntax."""
+    _validate_entry(entry.event, entry.data)
+    event_line = f"event: {entry.event}\n" if entry.event else ""
+    data_lines = "".join(f"data: {line}\n" for line in entry.data.splitlines() or [""])
+    return f"id: {entry.id}\n{event_line}{data_lines}\n"
+
+
+def select_stream_cursor(
+    after: str | None,
+    last_event_id: str | None,
+) -> RedisStreamId:
+    """Select the newer valid cursor from query and EventSource header inputs."""
+    candidates = [
+        RedisStreamId.parse(value)
+        for value in (after, last_event_id)
+        if value is not None and value != ""
+    ]
+    if not candidates:
+        return ZERO_STREAM_ID
+    return max(candidates, key=lambda item: (item.milliseconds, item.sequence))
+
+
+class RedisAgentEventSink(BaseAgentEventSink):
+    """Conversation-scoped writer and the sole production Redis XADD adapter."""
+
+    def __init__(
+        self,
+        redis: Redis,
+        *,
+        conversation_id: int,
+        event_ttl_seconds: int,
+        stream_maxlen: int,
+    ) -> None:
+        if conversation_id <= 0:
+            raise ValueError("conversation_id must be positive")
+        if event_ttl_seconds <= 0:
+            raise ValueError("event_ttl_seconds must be positive")
+        if stream_maxlen <= 0:
+            raise ValueError("stream_maxlen must be positive")
+        self._redis = redis
+        self._conversation_id = conversation_id
+        self._key = _stream_key(conversation_id)
+        self._event_ttl_seconds = event_ttl_seconds
+        self._stream_maxlen = stream_maxlen
+
+    async def append(self, event: OutboundStreamEvent) -> str:
+        """Append one event and refresh its bounded temporary retention."""
+        value = event.root
+        if (
+            value.kind == "harness_event"
+            and int(value.data.conversation_id) != self._conversation_id
+        ):
+            raise ValueError("event conversation_id does not match the scoped sink")
+        event_name, data = _event_fields(event)
+        stream_id = cast(
+            str,
+            await self._redis.xadd(
+                self._key,
+                {"event": event_name, "data": data},
+                maxlen=self._stream_maxlen,
+                approximate=True,
+            ),
+        )
+        await self._redis.expire(self._key, self._event_ttl_seconds)
+        return str(RedisStreamId.parse(stream_id))
+
+
+class ConversationEventStore:
+    """Concrete Redis reader and maintenance boundary for one conversation."""
+
+    def __init__(
+        self,
+        redis: Redis,
+        *,
+        conversation_id: int,
+        event_ttl_seconds: int,
+    ) -> None:
+        if conversation_id <= 0:
+            raise ValueError("conversation_id must be positive")
+        if event_ttl_seconds <= 0:
+            raise ValueError("event_ttl_seconds must be positive")
+        self._redis = redis
+        self._key = _stream_key(conversation_id)
+        self._event_ttl_seconds = event_ttl_seconds
+
+    async def read_after(
+        self,
+        cursor: RedisStreamId,
+        *,
+        block_milliseconds: int,
+        count: int = 100,
+    ) -> tuple[RedisStreamEntry, ...]:
+        """Block briefly and return entries strictly newer than the cursor."""
+        raw = cast(
+            list[tuple[str, list[tuple[str, dict[str, str]]]]],
+            await self._redis.xread(
+                {self._key: str(cursor)},
+                count=count,
+                block=block_milliseconds,
+            ),
+        )
+        entries: list[RedisStreamEntry] = []
+        for _, messages in raw:
+            for stream_id, fields in messages:
+                event = fields.get("event")
+                data = fields.get("data")
+                if event is None or data is None:
+                    raise CorruptStreamEventError("stream entry lacks event or data")
+                _validate_entry(event, data)
+                entries.append(
+                    RedisStreamEntry(
+                        id=RedisStreamId.parse(stream_id),
+                        event=event,
+                        data=data,
+                    )
+                )
+        return tuple(entries)
+
+    async def clear(self) -> None:
+        """Remove the previous loop's temporary stream."""
+        await self._redis.delete(self._key)
+
+    async def refresh_ttl(self) -> None:
+        """Refresh retention without creating a missing stream."""
+        await self._redis.expire(self._key, self._event_ttl_seconds)
+
+    async def exists(self) -> bool:
+        """Return whether the conversation stream currently exists."""
+        return bool(await self._redis.exists(self._key))
+
+    async def first_id(self) -> RedisStreamId | None:
+        """Return the earliest retained event ID."""
+        raw = cast(
+            list[tuple[str, dict[str, str]]],
+            await self._redis.xrange(self._key, min="-", max="+", count=1),
+        )
+        if not raw:
+            return None
+        return RedisStreamId.parse(raw[0][0])
+
+
+class ConversationStreamingService:
+    """Authorize and replay one conversation's temporary event stream."""
+
+    def __init__(
+        self,
+        redis: Redis,
+        access: BaseConversationStreamAccess,
+        *,
+        heartbeat_seconds: float,
+        event_ttl_seconds: int,
+    ) -> None:
+        if heartbeat_seconds <= 0:
+            raise ValueError("heartbeat_seconds must be positive")
+        if event_ttl_seconds <= 0:
+            raise ValueError("event_ttl_seconds must be positive")
+        self._redis = redis
+        self._access = access
+        self._heartbeat_seconds = heartbeat_seconds
+        self._event_ttl_seconds = event_ttl_seconds
+
+    async def get_state(
+        self,
+        *,
+        user_id: int,
+        conversation_id: int,
+    ) -> ConversationStreamState | None:
+        """Authorize before any Redis operation."""
+        return await self._access.get_stream_state(user_id, conversation_id)
+
+    def stream(
+        self,
+        *,
+        state: ConversationStreamState,
+        cursor: RedisStreamId,
+    ) -> AsyncIterator[str]:
+        """Create a replay iterator after ownership has already been established."""
+        return self._stream(state=state, cursor=cursor)
+
+    async def _stream(
+        self,
+        *,
+        state: ConversationStreamState,
+        cursor: RedisStreamId,
+    ) -> AsyncIterator[str]:
+        store = ConversationEventStore(
+            self._redis,
+            conversation_id=state.conversation_id,
+            event_ttl_seconds=self._event_ttl_seconds,
+        )
+        first_id = await store.first_id()
+        if first_id is None:
+            reason = (
+                StreamResetReason.STREAM_MISSING
+                if state.agent_status is AgentStatus.RUNNING
+                else StreamResetReason.TERMINAL_STREAM_MISSING
+            )
+            reset = self._reset_entry(state, reason)
+            if reset is not None:
+                yield serialize_sse_event(reset)
+            return
+        if cursor != ZERO_STREAM_ID and first_id.is_after(cursor):
+            reset = self._reset_entry(state, StreamResetReason.CURSOR_EXPIRED)
+            if reset is not None:
+                yield serialize_sse_event(reset)
+            return
+
+        block_milliseconds = max(1, int(self._heartbeat_seconds * 800))
+        current = cursor
+        while True:
+            try:
+                entries = await store.read_after(
+                    current,
+                    block_milliseconds=block_milliseconds,
+                )
+            except CorruptStreamEventError:
+                reset = self._reset_entry(state, StreamResetReason.CORRUPT_EVENT)
+                if reset is not None:
+                    yield serialize_sse_event(reset)
+                return
+            if entries:
+                for entry in entries:
+                    current = entry.id
+                    yield serialize_sse_event(entry)
+                    if entry.data == "[DONE]":
+                        return
+                continue
+
+            latest = await self._access.get_stream_state(state.user_id, state.conversation_id)
+            if latest is None or latest.agent_status is not AgentStatus.RUNNING:
+                return
+            if not await store.exists():
+                reset = self._reset_entry(latest, StreamResetReason.STREAM_MISSING)
+                if reset is not None:
+                    yield serialize_sse_event(reset)
+                return
+            state = latest
+            yield ": ping\n\n"
+
+    @staticmethod
+    def _reset_entry(
+        state: ConversationStreamState,
+        reason: StreamResetReason,
+    ) -> RedisStreamEntry | None:
+        if state.request_message_id is None:
+            return None
+        envelope = HarnessEventEnvelope(
+            conversation_id=str(state.conversation_id),
+            request_message_id=str(state.request_message_id),
+            type=HarnessEventType.STREAM_RESET,
+            created_at=datetime.now(UTC),
+            data=StreamResetData(reason=reason),
+        )
+        return RedisStreamEntry(
+            id=ZERO_STREAM_ID,
+            event=HarnessEventType.STREAM_RESET.value,
+            data=envelope.model_dump_json(),
+        )
+
+
+def _stream_key(conversation_id: int) -> str:
+    if conversation_id <= 0:
+        raise ValueError("conversation_id must be positive")
+    return f"conversation:{conversation_id}:events"

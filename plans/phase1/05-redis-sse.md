@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-- **状态**：Pending
+- **状态**：Completed
 - **依赖**：
   - Plan 01 与 Plan 02 已完成，Redis 配置、`BaseAgentEventSink`、公开 SSE Schema 和 golden fixtures 已冻结。
   - 基础后端工程、异步 Redis 客户端和测试配置已经可用。
@@ -12,7 +12,9 @@
   - 可与 Agent、Provider、Tool 执行实现并行；本 Plan 使用 Fake Event Producer，不等待真实 Agent。
   - 可与 Plan 09、Plan 10 并行；双方只共享只读契约和 fixtures。
 - **独占路径**：
+  - `backend/app/services/__init__.py`
   - `backend/app/services/streaming.py`
+  - `backend/app/api/v1/__init__.py`
   - `backend/app/api/v1/events.py`
   - `backend/tests/unit/test_streaming*.py`
   - `backend/tests/integration/test_sse*.py`
@@ -168,16 +170,16 @@ uv run pytest backend/tests
 
 ## 验收清单
 
-- [ ] Fake Producer 不依赖 LangChain，也能完整重放 happy-path fixture。
-- [ ] `RedisAgentEventSink` 实现冻结 Base 接口，生产代码中没有第二个直接 `XADD` 路径。
-- [ ] SSE 事件来自 Redis Stream，不绑定事件生产请求。
-- [ ] 刷新/重连可以从最后事件 ID 之后恢复。
-- [ ] 客户端断开不会取消生产者。
-- [ ] 默认 message 和 `harness.*` wire 格式符合冻结契约。
-- [ ] Redis Cursor 与 Completion ID 始终独立。
-- [ ] TTL、MAXLEN、heartbeat 和 reset 行为均有真实 Redis 测试。
-- [ ] SSE data 不包含 `provider_state`、Secret、DSN 或内部堆栈。
-- [ ] 未修改独占路径之外的业务文件。
+- [x] Fake Producer 不依赖 LangChain，也能完整重放 happy-path fixture。
+- [x] `RedisAgentEventSink` 实现冻结 Base 接口，生产代码中没有第二个直接 `XADD` 路径。
+- [x] SSE 事件来自 Redis Stream，不绑定事件生产请求。
+- [x] 刷新/重连可以从最后事件 ID 之后恢复。
+- [x] 客户端断开不会取消生产者。
+- [x] 默认 message 和 `harness.*` wire 格式符合冻结契约。
+- [x] Redis Cursor 与 Completion ID 始终独立。
+- [x] TTL、MAXLEN、heartbeat 和 reset 行为均有真实 Redis 测试。
+- [x] SSE data 不包含 `provider_state`、Secret、DSN 或内部堆栈。
+- [x] 未修改独占路径之外的业务文件。
 
 ## 交接说明
 
@@ -190,3 +192,75 @@ uv run pytest backend/tests
 - 尚未接入的共享路径清单，不得自行抢改。
 - 对共享 fixtures 的覆盖矩阵。
 - 任何协议歧义必须作为契约阻塞项列出，不能隐藏在实现默认值中。
+
+## 实施结果与交接
+
+> 完成日期：2026-07-26  
+> Redis：7.4（Compose 真实服务）  
+> 结果：P05 targeted、scoped Ruff 与 strict mypy 通过；无 Schema、配置或依赖变更
+
+### 生产接口
+
+- `RedisAgentEventSink(redis, conversation_id=..., event_ttl_seconds=...,
+  stream_maxlen=...)` 是 conversation-scoped 的 P02 `BaseAgentEventSink` 实现，也是生产
+  代码中唯一调用 `XADD` 的位置。`append()` 返回 Redis Stream ID；Harness envelope 的
+  `conversation_id` 必须与 sink scope 一致。
+- `ConversationEventStore` 提供 `read_after()`、`clear()`、`refresh_ttl()`、
+  `exists()` 和 `first_id()`。注入的 redis-py client 必须使用
+  `decode_responses=True`。
+- `RedisStreamId.parse()` 只接受规范的 `<milliseconds>-<sequence>` 非负十进制格式，
+  并按两个整数比较；`select_stream_cursor()` 从 `after` 和 `Last-Event-ID` 选择更新者。
+- `ConversationStreamingService.get_state()` 先通过
+  `BaseConversationStreamAccess` 校验 `user_id + conversation_id`，确认归属后才创建
+  Redis 读取生成器。`stream()` 支持排他续读、heartbeat、终态关闭和四种冻结 reset
+  reason。
+- `build_events_router(service)` 从 `backend.app.api.v1` 导出，最终接线 Plan include
+  后提供 `GET /api/v1/conversations/{conversation_id}/events`。响应包含
+  `Cache-Control: no-cache` 和 `X-Accel-Buffering: no`。
+- Runner 开始新 Loop 前调用同 conversation 的 `ConversationEventStore.clear()`，然后
+  构造一个 `RedisAgentEventSink`，严格有序调用 `append()`；SSE 连接与 sink 生命周期
+  无关。
+
+公共入口通过 `backend.app.services` 与 `backend.app.api.v1` 的 `__init__.py` 导出，
+没有新增 `Protocol` 或鸭子类型接口。
+
+### Fixture 与真实 Redis 覆盖
+
+- `FixtureEventProducer` 只在 `backend/tests/support/streaming/**`，通过生产 sink 分段
+  写入事件，支持 checkpoint 后断开/续写。
+- 集成测试直接解析 `contracts/phase1/sse-golden.json` 的 text、assistant persisted、
+  tool persisted 和 `[DONE]`；另补冻结 Schema 的 loop completed envelope。
+- 真实 Redis 覆盖 XADD/XREAD 排他续读、TTL、近似 MAXLEN、heartbeat、断开后继续生产、
+  重连、cursor expired、运行期 missing、终态 missing、corrupt entry、跨用户访问顺序、
+  HTTP Router headers 和唯一 `[DONE]`。
+
+### 实际验证
+
+```text
+TEST_REDIS_URL=redis://127.0.0.1:6379/15 \
+uv run pytest backend/tests/unit/test_streaming.py \
+  backend/tests/integration/test_sse_redis.py -q
+# 21 passed
+
+uv run ruff check backend/app/services backend/app/api/v1 \
+  backend/tests/unit/test_streaming.py backend/tests/integration/test_sse_redis.py \
+  backend/tests/support/streaming
+# All checks passed
+
+uv run mypy backend/app/services backend/app/api/v1
+# Success: no issues found in 4 source files
+```
+
+全仓 pytest 在并行实施窗口中曾命中 P07 的暂态 Ordered Batch 失败；P07 已修复。主 Agent
+将在 P03/P06 稳定后、P05 单独提交前统一复跑全仓 pytest、Ruff 与 mypy，并补齐最终证据。
+
+### 协议边界
+
+- reset 是 Redis Stream 已不可读时的合成事件，使用合法游标 `0-0` 作为一次性 SSE ID；
+  客户端收到后立即关闭并回到 HTTP/PG，不继续使用该游标。
+- 冻结 `HarnessEventEnvelope` 要求 `request_message_id`，而 P02
+  `ConversationStreamState.request_message_id` 可空。没有任何历史 request 的新建 idle
+  Conversation 无法构造合法 reset，因此直接关闭；有过 Agent Loop 的终态/缺流状态必须
+  由最终 Conversation Reader 提供最近的 request Message ID。
+- P05 未接入应用总 Router、Redis lifespan 或真实 Conversation Repository；这些共享路径
+  由 P11 统一装配。

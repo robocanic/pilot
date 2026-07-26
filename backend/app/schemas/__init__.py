@@ -9,10 +9,17 @@ from backend.app.schemas.sse import (
     FinishReason,
     HarnessEventEnvelope,
     HarnessEventType,
+    LoopCompletedData,
+    LoopFailedData,
+    LoopStartedData,
     MessagePersistedData,
     OpenAIChatCompletionChunk,
     PublicMessage,
+    StreamResetData,
     StreamResetReason,
+    ToolCompletedData,
+    ToolFailedData,
+    ToolStartedData,
 )
 
 __all__ = [
@@ -24,8 +31,15 @@ __all__ = [
     "FinishReason",
     "HarnessEventEnvelope",
     "HarnessEventType",
+    "LoopCompletedData",
+    "LoopFailedData",
+    "LoopStartedData",
     "MessagePersistedData",
     "OpenAIChatCompletionChunk",
     "PublicMessage",
+    "StreamResetData",
     "StreamResetReason",
+    "ToolCompletedData",
+    "ToolFailedData",
+    "ToolStartedData",
 ]
