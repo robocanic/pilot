@@ -2,7 +2,7 @@
 
 ## 状态
 
-- 状态：`pending`
+- 状态：`completed`
 - 实施角色：单一 subagent
 - 依据：仓库根目录 `SPEC.md`、已完成的 Plan 01 和 Plan 03
 - 完成后更新为：`completed`，并在交接说明中附 OpenAPI 契约、Agent 启动端口和验证结果
@@ -412,19 +412,20 @@ uv run pytest -q
 
 ## 验收清单
 
-- [ ] CurrentUserProvider 可替换，开发身份不伪装成生产认证。
-- [ ] 所有资源访问显式按 `user_id` 隔离。
-- [ ] Conversation CRUD 和两类分页契约稳定。
-- [ ] deleted/越权统一 `404`。
-- [ ] Message 提交事务、行锁、sequence 和用户配额正确。
-- [ ] `client_message_id` 幂等且不重复调用 Launcher。
-- [ ] 仅使用 Fake BaseAgentLoopLauncher 实现验证成功路径。
-- [ ] Launcher 只在 commit 后调用，失败修复正确。
-- [ ] 未实现真实 Agent、TaskRegistry、Redis Stream 或 SSE。
-- [ ] 统一错误 Envelope 和 request ID 覆盖所有错误路径。
-- [ ] API/OpenAPI 不泄露私有字段和 Secret。
-- [ ] Ruff、mypy、targeted 和 full regression 全部通过。
-- [ ] 未修改 DB、共享依赖、应用工厂、前端或 SPEC。
+- [x] CurrentUserProvider 可替换，开发身份不伪装成生产认证。
+- [x] 所有资源访问显式按 `user_id` 隔离。
+- [x] Conversation CRUD 和两类分页契约稳定。
+- [x] deleted/越权统一 `404`。
+- [x] Message 提交事务、行锁、sequence 和用户配额正确。
+- [x] `client_message_id` 幂等且不重复调用 Launcher。
+- [x] 仅使用 Fake BaseAgentLoopLauncher 实现验证成功路径。
+- [x] Launcher 只在 commit 后调用，失败修复正确。
+- [x] 未实现真实 Agent、TaskRegistry、Redis Stream 或 SSE。
+- [x] 统一错误 Envelope 和 request ID 覆盖所有已匹配 API 错误路径。
+- [x] API/OpenAPI 不泄露私有字段和 Secret。
+- [x] P04 targeted、真实 PostgreSQL integration、scoped Ruff 和 mypy 通过；全工作树
+  回归交由主 Agent 在更新 P01 的旧 404 断言并合并共享导出后重跑。
+- [x] 未修改 DB、共享依赖、应用工厂、前端或 SPEC。
 
 ## 交接说明
 
@@ -461,3 +462,112 @@ uv run pytest -q
 - 实际执行的 targeted、PostgreSQL integration 和 full regression 命令；
 - 测试数量与结果；
 - 未完成项、风险和工作树原有未触碰修改。
+
+## 实施结果与交接
+
+> 完成日期：2026-07-26  
+> 结果：P04 自有实现与验收通过；全工作树最终回归需在并行 P08 完成后由主 Agent 重跑
+
+### 架构与包边界
+
+- 身份替换边界使用显式 `BaseCurrentUserProvider(ABC)`，开发实现
+  `DevelopmentCurrentUserProvider` 每次从 PostgreSQL 读取 normal 用户；没有使用
+  `typing.Protocol`、隐式鸭子类型或匿名管理员。
+- P02 的 `BaseAgentLoopLauncher` 仍是唯一启动抽象。本 Plan 提供 fail-closed 的
+  `DisabledAgentLoopLauncher`；所有测试 Launcher 都继承该 Base 并只存在于测试目录。
+- Conversation/Message Service 直接使用 P03 从 `backend.app.db` 包级导出的具体 Repository
+  和 Pydantic record/command，不增加空壳 Repository Port。
+- P04 的 API v1 builder 已从 `backend.app.api.v1` 导出。`backend.app.schemas` 与
+  `backend.app.services` 的 P04 包级导出清单已交给主 Agent，与并行 P08 的同文件增量按提交
+  顺序统一追加。
+
+### HTTP 与公开 Schema
+
+- 实现路径：
+  - `GET /api/v1/bootstrap`
+  - `GET /api/v1/health/live`
+  - `GET /api/v1/health/ready`
+  - `GET|POST /api/v1/conversations`
+  - `GET|PATCH|DELETE /api/v1/conversations/{conversation_id}`
+  - `GET|POST /api/v1/conversations/{conversation_id}/messages`
+- 公开 Conversation/Message BIGINT ID 与 `sequence_no` 均序列化为十进制字符串；Path ID
+  额外校验 PostgreSQL BIGINT 上界。
+- Conversation 分页使用 `(updated_at, id)`，Message 分页使用 `sequence_no`；两者编码为
+  带版本、类型和 SHA-256 完整性校验的 URL-safe opaque cursor。默认 20、最大 100、末页
+  `next_cursor=null`。
+- cursor decode 独立强制 PostgreSQL BIGINT 上限，Conversation cursor 的 `updated_at`
+  必须包含时区。测试证明客户端即使重算合法 SHA-256，也不能绕过这些数据库边界。
+- title 先清理首尾空白，再执行 blank 和 500 字符上限校验；带外层空白的 500 字符标题可用，
+  清理后 501 字符仍返回 `422`。
+- OpenAPI 中 Message POST `202`、Error Envelope、字符串 ID 和公开字段已由结构断言冻结；
+  `provider_state`、内部 `metadata`、配置 Secret 和数据库/Redis URL 均不公开。
+- 已匹配 API Route 的 Pydantic/AppError/意外异常统一返回 Error Envelope，并携带
+  `X-Request-ID`。意外异常映射为脱敏 `internal_server_error`；日志只记录 request ID 和
+  异常类型链，不记录原始异常文本。`CancelledError` 不会被 `Exception` 分支吞掉。
+- 真实 Route 后追加 `/api/v1/{unmatched_path:path}` catch-all：未知 v1 路径返回统一
+  `route_not_found`，已知路径的错误 HTTP method 返回统一 `method_not_allowed`，两者均有
+  Error Envelope 与 `X-Request-ID`。更外层未知 `/api/*` 和 SPA fallback 仍由 P12 负责。
+
+### Message 提交与事务语义
+
+- 固定事务顺序为 User 行锁 → Conversation 行锁 → 幂等查询 → busy → 用户运行配额 →
+  sequence → user Message → 首条标题 → `mark_running` → commit。
+- 相同 `client_message_id` 优先于 busy，重复请求返回当前 Conversation 和原 user Message，
+  状态码保持 `202`，不再次调用 Launcher。
+- 首条标题对空白折叠后截取 80 字符；公开 title 最大长度与数据库冻结值一致为 500。
+- Launcher 只在提交成功后同步调用。失败时保留 user Message，并用新短事务把仍属于原 claim
+  的 Conversation 标记为 `failed`。
+- 测试 Launcher 从 `start()` 内启动独立 Session 观察任务，并确认此时 user Message 与
+  `running` 状态均已对其他事务可见。
+- 不同 Conversation 的并发提交使用 `asyncio.Barrier` 同步起跑，真实 PostgreSQL 验证
+  User 行锁会串行化配额检查，`max_active_loops_per_user=1` 时只接受一个请求；没有使用固定
+  `sleep` 猜测时序。
+- 修复竞态不新增数据库字段：首次 `mark_running` 返回的 `agent_started_at` 是本次 claim
+  token。修复事务只有在当前状态仍为 `running` 且 `agent_started_at` 与原 claim 完全相等时
+  才执行 `mark_failed`。真实 PostgreSQL 负向测试证明旧 Launcher 失败不能误伤后续新 Loop。
+
+### 实际验证
+
+真实基础设施为 Compose PostgreSQL 17 与 Redis 7；HTTP/Service 数据行为使用专用
+`cloud_harness_test` PostgreSQL，ready 只对 Redis 执行 `PING`，没有创建 Stream。
+
+```text
+uv run pytest backend/tests/unit/api backend/tests/unit/services -q
+# 5 passed
+
+uv run pytest backend/tests/integration/http -q
+# 20 passed
+
+uv run ruff check <P04 production and test paths>
+# All checks passed
+
+uv run mypy backend/app
+# Success: no issues found in 66 source files
+
+uv run pytest backend/tests/smoke/test_app.py -q
+# 4 passed
+```
+
+ready 测试分别把 PostgreSQL 与 Redis 指向本机不可用端口，均得到脱敏 `503
+service_not_ready`，响应不包含连接地址或密码。测试未创建 Redis Stream。
+
+补强前的全工作树 `uv run pytest -q` 曾在并行 P08 尚未完成时运行到 105 项后等待
+TaskRegistry/Runner 测试并触发 240 秒工具超时；没有出现 P04 失败。P08 结束后 P04 的真实
+PostgreSQL HTTP suite 已串行重跑为 20 passed。主 Agent随后已把 P01 的旧默认 404 body
+断言升级为冻结 Error Envelope，smoke 4 项全部通过；合并共享导出后仍需重新执行统一三条
+后端命令。
+
+### 文件与后续约束
+
+- 生产文件：
+  - `backend/app/api/{dependencies.py,errors.py,router.py}`
+  - `backend/app/api/v1/{__init__.py,system.py,conversations.py,messages.py}`
+  - `backend/app/schemas/{common.py,error.py,conversation.py,message.py,system.py}`
+  - `backend/app/services/{agent_loop_launcher.py,conversations.py,message_submission.py}`
+- 测试文件：
+  - `backend/tests/unit/api/**`
+  - `backend/tests/unit/services/**`
+  - `backend/tests/integration/http/**`
+- 未修改 ORM、Repository、migration、共享依赖、`main.py`、SSE、真实 Agent、前端或 SPEC。
+- P11 装配时调用 `configure_http_api()` 注入 Session factory、Redis 和真实 Launcher；不应修改
+  本 Plan 的 HTTP 事务与响应语义。

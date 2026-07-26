@@ -1,6 +1,19 @@
 """Application service exports."""
 
+from backend.app.services.agent_loop_launcher import (
+    AgentLoopUnavailableError,
+    DisabledAgentLoopLauncher,
+)
+from backend.app.services.conversations import (
+    ConversationPage,
+    ConversationService,
+    MessagePage,
+)
 from backend.app.services.loop_recovery import LoopRecoveryError, LoopRecoveryService
+from backend.app.services.message_submission import (
+    MessageSubmissionResult,
+    MessageSubmissionService,
+)
 from backend.app.services.streaming import (
     ConversationEventStore,
     ConversationStreamingService,
@@ -20,11 +33,18 @@ from backend.app.services.task_registry import (
 __all__ = [
     "AgentLoopBusyError",
     "AgentLoopLauncherClosedError",
+    "AgentLoopUnavailableError",
     "ConversationEventStore",
+    "ConversationPage",
+    "ConversationService",
     "ConversationStreamingService",
     "CorruptStreamEventError",
+    "DisabledAgentLoopLauncher",
     "LoopRecoveryError",
     "LoopRecoveryService",
+    "MessagePage",
+    "MessageSubmissionResult",
+    "MessageSubmissionService",
     "RedisAgentEventSink",
     "RedisStreamEntry",
     "RedisStreamId",

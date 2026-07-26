@@ -68,4 +68,7 @@ async def test_unknown_api_route_returns_json_not_spa_html(settings: Settings) -
 
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
-    assert response.json() == {"detail": "Not Found"}
+    body = response.json()
+    assert body["error"]["code"] == "route_not_found"
+    assert body["error"]["message"] == "API route not found."
+    assert body["error"]["request_id"] == response.headers["X-Request-ID"]
