@@ -22,7 +22,7 @@ from backend.app.schemas import (
     HarnessEventType,
     OpenAIChatCompletionChunk,
 )
-from backend.app.schemas.sse import LoopCompletedData
+from backend.app.schemas.sse import LoopCompletedData, LoopFailedData
 from backend.app.services import (
     ConversationEventStore,
     ConversationStreamingService,
@@ -99,6 +99,24 @@ def _events() -> tuple[OutboundStreamEvent, ...]:
             {"kind": "harness_event", "data": completed}
         ),
         OutboundStreamEvent.model_validate({"kind": "done", "data": "[DONE]"}),
+    )
+
+
+def _failed_event() -> OutboundStreamEvent:
+    return OutboundStreamEvent.model_validate(
+        {
+            "kind": "harness_event",
+            "data": HarnessEventEnvelope(
+                conversation_id=str(TEST_CONVERSATION_ID),
+                request_message_id=str(TEST_REQUEST_MESSAGE_ID),
+                type=HarnessEventType.LOOP_FAILED,
+                created_at=datetime(2026, 7, 25, tzinfo=UTC),
+                data=LoopFailedData(
+                    code="agent_model_failed",
+                    message="The model call failed.",
+                ),
+            ),
+        }
     )
 
 
@@ -309,7 +327,11 @@ async def test_heartbeat_maxlen_and_corrupt_reset(redis_client: Redis) -> None:
 
 
 @pytest.mark.asyncio
-async def test_terminal_conversation_without_stream_emits_reset(redis_client: Redis) -> None:
+@pytest.mark.parametrize("agent_status", [AgentStatus.IDLE, AgentStatus.FAILED])
+async def test_terminal_conversation_without_stream_emits_reset(
+    redis_client: Redis,
+    agent_status: AgentStatus,
+) -> None:
     conversation_id = TEST_CONVERSATION_ID
     store = ConversationEventStore(
         redis_client,
@@ -317,6 +339,92 @@ async def test_terminal_conversation_without_stream_emits_reset(redis_client: Re
         event_ttl_seconds=120,
     )
     await store.clear()
+    state = ConversationStreamState(
+        user_id=91,
+        conversation_id=conversation_id,
+        request_message_id=TEST_REQUEST_MESSAGE_ID,
+        agent_status=agent_status,
+    )
+    service = ConversationStreamingService(
+        redis_client,
+        FakeConversationStreamAccess(state),
+        heartbeat_seconds=0.01,
+        event_ttl_seconds=120,
+    )
+
+    frames = [
+        frame
+        async for frame in service.stream(
+            state=state,
+            cursor=RedisStreamId.parse("0-0"),
+        )
+    ]
+    assert len(frames) == 1
+    assert '"reason":"terminal_stream_missing"' in frames[0]
+
+
+@pytest.mark.parametrize("agent_status", [AgentStatus.IDLE, AgentStatus.FAILED])
+@pytest.mark.asyncio
+async def test_terminal_conversation_with_only_prefix_emits_reset(
+    redis_client: Redis,
+    agent_status: AgentStatus,
+) -> None:
+    conversation_id = TEST_CONVERSATION_ID
+    store = ConversationEventStore(
+        redis_client,
+        conversation_id=conversation_id,
+        event_ttl_seconds=120,
+    )
+    await store.clear()
+    sink = RedisAgentEventSink(
+        redis_client,
+        conversation_id=conversation_id,
+        event_ttl_seconds=120,
+        stream_maxlen=100,
+    )
+    await sink.append(_events()[0])
+    state = ConversationStreamState(
+        user_id=91,
+        conversation_id=conversation_id,
+        request_message_id=TEST_REQUEST_MESSAGE_ID,
+        agent_status=agent_status,
+    )
+    service = ConversationStreamingService(
+        redis_client,
+        FakeConversationStreamAccess(state),
+        heartbeat_seconds=0.01,
+        event_ttl_seconds=120,
+    )
+
+    frames = [
+        frame
+        async for frame in service.stream(
+            state=state,
+            cursor=RedisStreamId.parse("0-0"),
+        )
+    ]
+
+    assert any("chatcmpl_harness_01" in frame for frame in frames)
+    assert sum('"reason":"terminal_stream_missing"' in frame for frame in frames) == 1
+    await store.clear()
+
+
+@pytest.mark.asyncio
+async def test_legal_success_terminal_closes_without_reset(redis_client: Redis) -> None:
+    conversation_id = TEST_CONVERSATION_ID
+    store = ConversationEventStore(
+        redis_client,
+        conversation_id=conversation_id,
+        event_ttl_seconds=120,
+    )
+    await store.clear()
+    sink = RedisAgentEventSink(
+        redis_client,
+        conversation_id=conversation_id,
+        event_ttl_seconds=120,
+        stream_maxlen=100,
+    )
+    await FixtureEventProducer(sink, _events()).produce()
     state = ConversationStreamState(
         user_id=91,
         conversation_id=conversation_id,
@@ -337,8 +445,54 @@ async def test_terminal_conversation_without_stream_emits_reset(redis_client: Re
             cursor=RedisStreamId.parse("0-0"),
         )
     ]
-    assert len(frames) == 1
-    assert '"reason":"terminal_stream_missing"' in frames[0]
+
+    assert sum("data: [DONE]" in frame for frame in frames) == 1
+    assert not any("harness.stream.reset" in frame for frame in frames)
+    await store.clear()
+
+
+@pytest.mark.asyncio
+async def test_legal_failure_terminal_closes_without_reset(redis_client: Redis) -> None:
+    conversation_id = TEST_CONVERSATION_ID
+    store = ConversationEventStore(
+        redis_client,
+        conversation_id=conversation_id,
+        event_ttl_seconds=120,
+    )
+    await store.clear()
+    sink = RedisAgentEventSink(
+        redis_client,
+        conversation_id=conversation_id,
+        event_ttl_seconds=120,
+        stream_maxlen=100,
+    )
+    await sink.append(_events()[0])
+    await sink.append(_failed_event())
+    state = ConversationStreamState(
+        user_id=91,
+        conversation_id=conversation_id,
+        request_message_id=TEST_REQUEST_MESSAGE_ID,
+        agent_status=AgentStatus.FAILED,
+    )
+    service = ConversationStreamingService(
+        redis_client,
+        FakeConversationStreamAccess(state),
+        heartbeat_seconds=0.01,
+        event_ttl_seconds=120,
+    )
+
+    frames = [
+        frame
+        async for frame in service.stream(
+            state=state,
+            cursor=RedisStreamId.parse("0-0"),
+        )
+    ]
+
+    assert any("event: harness.loop.failed" in frame for frame in frames)
+    assert not any("harness.stream.reset" in frame for frame in frames)
+    assert not any("data: [DONE]" in frame for frame in frames)
+    await store.clear()
 
 
 @pytest.mark.asyncio
@@ -364,7 +518,7 @@ async def test_events_router_replays_fixture_with_sse_headers(
         user_id=1,
         conversation_id=conversation_id,
         request_message_id=TEST_REQUEST_MESSAGE_ID,
-        agent_status=AgentStatus.RUNNING,
+        agent_status=AgentStatus.IDLE,
     )
     service = ConversationStreamingService(
         redis_client,

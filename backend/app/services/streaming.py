@@ -231,6 +231,30 @@ class ConversationEventStore:
             return None
         return RedisStreamId.parse(raw[0][0])
 
+    async def last_entries(self, *, count: int = 2) -> tuple[RedisStreamEntry, ...]:
+        """Return the newest validated entries in chronological order."""
+        if count <= 0:
+            raise ValueError("count must be positive")
+        raw = cast(
+            list[tuple[str, dict[str, str]]],
+            await self._redis.xrevrange(self._key, max="+", min="-", count=count),
+        )
+        entries: list[RedisStreamEntry] = []
+        for stream_id, fields in reversed(raw):
+            event = fields.get("event")
+            data = fields.get("data")
+            if event is None or data is None:
+                raise CorruptStreamEventError("stream entry lacks event or data")
+            _validate_entry(event, data)
+            entries.append(
+                RedisStreamEntry(
+                    id=RedisStreamId.parse(stream_id),
+                    event=event,
+                    data=data,
+                )
+            )
+        return tuple(entries)
+
 
 class ConversationStreamingService:
     """Authorize and replay one conversation's temporary event stream."""
@@ -300,6 +324,7 @@ class ConversationStreamingService:
 
         block_milliseconds = max(1, int(self._heartbeat_seconds * 800))
         current = cursor
+        pending_done: RedisStreamEntry | None = None
         while True:
             try:
                 entries = await store.read_after(
@@ -314,13 +339,40 @@ class ConversationStreamingService:
             if entries:
                 for entry in entries:
                     current = entry.id
-                    yield serialize_sse_event(entry)
                     if entry.data == "[DONE]":
-                        return
+                        pending_done = entry
+                    else:
+                        yield serialize_sse_event(entry)
                 continue
 
             latest = await self._access.get_stream_state(state.user_id, state.conversation_id)
-            if latest is None or latest.agent_status is not AgentStatus.RUNNING:
+            if latest is None:
+                return
+            if latest.agent_status is not AgentStatus.RUNNING:
+                try:
+                    terminal_entries = await store.last_entries()
+                except CorruptStreamEventError:
+                    reset = self._reset_entry(latest, StreamResetReason.CORRUPT_EVENT)
+                    if reset is not None:
+                        yield serialize_sse_event(reset)
+                    return
+                if self._has_legal_terminal(
+                    terminal_entries,
+                    agent_status=latest.agent_status,
+                ):
+                    if (
+                        pending_done is not None
+                        and terminal_entries
+                        and pending_done.id == terminal_entries[-1].id
+                    ):
+                        yield serialize_sse_event(pending_done)
+                    return
+                reset = self._reset_entry(
+                    latest,
+                    StreamResetReason.TERMINAL_STREAM_MISSING,
+                )
+                if reset is not None:
+                    yield serialize_sse_event(reset)
                 return
             if not await store.exists():
                 reset = self._reset_entry(latest, StreamResetReason.STREAM_MISSING)
@@ -329,6 +381,25 @@ class ConversationStreamingService:
                 return
             state = latest
             yield ": ping\n\n"
+
+    @staticmethod
+    def _has_legal_terminal(
+        entries: tuple[RedisStreamEntry, ...],
+        *,
+        agent_status: AgentStatus,
+    ) -> bool:
+        if not entries:
+            return False
+        last = entries[-1]
+        if agent_status is AgentStatus.FAILED:
+            return last.event == HarnessEventType.LOOP_FAILED.value
+        return (
+            agent_status is AgentStatus.IDLE
+            and len(entries) == 2
+            and entries[0].event == HarnessEventType.LOOP_COMPLETED.value
+            and last.event == ""
+            and last.data == "[DONE]"
+        )
 
     @staticmethod
     def _reset_entry(

@@ -264,3 +264,40 @@ uv run mypy backend/app/services backend/app/api/v1
   由最终 Conversation Reader 提供最近的 request Message ID。
 - P05 未接入应用总 Router、Redis lifespan 或真实 Conversation Repository；这些共享路径
   由 P11 统一装配。
+
+## P11 preflight 缺陷修复交接
+
+> 修复日期：2026-07-26
+> 范围：仅 P05 Stream 读取服务与真实 Redis 集成测试
+
+- 修复 EventSink 单向 degraded 后 Redis 已有事件前缀、PostgreSQL 已进入终态时的静默
+  EOF：`ConversationEventStore.last_entries()` 通过 `XREVRANGE` 查询并校验最新两条
+  记录，按时间顺序返回给 Streaming Service 判断终态。
+- 成功终态只接受 PostgreSQL `idle` 且 Redis 尾部严格为
+  `harness.loop.completed → [DONE]`；失败终态只接受 PostgreSQL `failed` 且 Redis
+  最后一条为 `harness.loop.failed`。其他已有 Stream 的终态尾部统一发送一次
+  `harness.stream.reset(reason=terminal_stream_missing)` 后关闭。
+- `[DONE]` 在读取时先暂存，待 PostgreSQL 终态与 Redis 成功尾部均确认后才写入 SSE；
+  这避免非法或残缺尾部先让客户端结束、导致后续 reset 无法消费。失败路径仍不发送
+  `[DONE]`。
+- 无 Stream 的既有语义保持不变：running 返回 `stream_missing`，idle/failed 返回
+  `terminal_stream_missing`。corrupt entry 仍返回 `corrupt_event`。
+- 真实 Redis 新增覆盖：idle/failed + 部分前缀均 reset 一次；合法 success/failure
+  尾部均正常关闭且不 reset；idle/failed 无 Stream 均保持原 reset 语义。测试全程使用
+  Redis 阻塞读推进状态，没有固定 `sleep`。
+
+实际验证：
+
+```text
+TEST_REDIS_URL=redis://127.0.0.1:6379/15 \
+uv run pytest backend/tests/unit/test_streaming.py \
+  backend/tests/integration/test_sse_redis.py -q
+# 26 passed
+
+uv run ruff check backend/app/services/streaming.py \
+  backend/tests/unit/test_streaming.py backend/tests/integration/test_sse_redis.py
+# All checks passed
+
+uv run mypy backend/app/services/streaming.py
+# Success: no issues found in 1 source file
+```
