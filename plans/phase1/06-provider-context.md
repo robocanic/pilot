@@ -1,6 +1,6 @@
 # Phase 1 / Plan 06：OpenAI-compatible Provider Adapter 与 Context Builder
 
-> 状态：Planned  
+> 状态：Completed（P06 范围；全量回归待并行 P03 修复后由主 Agent 复验）  
 > 依赖：Plan 02 共享 DTO/Base 接口与 LangChain Spike 已完成；Provider/Profile 配置 Schema 已由基础配置 Plan 提供或接口已经冻结  
 > 可并行项：可与 PostgreSQL Repository、Redis/SSE、Tool Registry 和前端 Plan 并行；不得与 Plan 02 同时修改共享契约  
 > 独占路径：
@@ -197,15 +197,16 @@ uv run mypy backend/app
 
 ## 7. 验收清单
 
-- [ ] `openai_chat_completions` Adapter 返回标准 `BaseChatModel`。
-- [ ] `openai/deepseek/qwen/custom` 均有显式 Profile，不依赖 URL 猜测。
-- [ ] 各 Profile 只发送允许参数。
-- [ ] `provider_state` 白名单提取、可恢复且不向外泄漏。
-- [ ] Context 严格按 `sequence_no` 构建。
-- [ ] 上下文限制不会拆散 assistant Tool Call 与匹配的 Tool Message。
-- [ ] Fake Streaming Model 可供 Plan 08 完成至少两次模型调用和一次 Tool Call。
-- [ ] 所有 targeted/full regression、Ruff、mypy 通过。
-- [ ] 测试未访问真实 LLM 或外网。
+- [x] `openai_chat_completions` Adapter 返回标准 `BaseChatModel`。
+- [x] `openai/deepseek/qwen/custom` 均有显式 Profile，不依赖 URL 猜测。
+- [x] 各 Profile 只发送允许参数。
+- [x] `provider_state` 白名单提取、可恢复且不向外泄漏。
+- [x] Context 严格按 `sequence_no` 构建。
+- [x] 上下文限制不会拆散 assistant Tool Call 与匹配的 Tool Message。
+- [x] Fake Streaming Model 可供 Plan 08 完成至少两次模型调用和一次 Tool Call。
+- [ ] targeted、Ruff、mypy 已通过；全量回归中的 9 个失败来自并行 P03 的
+  PostgreSQL enum 暂态，待 P03 稳定后由主 Agent 统一复验。
+- [x] 测试未访问真实 LLM 或外网。
 
 ## 8. 交接说明
 
@@ -219,3 +220,155 @@ uv run mypy backend/app
 - targeted/full regression 的实际结果。
 
 如发现某 Provider 的实际协议无法通过当前 `BaseChatModel` 边界表达，不得把 SDK 原始响应泄漏给 Runner；应报告契约缺口并回到 Plan 02 扩展 Provider-neutral DTO。
+
+## 9. 实施结果与交接
+
+> 完成日期：2026-07-26  
+> 结果：P06 独占范围实现和 targeted 验收完成；未修改 P02 契约、全局依赖或其他 Plan 路径
+
+### 构造与导入入口
+
+- 生产 Provider 从 `backend.app.agent.providers` 包级导入：
+  - `OpenAIChatCompletionsAdapter(profile)`
+  - `create_provider_registry()`
+  - `ProviderAdapterRegistry`
+  - `get_profile_capabilities()` / `list_profile_capabilities()`
+- Context Builder 是简单跨模块函数，不新增 Port/Base；当前按 P06 独占范围从
+  `backend.app.agent.context` 导入 `build_context` 和 `ContextBuildError`。
+  P06 未越界修改由 P02 独占的 `backend/app/agent/__init__.py`。
+- Plan 08 的测试 Fake 从 `backend.tests.fakes.llm` 导入
+  `ScriptedStreamingChatModel`、`FakeChatModelAdapter` 及 `Scripted*` Pydantic
+  脚本模型。
+- 没有 `Protocol` 或隐式鸭子类型；生产和 Fake Adapter 都显式继承
+  `BaseChatModelAdapter`。
+
+### Profile 能力与模型参数
+
+四个 profile 都显式支持 Phase 1 必需的 streaming 与 Function Tools，只暴露保守的
+Chat Completions 公共请求集合：`model`、`messages`、`stream`、`tools`、
+`tool_choice`。构造时固定：
+
+- `streaming=True`
+- `stream_usage=False`
+- `use_responses_api=False`
+- 显式 model、base URL、request timeout、max retries 与 SecretStr API key
+
+差异如下：
+
+| Profile | continuation state | 明确不支持的 Phase 1 可选项 |
+| --- | --- | --- |
+| `openai` | 无 | `reasoning_content`、provider-specific `extra_body` |
+| `deepseek` | `reasoning_content` | `parallel_tool_calls`、`strict`、`reasoning_effort` |
+| `qwen` | 无 | `enable_thinking`、`incremental_output`、`reasoning_content` |
+| `custom` | 无 | `enable_thinking`、`parallel_tool_calls`、`reasoning_content`、`strict` |
+
+Profile 只由显式配置选择，不检查或猜测 `base_url`。配置、注册和初始化失败使用
+`ProviderConfigurationError.code` 的稳定、脱敏错误码。
+
+### `provider_state` 与 DeepSeek
+
+- DeepSeek Tool Call assistant 的私有状态持久化为：
+
+  ```text
+  {
+    "compatibility_profile": "deepseek",
+    "reasoning_content": "..."
+  }
+  ```
+
+- 恢复到 LangChain 时只放入
+  `AIMessage.additional_kwargs["reasoning_content"]`；切换到其他 profile 或 profile
+  标记不匹配时直接丢弃。
+- `langchain-openai` 1.4.1 的通用 `ChatOpenAI` 会丢弃第三方
+  `reasoning_content`。P06 用局部 `_DeepSeekChatOpenAI` 边界只补齐：
+  - streaming response delta → `AIMessageChunk.additional_kwargs`
+  - restored `AIMessage.additional_kwargs` → DeepSeek request message
+- 只在完整 assistant 含 Tool Call、确实还需继续调用模型时提取该状态；原始响应、
+  API key、traceback 和任意其他 additional kwargs 均不持久化。
+- Fake 另外支持脚本化通用 `ProviderState`，位置为
+  `AIMessage.additional_kwargs["provider_state"]`，仅用于后续无网络测试。
+
+### Context Builder
+
+调用方式：
+
+```python
+messages = build_context(
+    persisted_messages,
+    adapter=adapter,
+    message_limit=settings.agent.context_message_limit,
+)
+```
+
+语义：
+
+- 不重排输入；`sequence_no` 重复或逆序以 `invalid_message_sequence` 失败。
+- 防御性校验所有 Message 属于同一 `user_id` / `conversation_id`。
+- assistant Tool Call Message 与其全部 Tool Message 构成不可拆组；悬空 Tool
+  Message、重复 Tool Call ID、未知结果或缺失结果均使用稳定
+  `ContextBuildError.code` 失败。
+- 从最近消息组向前装入预算；遇到放不下的整组即停止，绝不留下悬空 Tool Call。
+- 不做摘要、压缩、Store 或写回。
+
+冻结的 `PersistedMessage` DTO 没有 `status` 字段。按主 Agent 裁决，它表示 Repository
+已经过滤出的 `status=normal` 完整 Agent Message；P06 不凭空扩改 P02 DTO，也无法对
+DTO 中不存在的 status 做二次校验。Context 对现有 DTO 能表达的归属、顺序与 Tool
+组不变量全部做防御性校验。
+
+### Fake 脚本能力
+
+`ScriptedStreamingChatModel` 的脚本步骤支持：
+
+- 多次模型调用与每次稳定 `message_id`
+- 一个或多个 Tool Call 及任意 arguments 分片
+- 最终文本分片和可配置 finish reason
+- usage token 数据
+- DeepSeek `reasoning_content` 和通用 Fake `provider_state`
+- 确定性异常注入
+
+Fake 没有 HTTP client，不读取应用 LLM 配置中的真实 API Key。
+
+### 实际验证
+
+```text
+uv run pytest backend/tests/agent/providers -q
+# 20 passed
+
+uv run pytest backend/tests/agent/test_context.py -q
+# 11 passed
+
+uv run ruff check backend
+# All checks passed
+
+uv run mypy backend/app
+# Success: no issues found in 44 source files
+
+uv run mypy backend/tests/fakes/llm.py backend/tests/agent/providers backend/tests/agent/test_context.py
+# Success: no issues found in 6 source files
+
+uv run pytest backend/tests -q
+# 103 passed, 9 failed
+```
+
+全量 9 个失败都位于并行开发中的 `backend/tests/integration/db/**`，共同原因为 P03
+暂态把 PostgreSQL `record_status` enum 发送成 `"NORMAL"`，数据库只接受
+`"normal"`；与 P06 Provider/Context 路径无关。主 Agent 将在 P03 稳定后统一复跑并在
+P06 单独提交前补齐全量通过证据。
+
+测试使用 `.invalid` Base URL、全局 HTTP send fail-fast monkeypatch 和纯内存 Fake；
+没有调用真实 LLM、没有发起外网请求。
+
+主 Agent 验收时补充了以下边界：
+
+- 同一 assistant Tool Call 组内的 Tool Message 必须保持 `tool_calls[]` 原始顺序，且
+  `request_message_id` 必须与 assistant 一致。
+- Profile 的 `unsupported_optional_parameters` 在最终 request payload 边界执行，禁止
+  DeepSeek/custom 的 `parallel_tool_calls`/`strict` 和 Qwen 的
+  `enable_thinking` 等不兼容选项静默透传。
+- 只有仍包含 Tool Call、确实要继续模型循环的 DeepSeek assistant 才恢复
+  `reasoning_content`；final assistant 的过期 continuation state 被丢弃。
+- `build_context` 与 `ContextBuildError` 已从 `backend.app.agent` 包级导出；内部模块使用
+  具体 contracts/DTO import 避免循环依赖。
+
+补强后 Provider 20 项、Context 11 项，共 31 项 targeted；P06 scoped Ruff 与 strict
+mypy 继续通过。

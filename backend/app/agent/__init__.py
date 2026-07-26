@@ -1,5 +1,6 @@
 """Frozen public surface of the Agent subsystem."""
 
+from backend.app.agent.context import ContextBuildError, build_context
 from backend.app.agent.contracts import (
     BaseAgentEventSink,
     BaseAgentLoopLauncher,
@@ -17,7 +18,14 @@ from backend.app.agent.dto import (
     CompatibilityProfile,
     ConversationStreamState,
     InternalAgentEvent,
+    InternalMessagePersisted,
+    InternalToolCompleted,
+    InternalToolFailed,
+    InternalToolStarted,
     MessageRole,
+    OutboundChatCompletion,
+    OutboundDone,
+    OutboundHarnessEvent,
     OutboundStreamEvent,
     PersistedMessage,
     PersistedToolCall,
@@ -42,9 +50,17 @@ __all__ = [
     "BaseToolExecutor",
     "BaseToolRegistry",
     "CompatibilityProfile",
+    "ContextBuildError",
     "ConversationStreamState",
     "InternalAgentEvent",
+    "InternalMessagePersisted",
+    "InternalToolCompleted",
+    "InternalToolFailed",
+    "InternalToolStarted",
     "MessageRole",
+    "OutboundChatCompletion",
+    "OutboundDone",
+    "OutboundHarnessEvent",
     "OutboundStreamEvent",
     "PersistedMessage",
     "PersistedToolCall",
@@ -54,4 +70,5 @@ __all__ = [
     "ToolCallFunction",
     "ToolExecutionResult",
     "ToolInvocation",
+    "build_context",
 ]
