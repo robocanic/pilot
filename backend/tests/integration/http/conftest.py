@@ -47,7 +47,7 @@ def http_database_url() -> Iterator[str]:
     database_name = make_url(url).database or ""
     if "test" not in database_name.lower():
         raise RuntimeError("PILOT_TEST_DATABASE_URL must name a dedicated test database")
-    alembic_config = Config("alembic.ini")
+    alembic_config = Config("backend/alembic.ini")
     alembic_config.set_main_option("sqlalchemy.url", url)
     command.upgrade(alembic_config, "head")
     yield url

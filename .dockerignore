@@ -5,9 +5,9 @@
 
 .env
 .env.*
-config.yaml
-config.*.yaml
-!config.example.yaml
+backend/config.yaml
+backend/config.*.yaml
+!backend/config.example.yaml
 
 .venv
 .uv-cache

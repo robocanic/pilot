@@ -128,7 +128,7 @@ def test_environment_can_override_a_nested_yaml_value(
 
 @pytest.mark.plan01
 def test_config_example_is_complete_and_valid() -> None:
-    example_path = Path(__file__).parents[4] / "config.example.yaml"
+    example_path = Path(__file__).parents[3] / "config.example.yaml"
 
     settings = Settings.load(config_file=example_path)
 
@@ -137,7 +137,7 @@ def test_config_example_is_complete_and_valid() -> None:
 
 @pytest.mark.plan01
 def test_config_example_contains_only_obvious_api_key_placeholder() -> None:
-    example_path = Path(__file__).parents[4] / "config.example.yaml"
+    example_path = Path(__file__).parents[3] / "config.example.yaml"
     document: object = yaml.safe_load(example_path.read_text(encoding="utf-8"))
     assert isinstance(document, dict)
     llm = document["llm"]

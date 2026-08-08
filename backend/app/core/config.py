@@ -240,7 +240,9 @@ class Settings(BaseSettings):
     @classmethod
     def load(cls, *, config_file: str | Path | None = None) -> Self:
         """Load and validate YAML, using PILOT_CONFIG_FILE when no path is supplied."""
-        configured_path = config_file or os.environ.get("PILOT_CONFIG_FILE", "config.yaml")
+        configured_path = config_file or os.environ.get(
+            "PILOT_CONFIG_FILE", "backend/config.yaml"
+        )
         path = Path(configured_path)
 
         with path.open(encoding="utf-8") as stream:

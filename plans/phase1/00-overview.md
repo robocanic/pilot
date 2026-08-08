@@ -72,7 +72,7 @@ flowchart TD
 
 ## 4. 文件所有权
 
-- P01 独占 Python 依赖文件、`uv.lock`、基础配置和后端测试命令。
+- P01 独占 `backend/pyproject.toml`、`backend/uv.lock`、基础配置和后端测试命令。
 - P02 独占共享契约、公共 Fake/Testkit、OpenAPI/SSE golden fixtures。
 - P03 独占 Alembic migration head 和 `db/**`。
 - P04 独占 Conversation/Message HTTP 业务 Service 和 Router。
@@ -81,7 +81,7 @@ flowchart TD
 - P07 独占 `agent/tools/**`。
 - P08 独占 Agent Factory、Middleware、Runner 与 TaskRegistry。
 - P09 独占前端 API transport、streaming composable 和 Pinia streaming reducer。
-- P09 同时独占前端依赖文件和 `pnpm-lock.yaml`，负责建立前端统一测试命令。
+- P09 同时独占前端依赖文件和 `frontend/pnpm-lock.yaml`，负责建立前端统一测试命令。
 - P10 独占前端 Components、Views 和 Router；它只通过 Store 接口使用状态。
 - P11 只修改依赖注入、应用装配和后端纵向集成测试，不重写前置 Plan 的业务实现。
 - P12 独占 SPA 生产装配、Docker/Compose 最终配置和 Playwright E2E，不新增业务功能。
@@ -93,9 +93,9 @@ flowchart TD
 P01 必须建立后端入口，P09 必须建立前端入口；对应入口建立后，后续 Plan 不得自行发明另一套命令：
 
 ```text
-uv run ruff check backend
-uv run mypy backend/app
-uv run pytest
+uv run --project backend ruff check --config backend/pyproject.toml backend
+uv run --project backend mypy --config-file backend/pyproject.toml backend/app
+uv run --project backend pytest backend/tests
 pnpm --dir frontend typecheck
 pnpm --dir frontend test
 pnpm --dir frontend build

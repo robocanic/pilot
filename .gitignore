@@ -1,7 +1,7 @@
 # Local configuration and secrets
-config.yaml
-config.*.yaml
-!config.example.yaml
+backend/config.yaml
+backend/config.*.yaml
+!backend/config.example.yaml
 .env
 .env.*
 

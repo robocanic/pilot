@@ -78,9 +78,9 @@
 - 统一验证：
 
 ```text
-uv run ruff check backend
-uv run mypy backend/app
-uv run pytest
+uv run --project backend ruff check --config backend/pyproject.toml backend
+uv run --project backend mypy --config-file backend/pyproject.toml backend/app
+uv run --project backend pytest backend/tests
 ```
 
 PostgreSQL 特性必须在真实 PostgreSQL 验证，Redis Stream 行为必须在真实 Redis 验证，不得只用 SQLite/mock。

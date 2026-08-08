@@ -1,5 +1,5 @@
 [project]
-name = "cloud-harness"
+name = "pilot"
 version = "0.1.0"
 description = "Cloud Harness conversation application"
 requires-python = ">=3.12,<3.13"
@@ -35,7 +35,7 @@ default-groups = ["dev"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["backend"]
+src = [".."]
 
 [tool.ruff.lint]
 select = [
@@ -52,7 +52,7 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"backend/tests/**/*.py" = ["ANN401"]
+"tests/**/*.py" = ["ANN401"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -70,8 +70,8 @@ warn_required_dynamic_aliases = true
 warn_untyped_fields = true
 
 [tool.pytest.ini_options]
-testpaths = ["backend/tests"]
-pythonpath = ["."]
+testpaths = ["tests"]
+pythonpath = [".."]
 addopts = [
     "-ra",
     "--strict-config",
