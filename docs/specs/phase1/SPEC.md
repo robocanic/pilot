@@ -1,13 +1,13 @@
-# Pilot 工程初始化规范
+# Pilot Phase 1 工程规范
 
-> 状态：Draft  
+> 状态：Implemented（维护中）  
 > 规范版本：0.4  
-> 当前实施范围：Phase 1 — 对话脚手架  
-> 最终形态：左侧对话列表、中间对话流、右侧待办与产物列表
+> 适用阶段：Phase 1 — 对话脚手架  
+> 仓库路线图：`docs/plans/overview.md`
 
 ## 1. 文档目的
 
-本文档定义一个通用 Pilot 的工程边界、技术架构、阶段规划和 Phase 1 验收标准。
+本文档只定义 Pilot Phase 1 的工程边界、技术架构和验收标准。跨阶段路线、阶段状态和新需求工作方式统一由 `docs/plans/overview.md` 管理。
 
 项目暂不绑定具体业务。第一阶段实现可运行的对话脚手架以及通用 Tool Call 基础设施，并确保数据模型、Agent 运行方式和 SSE 协议可以在后续加入待办、产物及 OpenSandbox，而不需要推翻现有设计。
 
@@ -26,17 +26,15 @@
 9. 浏览器断开不会终止 Agent Loop；Agent 产生的事件先写入临时事件缓冲，再由 SSE 接口读取。
 10. SSE 需要覆盖浏览器刷新、EventSource 断线重连和短暂网络故障，不保证在后端进程重启后继续原 Agent Loop。
 11. Phase 1 实现通用 Tool Registry、参数校验、执行器和 Tool Message 持久化，但不接入 OpenSandbox、待办工具、产物工具和 S3；测试使用无业务副作用的 Fake LangChain Tool。
-12. 后续产物文件使用 S3 兼容对象存储，数据库只保存元数据。
-13. Phase 1 以 OpenAI-compatible Chat Completions API 作为 Provider 接入基线，以覆盖 OpenAI、DeepSeek、Qwen 等兼容服务；Provider Adapter 必须向 LangChain Agent 提供标准 `BaseChatModel`，Provider 原始响应不得直接透传到业务层或浏览器。
-14. 依赖按阶段引入。后续阶段才会使用的 SDK 不得提前加入 Phase 1 依赖。
-15. 前后端业务模型不引入独立的 Run、Execution 或 ToolCall 资源；Agent Loop 状态属于 Conversation，用户输入、assistant 输出、Tool Call 和 Tool Result 统一以有序 Message 历史表示。
-16. 浏览器收到的 AI Message 增量采用 OpenAI Chat Completions `chat.completion.chunk` 数据结构；Tool 和 Agent Loop 生命周期使用 `agent.*` 应用事件。
-17. SSE delta 只进入 Redis，不写入 PostgreSQL；每次模型调用形成的完整 assistant Message 和每个 Tool Message 都必须按顺序持久化。
-18. Phase 1 按第 3 节定义的独立 Plan 实施；公共契约和 Fake/Fixture 必须先冻结，后续 Plan 不得在自己的范围内静默修改共享协议。
+12. Phase 1 以 OpenAI-compatible Chat Completions API 作为 Provider 接入基线，以覆盖 OpenAI、DeepSeek、Qwen 等兼容服务；Provider Adapter 必须向 LangChain Agent 提供标准 `BaseChatModel`，Provider 原始响应不得直接透传到业务层或浏览器。
+13. 前后端业务模型不引入独立的 Run、Execution 或 ToolCall 资源；Agent Loop 状态属于 Conversation，用户输入、assistant 输出、Tool Call 和 Tool Result 统一以有序 Message 历史表示。
+14. 浏览器收到的 AI Message 增量采用 OpenAI Chat Completions `chat.completion.chunk` 数据结构；Tool 和 Agent Loop 生命周期使用 `agent.*` 应用事件。
+15. SSE delta 只进入 Redis，不写入 PostgreSQL；每次模型调用形成的完整 assistant Message 和每个 Tool Message 都必须按顺序持久化。
+16. Phase 1 按 `docs/plans/phase1/00-overview.md` 定义的独立 Plan 实施；公共契约和 Fake/Fixture 必须先冻结，后续 Plan 不得在自己的范围内静默修改共享协议。
 
-## 3. 阶段规划
+## 3. Phase 1 范围
 
-### Phase 1：对话脚手架
+### 3.1 目标和边界
 
 目标是跑通下面的最小闭环：
 
@@ -85,121 +83,13 @@ Phase 1 不包含：
 - 后端重启后的 Agent Loop 恢复。
 - 独立 Worker 或任务队列。
 
-#### Phase 1 实施 Plan
+### 3.2 实施资料
 
-Phase 1 拆为 12 个可独立执行和验证的 Plan。这里的“独立”表示：前置 Plan 已完成后，subagent 可以只依赖冻结契约、Fake/Testkit 和自己声明的基础设施完成实现与自动化验证，不需要其他正在运行的 subagent 临时配合；它不表示所有 Plan 可以从空仓库同时开始。
+- 契约与 golden fixtures：`docs/contracts/phase1/`。
+- 计划总览、依赖关系和执行波次：`docs/plans/phase1/00-overview.md`。
+- 可执行 Plan：`docs/plans/phase1/01-foundation.md` 至 `docs/plans/phase1/12-packaging-e2e.md`。
 
-| Plan | 名称 | 主要产物 | 前置 |
-| --- | --- | --- | --- |
-| P01 | 工程基线 | Python 依赖、配置、目录、Compose、后端测试入口 | 无 |
-| P02 | 契约冻结与 LangChain Spike | 公共 DTO/Base 接口、golden fixtures、框架兼容性结论 | P01 |
-| P03 | PostgreSQL | ORM、Alembic、Repository、事务原语 | P02 |
-| P04 | HTTP API | 身份、错误、Conversation/Message API、Fake Launcher 接口 | P03 |
-| P05 | Redis Streams 与 SSE | Event Store、SSE Endpoint、游标、重放和 reset | P02 |
-| P06 | Provider 与 Context | `BaseChatModelAdapter`、compatibility profile、消息转换 | P02 |
-| P07 | Tool 系统 | Registry、Executor、Ordered Coordinator、Fake Tool | P02 |
-| P08 | Agent Runner | `create_agent`、Middleware、Runner、TaskRegistry | P03、P06、P07 |
-| P09 | 前端 Streaming | 前端工程与依赖、EventSource 抽象、Pinia reducer、刷新恢复 | P02 |
-| P10 | Vue 对话 UI | 对话列表、消息流、输入框、Tool 卡片 | P09 |
-| P11 | 后端纵向集成 | HTTP → Agent → PostgreSQL/Redis → SSE 真实接线 | P04、P05、P08 |
-| P12 | 打包与完整 E2E | SPA 嵌入、单镜像、Playwright 验收 | P09、P10、P11 |
-
-```mermaid
-flowchart TD
-    P01["P01 工程基线"] --> P02["P02 契约冻结与 LangChain Spike"]
-
-    P02 --> P03["P03 PostgreSQL"]
-    P02 --> P05["P05 Redis / SSE"]
-    P02 --> P06["P06 Provider / Context"]
-    P02 --> P07["P07 Tool 系统"]
-    P02 --> P09["P09 前端 Streaming"]
-    P09 --> P10["P10 Vue 对话 UI"]
-
-    P03 --> P04["P04 HTTP API"]
-    P03 --> P08["P08 Agent Runner"]
-    P06 --> P08
-    P07 --> P08
-
-    P04 --> P11["P11 后端纵向集成"]
-    P05 --> P11
-    P08 --> P11
-
-    P09 --> P12["P12 打包与完整 E2E"]
-    P10 --> P12
-    P11 --> P12
-```
-
-推荐执行波次：
-
-1. P01。
-2. P02；它完成后必须单独 Review 契约、golden fixtures 和 LangChain Spike 结论。
-3. P03、P05、P06、P07、P09 可以并行，按可用 subagent 数量分批。
-4. P04、P08 与 P10 可以并行。
-5. P11。
-6. P12。
-
-详细执行说明位于 `plans/phase1/`。每个 Plan 文件必须能够直接作为 subagent 的工作说明，并明确：
-
-- 前置 Plan、允许并行的 Plan 和冻结输入。
-- 独占修改路径以及不得修改的共享文件。
-- 明确交付物、禁止越界内容和交接要求。
-- Targeted tests、全量回归、lint 和 typecheck 命令。
-- 需要真实 PostgreSQL/Redis 还是只能使用 Fake 的验证边界。
-
-P01 独占根目录 `pyproject.toml`、`uv.lock`、基础配置和后端测试命令；P02 独占公共契约、共享 Fake/Testkit 和 golden fixtures；P03 独占 Alembic migration head；P09 独占前端依赖和 `frontend/pnpm-lock.yaml`。其他 Plan 如果发现冻结契约无法实现，必须停止并返回 P02 做受控修订，不能在自己的实现中产生第二套协议。
-
-### Phase 2：Agent 待办
-
-增加 Agent Tool，例如 `set_todos`：
-
-- 复用 Phase 1 的 Tool Registry、执行器和 assistant/Tool Message 持久化结构。
-- Tool 接收某个对话的完整待办快照。
-- Tool 调用及结果作为 Agent 轨迹持久化。
-- 当前待办以结构化数据持久化到对话。
-- 新一轮 Agent Loop 构建上下文时注入当前待办。
-- 右侧增加只读待办列表。
-- 待办状态至少包含 `pending`、`in_progress`、`completed` 和 `cancelled`。
-- 是否允许用户手工编辑待办，留到 Phase 2 单独决策。
-
-### Phase 3：产物与对象存储
-
-增加 Agent Tool，例如 `persist_artifact`：
-
-- Agent 只有显式调用该 Tool，文件才会成为永久产物。
-- 未调用 Tool 的临时文件不进入产物列表。
-- 文件正文存入 S3 兼容对象存储。
-- PostgreSQL 保存归属、文件名、MIME、大小、哈希、对象 Key 和来源 Message。
-- 右侧增加产物列表、下载及按 MIME 类型提供的安全预览。
-- 本地开发默认使用 MinIO；生产通过 S3-compatible 配置切换实现。
-
-### Phase 4：OpenSandbox
-
-增加命令和代码执行能力：
-
-- 引入 OpenSandbox SDK 和应用侧 `SandboxService` 抽象。
-- 明确 Sandbox 与 Conversation 的绑定关系。
-- 明确 TTL、资源配额、出网策略、密钥注入和文件回收策略。
-- Sandbox 中的文件只有通过 `persist_artifact` 才能进入永久对象存储。
-- 本地使用 Docker runtime；生产预留 Kubernetes runtime。
-
-OpenSandbox 生命周期细节不在本文档的 Phase 1 范围内，进入 Phase 4 前应新增独立 ADR。
-
-### Phase 5：生产能力扩展
-
-- 正式认证与授权。
-- 管理员能力和可扩展 RBAC。
-- Anthropic-compatible Provider。
-- Gemini-compatible Provider。
-- OpenAI Responses-compatible Provider；可供原生支持 `/responses` 的 OpenAI、Qwen 等服务使用。
-- 用户级模型配置或 BYOK。
-- 限流、配额、成本统计和审计。
-- 多副本下 Conversation Agent Loop 的所有权和租约策略。
-- OpenTelemetry 等完整可观测性。
-- Permission Mode，包括 Tool 可见性过滤、执行前授权以及需要用户确认时的中断和恢复。
-- 应用级 Hook 系统，并通过 Adapter 映射到 LangChain Agent Middleware 生命周期。
-- 用户级长期 Memory，以及与 Conversation Message、Agent 工作状态相互独立的存储边界。
-- 上下文压缩和派生摘要；原始 PostgreSQL Message 不因压缩而删除或覆盖。
-- 如未来确有需求，再评估独立 Worker；它不是当前架构的默认方向。
+Phase 1 的 Plan 必须以本 SPEC 和已冻结契约为输入。Plan 如果发现两者冲突或契约无法实现，必须停止并进行受控修订，不能在实现中产生第二套协议。
 
 ## 4. Phase 1 总体架构
 
@@ -498,10 +388,15 @@ frontend/
     views/
   e2e/
   tests/
-contracts/
-  phase1/
-plans/
-  phase1/
+docs/
+  contracts/
+    phase1/
+  plans/
+    overview.md
+    phase1/
+  specs/
+    phase1/
+      SPEC.md
 compose.yaml
 Dockerfile
 pyproject.toml
@@ -828,9 +723,11 @@ openai_chat_completions
 
 `failed` 只表示该 Conversation 最近一次 Agent Loop 失败，不表示 Conversation 永久不可用。下一条合法用户消息可以把它重新置为 `running`。
 
-### 9.5 后续 Agent 能力的扩展边界
+### 9.5 Phase 1 扩展兼容边界
 
-后续 Permission Mode、Hook、Memory 和上下文压缩优先扩展 `create_agent` 的 Middleware、Runtime Context、Checkpointer 和 Store，不因为这些横切能力重写标准 Agent Loop：
+本节只约束 Phase 1 不得关闭的扩展边界，不直接充当后续 Phase 的实施方案。后续需求仍必须先在 `docs/plans/overview.md` 定位 Phase，再由对应 Phase SPEC 重新确认设计。
+
+Permission Mode、Hook、Memory 和上下文压缩原则上优先扩展 `create_agent` 的 Middleware、Runtime Context、Checkpointer 和 Store，不因为这些横切能力重写标准 Agent Loop：
 
 - **Permission Mode**：应用定义稳定的 `PermissionPolicy`，在模型调用前过滤可见 Tool，并在 Tool 真正执行前再次返回 `allow`、`deny` 或 `require_approval`。需要用户确认时使用 Human-in-the-loop Middleware 和 LangGraph interrupt。该阶段必须同时设计审批/恢复 API 和持久化 Checkpointer；内部 Checkpointer `thread_id` 使用 Conversation ID，不得创建前端可见的 Run 模型。
 - **Hook 系统**：应用定义自己的 `HookRegistry` 和 Hook 数据模型，再由 Adapter 映射到 `before_agent`、`before_model`、`after_model`、`wrap_model_call`、`wrap_tool_call`、`after_agent` 等 Middleware 生命周期。业务 Hook 不直接继承 LangChain Middleware，避免框架升级成为外部插件契约。
@@ -1295,7 +1192,7 @@ PostgreSQL Enum、JSONB、约束、行锁和并发必须在真实 PostgreSQL 上
 - 生产镜像包含 SPA，`/` 可直接打开应用。
 - 所有 API 位于 `/api/*`。
 - Phase 1 依赖中不存在 S3、OpenSandbox、OpenAI Responses、Anthropic、Gemini 或任务队列 SDK。
-- `plans/phase1/` 中 P01–P12 均已完成各自验收和交接，P02 冻结契约与实现保持一致。
+- `docs/plans/phase1/` 中 P01–P12 均已完成各自验收和交接，P02 冻结契约与实现保持一致。
 - 自动化测试覆盖第 17 节的关键场景。
 
 ## 19. 实施前与契约冻结检查点

@@ -4,7 +4,7 @@
 
 - 状态：`completed`
 - 实施角色：单一 subagent
-- 依据：仓库根目录 `SPEC.md`，以当前版本为唯一产品与架构事实来源
+- 依据：`docs/specs/phase1/SPEC.md`，以当前版本为唯一产品与架构事实来源
 - 完成后更新为：`completed`，并在交接说明中记录实际命令和结果
 
 ## 依赖
@@ -146,7 +146,7 @@ Tool、SSE 分组。默认文件为 `config.yaml`，`PILOT_CONFIG_FILE` 可选�
 
 ## 实施步骤
 
-1. 阅读完整 `SPEC.md`，确认 Phase 1 依赖、配置、目录和禁止项。
+1. 阅读完整 `docs/specs/phase1/SPEC.md`，确认 Phase 1 依赖、配置、目录和禁止项。
 2. 检查工作树；不得覆盖用户已有修改。
 3. 初始化唯一 Python 工程，声明 Python 版本和批准的生产/开发依赖。
 4. 生成并提交 `uv.lock`；检查锁文件中没有禁止依赖。
@@ -168,7 +168,7 @@ Tool、SSE 分组。默认文件为 `config.yaml`，`PILOT_CONFIG_FILE` 可选�
 - 不创建前端源码、Dockerfile 或生产 SPA fallback。
 - 不把应用启动配置成多 Uvicorn worker；最终 Phase 1 固定 `workers=1`。
 - 不为了“未来可能使用”添加 SDK、配置或抽象。
-- 不修改 `SPEC.md`。
+- 不修改 `docs/specs/phase1/SPEC.md`。
 
 ## 自动化验证
 
@@ -376,7 +376,7 @@ uv run uvicorn backend.app.main:create_app --factory --host 127.0.0.1 --port 809
 - `backend/tests/unit/core/test_config.py`
 - `backend/tests/unit/core/test_errors.py`
 - `backend/tests/smoke/test_app.py`
-- `plans/phase1/01-foundation.md`
+- `docs/plans/phase1/01-foundation.md`
 
-仓库在实施前不是 Git 工作树，只有 `AGENTS.md`、`SPEC.md` 和 `plans/phase1/**` 文档；
+仓库在实施前不是 Git 工作树，只有 `AGENTS.md`、`docs/specs/phase1/SPEC.md` 和 `docs/plans/phase1/**` 文档；
 除更新本 Plan 状态和本交接外，这些原有文档均未修改。

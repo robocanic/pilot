@@ -4,7 +4,7 @@
 
 - 状态：`completed`
 - 实施角色：单一 subagent
-- 依据：仓库根目录 `SPEC.md` 和已完成的 Plan 01
+- 依据：`docs/specs/phase1/SPEC.md` 和已完成的 Plan 01
 - 完成后更新为：`completed`，并在交接说明中记录 migration revision、Repository 契约和验证结果
 
 ## 依赖
@@ -49,7 +49,7 @@ backend/app/services/**
 pyproject.toml
 uv.lock
 compose.yaml
-SPEC.md
+docs/specs/phase1/SPEC.md
 ```
 
 若发现缺失依赖，停止并向主任务报告，由 Plan 01 所有者统一处理，不能自行修改共享依赖。
@@ -238,7 +238,7 @@ MessageRepository
 
 ## 实施步骤
 
-1. 完整阅读 `SPEC.md`、Plan 01 交接和现有工作树。
+1. 完整阅读 `docs/specs/phase1/SPEC.md`、Plan 01 交接和现有工作树。
 2. 启动 Plan 01 的 PostgreSQL Compose，确认使用专用测试数据库或可隔离 schema。
 3. 实现 Base、公共 Mixin 和 PostgreSQL 原生 Enum。
 4. 实现 User、Conversation、Message Model、关系、索引和可由数据库表达的角色 CHECK Constraint。

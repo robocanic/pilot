@@ -32,7 +32,7 @@ from backend.tests.agent.fixtures.contract_trace import (
 )
 from pydantic import TypeAdapter, ValidationError
 
-CONTRACTS = Path("contracts/phase1")
+CONTRACTS = Path("docs/contracts/phase1")
 
 
 def test_agent_public_surface_uses_explicit_abstract_bases() -> None:

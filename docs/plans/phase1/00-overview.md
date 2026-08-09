@@ -1,19 +1,21 @@
 # Phase 1 实施计划总览
 
-> 状态：Draft  
-> 适用规范：`SPEC.md` 0.4 或更高版本  
+> 状态：Completed  
+> 适用规范：`docs/specs/phase1/SPEC.md` 0.4 或更高版本  
 > 目标：把 Phase 1 拆成可由独立 subagent 实施、验证和交接的工作单元
 
 ## 1. 使用方式
 
 每个 subagent 开始工作前必须依次阅读：
 
-1. `SPEC.md`。
-2. 本总览。
-3. 分配给自己的单个 Plan 文件。
-4. 已完成前置 Plan 的交接记录和冻结契约。
+1. `AGENTS.md`。
+2. 仓库级 `docs/plans/overview.md`。
+3. `docs/specs/phase1/SPEC.md`。
+4. 本总览。
+5. 分配给自己的单个 Plan 文件。
+6. 已完成前置 Plan 的交接记录和冻结契约。
 
-如果 Plan 文件与 `SPEC.md` 冲突，以 `SPEC.md` 为准并停止实施，先报告冲突。不得在自己的 Plan 中静默修改公共协议、依赖版本或其他 Plan 的文件。
+如果 Plan 文件与 `docs/specs/phase1/SPEC.md` 冲突，以该 SPEC 为准并停止实施，先报告冲突。不得在自己的 Plan 中静默修改公共协议、依赖版本或其他 Plan 的文件。
 
 “可独立执行”表示：前置 Plan 已完成后，该 Plan 可以只依赖冻结契约、Fake/Testkit 和自己声明的基础设施完成实现与自动化验证，不需要另一个正在运行的 subagent 临时配合。它不表示所有 Plan 可以从空仓库同时开始。
 

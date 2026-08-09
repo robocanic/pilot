@@ -20,7 +20,7 @@
   - `frontend/vitest.config.*`
   - 首次建立前端依赖时，可独占 `frontend/package.json`、根 `pnpm-lock.yaml` 和前端 TypeScript 测试配置；一次性加入 Phase 1 已确认的 UI 与 Playwright 依赖，后续 Plan 不应并行改锁文件。
 - **只读路径**：
-  - `contracts/phase1/**`
+  - `docs/contracts/phase1/**`
   - 后端 Pydantic Schema 与生成的 OpenAPI。
 
 ## 目标
@@ -268,8 +268,8 @@ EventSource、HTTP transport、snapshot storage 也全部只位于测试目录�
 
 ### Reducer 与 fixture 覆盖
 
-- 共享样本只从 `contracts/phase1/http-golden.json` 和
-  `contracts/phase1/sse-golden.json` 读取；测试变体从已校验的共享 envelope/chunk
+- 共享样本只从 `docs/contracts/phase1/http-golden.json` 和
+  `docs/contracts/phase1/sse-golden.json` 读取；测试变体从已校验的共享 envelope/chunk
   派生，不维护第二套 JSON fixture。
 - 覆盖 HTTP DTO/error、未知私有字段拒绝、Entity ID 字符串边界、多个 Completion ID、
   Tool name/arguments 分片、`finish_reason=tool_calls`、assistant/tool persisted 合并、
@@ -304,8 +304,8 @@ pnpm --dir frontend build
 - 数据与传输：`frontend/src/types/**`、`frontend/src/api/**`。
 - 状态与编排：`frontend/src/stores/**`、`frontend/src/composables/**`。
 - 测试：`frontend/tests/streaming/**`。
-- 本交接：`plans/phase1/09-frontend-streaming.md`。
+- 本交接：`docs/plans/phase1/09-frontend-streaming.md`。
 
-未修改后端或 `contracts/phase1/**`。Vite `/api` 开发代理、真实应用 Router/UI、
+未修改后端或 `docs/contracts/phase1/**`。Vite `/api` 开发代理、真实应用 Router/UI、
 Element-Plus-X wrapper、Markdown 渲染和 Playwright E2E 仍按 P10/P12 接线；当前无上游
 契约 blocker。

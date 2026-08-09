@@ -134,7 +134,7 @@ Coordinator 只协调执行，不写 PostgreSQL、不发布 Redis/SSE，也不�
 - 不添加 S3/OpenSandbox SDK。
 - 不依赖 Provider SDK。
 - 不手写 `StateGraph`。
-- 不修改 Plan 02 共享契约、`SPEC.md`、全局依赖或独占路径之外的文件。
+- 不修改 Plan 02 共享契约、`docs/specs/phase1/SPEC.md`、全局依赖或独占路径之外的文件。
 
 ## 6. 自动化验证
 
@@ -263,9 +263,9 @@ Executor 返回的下列错误是可恢复的 `ToolExecutionResult`，模型可�
 - `backend/tests/agent/tools/test_registry.py`
 - `backend/tests/agent/tools/test_executor.py`
 - `backend/tests/agent/tools/test_ordered.py`
-- `plans/phase1/07-tools.md`
+- `docs/plans/phase1/07-tools.md`
 
-没有修改 P02 冻结契约、`SPEC.md`、共享 `schemas/__init__.py`、配置、依赖文件或其他
+没有修改 P02 冻结契约、`docs/specs/phase1/SPEC.md`、共享 `schemas/__init__.py`、配置、依赖文件或其他
 Plan 的实现。
 
 ### 实际验证

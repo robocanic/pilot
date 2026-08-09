@@ -12,7 +12,7 @@
 > - `backend/tests/agent/test_contracts.py`
 > - `backend/tests/agent/test_langchain_contract_spike.py`
 > - `backend/tests/agent/fixtures/contract_trace.py`
-> - `contracts/phase1/**`
+> - `docs/contracts/phase1/**`
 
 ## 1. 目标
 
@@ -32,7 +32,7 @@
 
 ### 2.1 规范输入
 
-以 `SPEC.md` 中以下约束为准：
+以 `docs/specs/phase1/SPEC.md` 中以下约束为准：
 
 - 不引入 Run、Execution、ToolCall 数据库实体或前端业务模型。
 - 一条 user Message 触发一个 Agent Loop；同一 Conversation 同时最多一个 Loop。
@@ -221,7 +221,7 @@ class BaseConversationStreamAccess(ABC):
 - 不调用真实 OpenAI、DeepSeek、Qwen 或任何其他外部模型。
 - 不添加 Checkpointer、Store、Worker、S3、OpenSandbox 或业务 Tool。
 - 不手写 `StateGraph`。
-- 不修改 `SPEC.md`。
+- 不修改 `docs/specs/phase1/SPEC.md`。
 - 不在共享 Base 接口中泄露 LangChain 内部 graph state、Redis ID 或 ORM 对象。
 - 不修改 `pyproject.toml`、lockfile 或其他 P01 独占文件。
 - 除列出的独占路径外，不修改其他文件；如必须扩大范围，先停止并向主 Agent说明。
@@ -292,7 +292,7 @@ uv run mypy backend/app
 - DTO 统一为不可变、`extra="forbid"` 的 Pydantic Model；不使用 dataclass 或 TypedDict。
 - 后续 Plan 从 `backend.app.agent` 和 `backend.app.schemas` 包级 `__init__.py` 导入公共类型，
   简单跨模块调用不再增加空壳 Port。
-- 本修订同步更新了 `SPEC.md`、Phase 1 总览以及引用旧接口名的后续 Plan，避免形成第二套约定。
+- 本修订同步更新了 `docs/specs/phase1/SPEC.md`、Phase 1 总览以及引用旧接口名的后续 Plan，避免形成第二套约定。
 
 ### 锁定版本与真实框架行为
 
@@ -316,7 +316,7 @@ uv run mypy backend/app
 
 ### 冻结裁决
 
-完整裁决见 `contracts/phase1/decisions.md`。核心结论：
+完整裁决见 `docs/contracts/phase1/decisions.md`。核心结论：
 
 - Completion ID 由 Runner 创建和拥有。
 - EventSink 首次写失败后本轮进入单向 degraded，不取消 Agent，不影响 PostgreSQL 完整
@@ -333,7 +333,7 @@ uv run mypy backend/app
 
 - 包级公共 DTO/Base 接口：`backend/app/agent/**`。
 - SSE Pydantic Schema：`backend/app/schemas/**`。
-- HTTP/SSE/调用轨迹 golden fixtures 与裁决：`contracts/phase1/**`。
+- HTTP/SSE/调用轨迹 golden fixtures 与裁决：`docs/contracts/phase1/**`。
 - 测试专用 Scripted Streaming `BaseChatModel`、两个 Fake Tool、Recording Persistence、
   Recording EventSink 和确定性 Completion ID Factory：`backend/tests/agent/**`。
 - 没有数据库、Redis、HTTP Endpoint、真实 Provider client 或生产 Fake。

@@ -240,7 +240,7 @@ uv run pytest
 - `backend/app/api/v1/events.py`（仅身份、错误和 Router 接线）
 - `backend/tests/integration/phase1_backend/conftest.py`
 - `backend/tests/integration/phase1_backend/test_vertical.py`
-- `plans/phase1/11-backend-integration.md`
+- `docs/plans/phase1/11-backend-integration.md`
 
 `pyproject.toml` 的 `plan11` strict marker 由主 Agent统一注册；P11 未修改 ORM、
 Migration、Repository 契约、Provider/Context、Tool/Middleware、P05 Streaming 业务、

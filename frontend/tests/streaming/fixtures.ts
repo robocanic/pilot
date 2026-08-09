@@ -11,7 +11,7 @@ import {
   readRecord,
 } from "@/types";
 
-const contractsDirectory = new URL("../../../contracts/phase1/", import.meta.url);
+const contractsDirectory = new URL("../../../docs/contracts/phase1/", import.meta.url);
 
 export function loadHttpGolden(): Record<string, unknown> {
   return loadJsonObject(new URL("http-golden.json", contractsDirectory));

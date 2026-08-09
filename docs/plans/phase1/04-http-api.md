@@ -4,7 +4,7 @@
 
 - 状态：`completed`
 - 实施角色：单一 subagent
-- 依据：仓库根目录 `SPEC.md`、已完成的 Plan 01 和 Plan 03
+- 依据：`docs/specs/phase1/SPEC.md`、已完成的 Plan 01 和 Plan 03
 - 完成后更新为：`completed`，并在交接说明中附 OpenAPI 契约、Agent 启动端口和验证结果
 
 ## 依赖
@@ -65,7 +65,7 @@ backend/app/services/task_registry.py
 pyproject.toml
 uv.lock
 compose.yaml
-SPEC.md
+docs/specs/phase1/SPEC.md
 ```
 
 如果 Router 无法通过 Plan 01 的稳定接缝装配，停止并报告，不得直接重写应用工厂。

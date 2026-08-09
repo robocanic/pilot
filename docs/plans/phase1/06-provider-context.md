@@ -156,7 +156,7 @@ Sequence[BaseMessage]
 - 不添加 Anthropic、Gemini、Responses API SDK。
 - 不实现 Memory、Summarization、Checkpointer 或 Store。
 - 不修改 Plan 02 的共享 Base 接口；如果现有契约不足，先报告并由主 Agent回到 Plan 02 裁决。
-- 不修改 `SPEC.md`、全局依赖或独占路径之外的文件。
+- 不修改 `docs/specs/phase1/SPEC.md`、全局依赖或独占路径之外的文件。
 
 ## 6. 自动化验证
 

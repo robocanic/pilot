@@ -22,7 +22,7 @@
   - `frontend/src/api/**`
   - `frontend/src/stores/**`
   - `frontend/src/composables/**`
-  - `contracts/phase1/**`
+  - `docs/contracts/phase1/**`
   - 前端依赖与锁文件
 
 ## 目标

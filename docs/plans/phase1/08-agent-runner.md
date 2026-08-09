@@ -214,7 +214,7 @@ EventSink 失败行为必须严格遵循 Plan 02 已裁决策略；不得在本 
 - 不手写 `StateGraph`。
 - 不引入 Run、Execution 或 ToolCall 数据库表/API。
 - 不修改 PostgreSQL 模型/Repository、Plan 02 契约、Plan 06/07 实现；发现缺口时先报告给主 Agent。
-- 不修改 `SPEC.md`、全局依赖或独占路径之外的文件。
+- 不修改 `docs/specs/phase1/SPEC.md`、全局依赖或独占路径之外的文件。
 
 ## 6. 自动化验证
 
@@ -425,7 +425,7 @@ agent.loop.completed
 - `backend/tests/agent/test_agent_runner_failures.py`
 - `backend/tests/services/test_task_registry.py`
 - `backend/tests/services/test_loop_recovery.py`
-- `plans/phase1/08-agent-runner.md`
+- `docs/plans/phase1/08-agent-runner.md`
 
 主 Agent 在共享 `backend.app.services.__init__` 中统一导出
 `TaskRegistry`、两个 Launcher 错误、`LoopRecoveryService` 和 `LoopRecoveryError`；P08

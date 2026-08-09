@@ -64,7 +64,7 @@
 - 在读取 Redis 前必须先完成用户归属校验。
 - Conversation 已不为 `running` 且事件已消费完时正常关闭。
 - 游标早于最早可用事件、运行期间 Stream 丢失，或终态 Conversation 的 Stream 不存在时，发送一次 `agent.stream.reset` 后关闭。
-- 共享 fixtures 位于契约 Plan 指定的 `contracts/phase1/` 下。本 Plan 只能读取，不能复制出另一套或改写。
+- 共享 fixtures 位于契约 Plan 指定的 `docs/contracts/phase1/` 下。本 Plan 只能读取，不能复制出另一套或改写。
 
 如果上述任一 Schema 或 fixture 缺失、相互冲突，停止实现对应部分并向契约负责人提交阻塞项；不得创造第二套临时协议。
 
@@ -228,7 +228,7 @@ uv run pytest backend/tests
 
 - `FixtureEventProducer` 只在 `backend/tests/support/streaming/**`，通过生产 sink 分段
   写入事件，支持 checkpoint 后断开/续写。
-- 集成测试直接解析 `contracts/phase1/sse-golden.json` 的 text、assistant persisted、
+- 集成测试直接解析 `docs/contracts/phase1/sse-golden.json` 的 text、assistant persisted、
   tool persisted 和 `[DONE]`；另补冻结 Schema 的 loop completed envelope。
 - 真实 Redis 覆盖 XADD/XREAD 排他续读、TTL、近似 MAXLEN、heartbeat、断开后继续生产、
   重连、cursor expired、运行期 missing、终态 missing、corrupt entry、跨用户访问顺序、
