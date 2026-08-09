@@ -63,7 +63,7 @@ uv.lock                   # Python 锁定依赖
 - 不得降低 `pyproject.toml` 中的 Ruff 和 mypy strict 配置。所有函数、方法、路由、依赖、回调、fixture 和生成器必须标注参数与返回类型。
 - 业务代码不得传播无约束 `Any`，不得用裸 `# type: ignore`、双重断言或连续 `cast()` 掩盖类型问题；第三方缺失类型只能在 Adapter 边界局部、可解释地收窄。
 - 可空值显式使用 `T | None`；稳定的跨层结构不得使用无约束 `dict`。
-- API、外部输入、跨层 DTO 和持久化边界使用 Pydantic v2 模型，外部输入默认 `extra="forbid"` 并在边界校验；配置使用 `BaseSettings`。
+- API、外部输入、跨层数据和持久化边界使用 Pydantic v2 模型，外部输入默认 `extra="forbid"` 并在边界校验；配置使用 `BaseSettings`。
 - SQLAlchemy ORM 不得直接进入 API 或 Agent 边界，必须映射为稳定的 Pydantic 模型。
 
 ### Async、资源与分层

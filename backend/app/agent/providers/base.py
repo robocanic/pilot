@@ -1,11 +1,8 @@
 """Provider adapter registration and stable configuration failures."""
 
-from backend.app.agent import (
-    BaseChatModelAdapter,
-    CompatibilityProfile,
-    ProviderConfig,
-    ProviderName,
-)
+from backend.app.agent.contracts import BaseChatModelAdapter
+from backend.app.agent.models import ProviderConfig
+from backend.app.common.provider import CompatibilityProfile, ProviderName
 from langchain_core.language_models import BaseChatModel
 
 

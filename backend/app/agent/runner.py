@@ -8,15 +8,28 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal, override
 
-from backend.app.agent import (
-    AgentExecutionContext,
+from backend.app.agent.context import ContextBuildError, build_context
+from backend.app.agent.contracts import (
     BaseAgentEventSink,
     BaseChatModelAdapter,
     BaseCompletionIdFactory,
     BaseMessagePersistence,
     BaseToolExecutor,
     BaseToolRegistry,
-    ContextBuildError,
+)
+from backend.app.agent.factory import AgentFactory
+from backend.app.agent.middleware.limits import AgentLimitError, LimitMiddleware
+from backend.app.agent.middleware.message_persistence import (
+    AgentPersistenceError,
+    MessagePersistenceMiddleware,
+    ModelCompletionTracker,
+)
+from backend.app.agent.middleware.tool_execution import (
+    ToolExecutionMiddleware,
+    ToolExecutionStateError,
+)
+from backend.app.agent.models import (
+    AgentExecutionContext,
     InternalAgentEvent,
     InternalMessagePersisted,
     InternalToolCompleted,
@@ -29,20 +42,10 @@ from backend.app.agent import (
     OutboundStreamEvent,
     PersistedMessage,
     ProviderConfig,
-    build_context,
 )
-from backend.app.agent.factory import AgentFactory
-from backend.app.agent.middleware import (
-    AgentLimitError,
-    AgentPersistenceError,
-    LimitMiddleware,
-    MessagePersistenceMiddleware,
-    ModelCompletionTracker,
-    ToolExecutionMiddleware,
-    ToolExecutionStateError,
-)
-from backend.app.agent.providers import ProviderConfigurationError
-from backend.app.agent.tools import OrderedToolCoordinator, ToolBatchError
+from backend.app.agent.providers.base import ProviderConfigurationError
+from backend.app.agent.tools.base import ToolBatchError
+from backend.app.agent.tools.ordered import OrderedToolCoordinator
 from backend.app.schemas import (
     AgentEventEnvelope,
     AgentEventType,

@@ -7,10 +7,9 @@ import yaml
 from _pytest.monkeypatch import MonkeyPatch
 from backend.app.common.config import (
     AppEnvironment,
-    LLMCompatibilityProfile,
-    LLMProvider,
     Settings,
 )
+from backend.app.common.provider import CompatibilityProfile, ProviderName
 from pydantic import ValidationError
 
 
@@ -19,8 +18,8 @@ def test_settings_parse_a_complete_yaml_document(settings: Settings) -> None:
     assert settings.application.environment is AppEnvironment.TEST
     assert settings.application.dev_user_id == 1
     assert str(settings.database.url).startswith("postgresql+asyncpg://")
-    assert settings.llm.provider is LLMProvider.OPENAI_CHAT_COMPLETIONS
-    assert settings.llm.compatibility_profile is LLMCompatibilityProfile.CUSTOM
+    assert settings.llm.provider is ProviderName.OPENAI_CHAT_COMPLETIONS
+    assert settings.llm.compatibility_profile is CompatibilityProfile.CUSTOM
     assert settings.sse.event_ttl_seconds == 86_400
 
 

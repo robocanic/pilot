@@ -4,10 +4,12 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import override
 
-from backend.app.agent import (
-    AgentExecutionContext,
+from backend.app.agent.contracts import (
     BaseMessagePersistence,
     BaseToolExecutor,
+)
+from backend.app.agent.models import (
+    AgentExecutionContext,
     InternalAgentEvent,
     InternalMessagePersisted,
     InternalToolCompleted,
@@ -16,7 +18,7 @@ from backend.app.agent import (
     ToolExecutionResult,
     ToolInvocation,
 )
-from backend.app.agent.tools import OrderedToolBatch, OrderedToolCoordinator
+from backend.app.agent.tools.ordered import OrderedToolBatch, OrderedToolCoordinator
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import AIMessage, ToolMessage

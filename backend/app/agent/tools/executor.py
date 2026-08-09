@@ -5,7 +5,8 @@ import json
 import re
 from collections.abc import Mapping
 
-from backend.app.agent import BaseToolExecutor, ToolExecutionResult, ToolInvocation
+from backend.app.agent.contracts import BaseToolExecutor
+from backend.app.agent.models import ToolExecutionResult, ToolInvocation
 from backend.app.agent.tools.base import (
     RESERVED_CONTEXT_FIELDS,
     ToolDefinition,

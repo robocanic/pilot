@@ -17,7 +17,7 @@
 - Plan 02 已完成并通过 Review：
   - `PersistedMessage`、Agent 执行上下文和公开 ID 边界已冻结；
   - HTTP/SSE golden fixtures 对 Message 字段的要求已冻结；
-  - 本 Plan 只实现数据库层，不复制 P02 的 DTO 或 Base 接口。
+  - 本 Plan 只实现数据库层，不复制 P02 的数据模型或 Base 接口。
 - 必须可启动真实 PostgreSQL。
 - 不依赖 Plan 04、Redis Stream、LangChain Agent 实现或前端实现。
 
@@ -386,7 +386,7 @@ uv run pytest -q
 - 公共包入口为 `backend.app.db`；P04 和后续 Agent Plan 从该包导入具体 Repository、
   Pydantic command/record/cursor、Session helper、ORM Model 与数据库 Enum。
 - `Base`、`RecordStatus`、`UserRole` 位于 `backend.app.db.base`；`AgentStatus` 与
-  `MessageRole` 复用 P02 的 `backend.app.agent` 包级导出，不复制第二套 DTO Enum。
+  `MessageRole` 复用 P02 的 `backend.app.agent` 包级导出，不复制第二套数据模型枚举。
 - ORM Model 为 `backend.app.db.models.User`、`Conversation`、`Message`，并统一继承
   `AuditMixin`。关系均配置为 `lazy="raise"`，避免 ORM 属性访问隐式 I/O。
 - Repository 返回 `UserRecord`、`ConversationRecord`、`MessageRecord` 等不可变 Pydantic
@@ -518,7 +518,7 @@ Identity、catalog 索引/约束、角色组合、partial unique、软删除、�
 sequence 与 User→Conversation 行锁并发。
 
 主 Agent 验收时进一步收紧了数据库 CHECK：`tool_calls` 非空时不仅必须是 JSON array，
-还必须至少包含一个元素，防止绕过 DTO 写入
+还必须至少包含一个元素，防止绕过数据模型写入
 `assistant(content=NULL, tool_calls=[])`。修改后的初始 revision 已在显式
 `pilot_test` URL 上重新执行 `downgrade base → upgrade head`，P03 unit 5 项与真实
 PostgreSQL integration 11 项继续通过。

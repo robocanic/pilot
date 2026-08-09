@@ -3,10 +3,12 @@
 from collections.abc import Sequence
 from typing import Annotated
 
-from backend.app.agent import (
-    AgentExecutionContext,
+from backend.app.agent.contracts import (
     BaseToolExecutor,
     BaseToolRegistry,
+)
+from backend.app.agent.models import (
+    AgentExecutionContext,
     ToolInvocation,
 )
 from backend.app.agent.tools.base import ToolDefinition, ToolRegistrationError

@@ -42,7 +42,7 @@
 ### 2.1 输入
 
 - Plan 02：
-  - 全部共享 DTO/Base 接口。
+  - 全部共享数据模型/Base 接口。
   - `BaseAgentLoopLauncher` 和 `AgentLoopLaunchRequest`。
   - 已确认的 Completion ID、EventSink 故障、`[DONE]` 和流 API 契约。
   - `create_agent` Middleware/stream 实测轨迹。
@@ -301,7 +301,7 @@ uv run mypy backend/app
 - [x] fatal repair 保留已完成历史并只补齐缺失 Tool Result。
 - [x] Runner 是唯一 EventSink 调用者。
 - [x] Middleware/Tool/Provider 不接触 EventSink。
-- [x] Provider State 不进入 Fake EventSink 或公开事件 DTO。
+- [x] Provider State 不进入 Fake EventSink 或公开事件模型。
 - [x] Completion ID、EventSink 故障和 `[DONE]` 行为符合 Plan 02 冻结契约。
 - [x] TaskRegistry 实现 `BaseAgentLoopLauncher`，按 Conversation 去重并正确管理 Task 生命周期。
 - [x] Loop Recovery 使用真实 PostgreSQL 通过 startup repair 与幂等测试。

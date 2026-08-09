@@ -6,10 +6,9 @@ import json
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, override
 
-from backend.app.agent import (
+from backend.app.agent.contracts import BaseChatModelAdapter, BaseMessagePersistence
+from backend.app.agent.models import (
     AgentExecutionContext,
-    BaseChatModelAdapter,
-    BaseMessagePersistence,
     InternalAgentEvent,
     InternalMessagePersisted,
     PersistedMessage,

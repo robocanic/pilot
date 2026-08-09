@@ -9,9 +9,7 @@ from backend.app.agent import (
     BaseCompletionIdFactory,
     BaseToolExecutor,
     BaseToolRegistry,
-    CompatibilityProfile,
     ProviderConfig,
-    ProviderName,
 )
 from backend.app.agent.factory import AgentFactory
 from backend.app.agent.middleware import RepositoryMessagePersistence
@@ -207,10 +205,8 @@ def _build_default_agent_runtime(settings: Settings) -> AgentRuntimeComponents:
 
 def _provider_config(settings: Settings) -> ProviderConfig:
     return ProviderConfig(
-        provider=ProviderName.OPENAI_CHAT_COMPLETIONS,
-        compatibility_profile=CompatibilityProfile(
-            settings.llm.compatibility_profile.value
-        ),
+        provider=settings.llm.provider,
+        compatibility_profile=settings.llm.compatibility_profile,
         model=settings.llm.model,
         base_url=settings.llm.base_url,
         api_key=settings.llm.api_key,

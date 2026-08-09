@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 
 from backend.app.agent.contracts import BaseChatModelAdapter
-from backend.app.agent.dto import MessageRole, PersistedMessage
+from backend.app.agent.models import MessageRole, PersistedMessage
 from langchain_core.messages import BaseMessage
 
 

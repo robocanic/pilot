@@ -326,7 +326,7 @@ backend/
     agent/
       contracts.py
       context.py
-      dto.py
+      models.py
       events.py
       factory.py
       middleware/
@@ -345,6 +345,7 @@ backend/
       config.py
       errors.py
       logging.py
+      provider.py
     db/
       base.py
       session.py
@@ -409,7 +410,7 @@ Repository 负责数据库访问；Service 负责编排业务；API 层只处理
 
 - `agent/factory.py`：使用 Provider Adapter、Tool Registry、System Prompt 和 Middleware 构建 `create_agent` 实例，不包含 HTTP 逻辑。
 - `agent/context.py`：把 PostgreSQL Message 和服务端私有 `provider_state` 转换为 LangChain Message，并负责上下文边界。
-- `agent/contracts.py` 和 `agent/dto.py`：保存 P02 冻结的内部 Base 接口与 DTO；公共类型由 `agent/__init__.py` 统一导出，后续 Plan 只能消费，不能各自复制一套。
+- `agent/contracts.py` 和 `agent/models.py`：保存 P02 冻结的内部 Base 接口与 Pydantic 数据模型；公共类型由 `agent/__init__.py` 统一导出，后续 Plan 只能消费，不能各自复制一套。
 - `agent/middleware/`：实现 Message 持久化、顺序 Tool 执行和调用限制等 Agent 生命周期约束。
 - `agent/runner.py`：在后台协程中运行 Agent、转换流式事件并维护 Agent Loop 终态；它是本轮 Agent Loop 唯一允许调用出站 `BaseAgentEventSink` 的编排组件，Redis Adapter 在该 Base 接口后执行实际 `XADD`。
 - `db/models/`：SQLAlchemy ORM 模型，描述 PostgreSQL 表、字段、关系和约束。

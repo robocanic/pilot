@@ -1,8 +1,9 @@
-"""Framework-neutral Agent DTOs frozen by Phase 1 Plan 02."""
+"""Framework-neutral Agent data models frozen by Phase 1 Plan 02."""
 
 from enum import StrEnum
 from typing import Annotated, Literal
 
+from backend.app.common.provider import CompatibilityProfile, ProviderName
 from backend.app.schemas import AgentEventEnvelope, OpenAIChatCompletionChunk
 from pydantic import (
     AnyHttpUrl,
@@ -18,17 +19,6 @@ from pydantic import (
 
 class FrozenModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class ProviderName(StrEnum):
-    OPENAI_CHAT_COMPLETIONS = "openai_chat_completions"
-
-
-class CompatibilityProfile(StrEnum):
-    OPENAI = "openai"
-    DEEPSEEK = "deepseek"
-    QWEN = "qwen"
-    CUSTOM = "custom"
 
 
 class MessageRole(StrEnum):
@@ -211,4 +201,3 @@ class ConversationStreamState(FrozenModel):
     conversation_id: int = Field(gt=0)
     request_message_id: int | None = Field(default=None, gt=0)
     agent_status: AgentStatus
-

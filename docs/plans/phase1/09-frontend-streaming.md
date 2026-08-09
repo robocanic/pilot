@@ -81,7 +81,7 @@
 ## 明确交付物
 
 1. 类型安全 HTTP Client 和统一错误映射。
-2. 从冻结 OpenAPI 生成或校验的 TypeScript API 类型；禁止手写一套不同名称的 DTO。
+2. 从冻结 OpenAPI 生成或校验 TypeScript API 类型；禁止手写一套不同名称的数据模型。
 3. 可注入的 `EventStreamClient` / `EventSourceFactory`：
    - 生产实现使用浏览器 EventSource。
    - 测试实现使用 Fake EventSource。
@@ -104,11 +104,11 @@
 
 1. **建立类型边界**
    - 定义 `EntityId = string`。
-   - 从 OpenAPI 生成/导入 DTO。
+   - 从 OpenAPI 生成/导入 API 类型。
    - 对 SSE envelope 和 snapshot 做运行时校验；不要信任任意 JSON。
 2. **实现 HTTP Client**
    - 统一 base path、JSON 解析、错误信封和取消。
-   - API 层只返回 DTO，不直接修改 UI。
+   - API 层只返回类型校验后的数据，不直接修改 UI。
 3. **实现可注入 EventStreamClient**
    - 浏览器实现只负责连接和转成内部 `IncomingSseEvent`。
    - reducer 不直接依赖全局 `EventSource`。
@@ -161,7 +161,7 @@ pnpm --dir frontend typecheck
 
 必须覆盖：
 
-- HTTP DTO 和 SSE envelope 的运行时校验。
+- HTTP 响应模型和 SSE envelope 的运行时校验。
 - Entity ID 全程保持字符串。
 - 多 Completion ID 的文本聚合。
 - Tool Call 名称和 arguments 分片按 `index` 聚合。
@@ -236,7 +236,7 @@ pnpm --dir frontend build
 ### Transport 与 snapshot 接口
 
 - HTTP：`ApiClient` 通过显式 `BaseHttpTransport` 注入；生产使用
-  `BrowserHttpTransport`。所有 URL 固定在 `/api/v1`，统一解析成功 DTO 与
+  `BrowserHttpTransport`。所有 URL 固定在 `/api/v1`，统一解析成功响应模型与
   `ErrorEnvelope`，`POST messages` 严格要求 `202`。
 - SSE：`EventStreamClient` 通过 `BaseEventSourceFactory` /
   `BaseEventSourceConnection` 注入；生产使用 `BrowserEventSourceFactory`，
@@ -271,7 +271,7 @@ EventSource、HTTP transport、snapshot storage 也全部只位于测试目录�
 - 共享样本只从 `docs/contracts/phase1/http-golden.json` 和
   `docs/contracts/phase1/sse-golden.json` 读取；测试变体从已校验的共享 envelope/chunk
   派生，不维护第二套 JSON fixture。
-- 覆盖 HTTP DTO/error、未知私有字段拒绝、Entity ID 字符串边界、多个 Completion ID、
+- 覆盖 HTTP 响应模型/error、未知私有字段拒绝、Entity ID 字符串边界、多个 Completion ID、
   Tool name/arguments 分片、`finish_reason=tool_calls`、assistant/tool persisted 合并、
   Tool started/completed/failed、Redis ID 去重、snapshot 恢复/失效、Fake EventSource
   单步/checkpoint/重复/error、`loop.failed`、reset、`loop.completed → [DONE]`。

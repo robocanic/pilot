@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 from enum import StrEnum
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 import yaml
+from backend.app.common.provider import CompatibilityProfile, ProviderName
 from pydantic import (
     AnyHttpUrl,
     BaseModel,
@@ -33,21 +34,6 @@ class AppEnvironment(StrEnum):
     TEST = "test"
     STAGING = "staging"
     PRODUCTION = "production"
-
-
-class LLMProvider(StrEnum):
-    """Provider protocols available in Phase 1."""
-
-    OPENAI_CHAT_COMPLETIONS = "openai_chat_completions"
-
-
-class LLMCompatibilityProfile(StrEnum):
-    """OpenAI-compatible provider behavior profiles."""
-
-    OPENAI = "openai"
-    DEEPSEEK = "deepseek"
-    QWEN = "qwen"
-    CUSTOM = "custom"
 
 
 class LogLevel(StrEnum):
@@ -164,8 +150,8 @@ class LoggingSettings(_SettingsGroup):
 class LLMSettings(_SettingsGroup):
     """OpenAI-compatible Chat Completions settings."""
 
-    provider: LLMProvider
-    compatibility_profile: LLMCompatibilityProfile
+    provider: Literal[ProviderName.OPENAI_CHAT_COMPLETIONS]
+    compatibility_profile: CompatibilityProfile
     model: str = Field(min_length=1, max_length=200)
     base_url: AnyHttpUrl
     api_key: SecretStr = Field(min_length=1)

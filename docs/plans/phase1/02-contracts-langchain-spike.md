@@ -5,7 +5,7 @@
 > 可并行项：本 Plan 完成并冻结契约后，Provider/Context、Tool、PostgreSQL、Redis/SSE 等实现 Plan 可以并行  
 > 独占路径：
 > - `backend/app/agent/contracts.py`
-> - `backend/app/agent/dto.py`
+> - `backend/app/agent/models.py`
 > - `backend/app/agent/__init__.py`
 > - `backend/app/schemas/sse.py`
 > - `backend/app/schemas/__init__.py`
@@ -26,7 +26,7 @@
 - 流式 `AIMessageChunk`、完整 `AIMessage`、模型调用和公开 Completion ID 之间的关联方式。
 - Agent 内部事件、PostgreSQL 持久化 Base 接口和唯一 Redis 写入 Base 接口的边界。
 
-完成后，后续 subagent 不得各自重新定义相同 DTO 或 Base 接口。
+完成后，后续 subagent 不得各自重新定义相同数据模型或 Base 接口。
 
 ## 2. 输入与冻结契约
 
@@ -42,9 +42,9 @@
 - Phase 1 不启用 LangGraph Checkpointer 或 Store。
 - 多 Tool Call 必须按 assistant `tool_calls` 数组顺序执行。
 
-### 2.2 必须冻结的 DTO
+### 2.2 必须冻结的数据模型
 
-DTO 统一使用配置为不可变的 Pydantic Model，不使用 dataclass 或 TypedDict。至少定义：
+数据模型统一使用配置为不可变的 Pydantic Model，不使用 dataclass 或 TypedDict。至少定义：
 
 - `AgentExecutionContext`
   - `user_id: int`
@@ -64,10 +64,10 @@ DTO 统一使用配置为不可变的 Pydantic Model，不使用 dataclass 或 T
   - Runner 交给 EventSink 的 Provider-neutral 输出；不得包含 Redis Stream ID
 - `AgentLoopLaunchRequest`
   - HTTP/Service 提交 user Message 后交给后台执行层的最小启动参数
-- HTTP/SSE golden DTO
+- HTTP/SSE golden model
   - Message 请求/响应、统一错误 Envelope、OpenAI chunk、Agent Event Envelope 和 `[DONE]` 终止标记
 
-数据库实体 ID 在 Python 内部使用 `int`；对外 JSON 字符串化由 API/SSE Schema 负责，不在 Agent DTO 中混用字符串 ID。
+数据库实体 ID 在 Python 内部使用 `int`；对外 JSON 字符串化由 API/SSE Schema 负责，不在 Agent 数据模型中混用字符串 ID。
 
 ### 2.3 必须冻结的显式 Base 接口
 
@@ -185,7 +185,7 @@ class BaseConversationStreamAccess(ABC):
 ## 3. 明确交付物
 
 - 对 Plan 01 lockfile 中 LangChain、LangGraph、langchain-openai 精确版本的兼容性结论和契约冻结；如果版本不兼容，停止并由 P01 所有者受控调整 lockfile。
-- `contracts.py` 和 `dto.py` 中的上述共享类型与 Base 接口，并由 `agent/__init__.py` 统一导出。
+- `contracts.py` 和 `models.py` 中的上述共享类型与 Base 接口，并由 `agent/__init__.py` 统一导出。
 - HTTP/SSE golden fixtures，包括成功、Agent 事件、统一错误和终止帧。
 - 一个 Scripted Streaming `BaseChatModel`，至少支持：
   - 第一次模型调用分片生成两个 Function Tool Call。
@@ -201,7 +201,7 @@ class BaseConversationStreamAccess(ABC):
 
 1. 检查 Plan 01 生成的 Python 工程、测试命令和 lockfile，读取并记录三个框架包的精确版本；本 Plan 不自行修改 P01 独占的依赖文件。
 2. 用契约测试冻结当前 LangChain、LangGraph 和 langchain-openai 版本；如 Spike 证明不兼容，报告最小复现并请求 P01 所有者受控调整。
-3. 创建 Pydantic DTO 和显式 Base 抽象基类，并从包 `__init__.py` 导出；确保导入模块不会创建数据库连接、Redis 连接或 Provider HTTP client。
+3. 创建 Pydantic 数据模型和显式 Base 抽象基类，并从包 `__init__.py` 导出；确保导入模块不会创建数据库连接、Redis 连接或 Provider HTTP client。
 4. 实现测试内 Scripted Model、Fake Tools、Fake Ports 和可注入 Clock/ID Factory。
 5. 使用真实 `create_agent` 运行：
    - `messages`
@@ -252,7 +252,7 @@ uv run mypy backend/app
 ## 7. 验收清单
 
 - [x] 三个框架依赖均为 P01 lockfile 中的精确版本，且兼容性由测试冻结。
-- [x] DTO/Base 接口不依赖具体数据库、Redis、HTTP 或 Provider SDK 响应。
+- [x] 数据模型/Base 接口不依赖具体数据库、Redis、HTTP 或 Provider SDK 响应。
 - [x] `BaseAgentLoopLauncher`、`BaseAgentEventSink` 和 HTTP/SSE golden fixtures 已冻结。
 - [x] `create_agent` 多流输出形态由真实可执行测试固定。
 - [x] Middleware 生命周期与 custom event 顺序由测试固定。
@@ -274,7 +274,7 @@ uv run mypy backend/app
 - 一份实际观测到的 Agent 调用轨迹。
 - HTTP/SSE golden fixture 的路径及消费规则。
 - 全部待裁决契约的最终结论；仍未裁决的项目必须明确标为后续 Plan blocker。
-- 后续 Provider、Tool、Persistence、Runner subagent 应从包级 `__init__.py` 导入的 DTO/Base 接口。
+- 后续 Provider、Tool、Persistence、Runner subagent 应从包级 `__init__.py` 导入的数据模型/Base 接口。
 - 任何与 SPEC 示例不一致的真实框架行为。
 
 完成本 Plan 后，后续 Agent 不得复制一套近似接口；如需变更共享契约，必须回到本 Plan 的契约测试进行版本化修改。
@@ -289,7 +289,7 @@ uv run mypy backend/app
 - 按用户裁决，不使用 `typing.Protocol` 或隐式鸭子类型作为应用接口。
 - 真实可替换的运行时边界统一为 `Base*` 抽象基类，位于
   `backend/app/agent/contracts.py`。
-- DTO 统一为不可变、`extra="forbid"` 的 Pydantic Model；不使用 dataclass 或 TypedDict。
+- 数据模型统一为不可变、`extra="forbid"` 的 Pydantic Model；不使用 dataclass 或 TypedDict。
 - 后续 Plan 从 `backend.app.agent` 和 `backend.app.schemas` 包级 `__init__.py` 导入公共类型，
   简单跨模块调用不再增加空壳 Port。
 - 本修订同步更新了 `docs/specs/phase1/SPEC.md`、Phase 1 总览以及引用旧接口名的后续 Plan，避免形成第二套约定。
@@ -331,7 +331,7 @@ uv run mypy backend/app
 
 ### 产物
 
-- 包级公共 DTO/Base 接口：`backend/app/agent/**`。
+- 包级公共数据模型/Base 接口：`backend/app/agent/**`。
 - SSE Pydantic Schema：`backend/app/schemas/**`。
 - HTTP/SSE/调用轨迹 golden fixtures 与裁决：`docs/contracts/phase1/**`。
 - 测试专用 Scripted Streaming `BaseChatModel`、两个 Fake Tool、Recording Persistence、
@@ -362,7 +362,7 @@ uv run pytest backend/tests -q
 
 ### 后续 Plan 导入规则
 
-- 从 `backend.app.agent` 导入 DTO 与 `Base*` 接口。
+- 从 `backend.app.agent` 导入数据模型与 `Base*` 接口。
 - 从 `backend.app.schemas` 导入 SSE wire schema。
 - 不从实现子模块复制类型，不新增 `Protocol`，不靠对象“恰好有同名方法”进行结构化适配。
 - 如冻结契约不足，回到 P02 的 Schema、golden fixture 和契约测试做受控修改。

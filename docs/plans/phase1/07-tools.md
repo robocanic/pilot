@@ -1,7 +1,7 @@
 # Phase 1 / Plan 07：Tool Registry、校验与严格顺序执行
 
 > 状态：Completed  
-> 依赖：Plan 02 已冻结 Tool DTO/Base 接口，并实测锁定版本中 `create_agent` 的多 Tool 调度方式  
+> 依赖：Plan 02 已冻结 Tool 数据模型/Base 接口，并实测锁定版本中 `create_agent` 的多 Tool 调度方式
 > 可并行项：可与 Provider/Context、PostgreSQL、Redis/SSE 和前端 Plan 并行；Plan 08 在本 Plan 完成后接入 Tool Middleware  
 > 独占路径：
 > - `backend/app/agent/tools/**`
@@ -101,7 +101,7 @@ Coordinator 只协调执行，不写 PostgreSQL、不发布 Redis/SSE，也不�
 
 ## 4. 实施步骤
 
-1. 从 `backend.app.agent` 导入 Plan 02 的共享 DTO/Base 接口，不复制定义。
+1. 从 `backend.app.agent` 导入 Plan 02 的共享数据模型/Base 接口，不复制定义。
 2. 实现 Tool Definition 和 Registry：
    - 注册时检查名称、描述和 Pydantic Schema。
    - 重复名称立即失败。

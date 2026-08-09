@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 
-from backend.app.agent import AgentExecutionContext
+from backend.app.agent.models import AgentExecutionContext
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_validator
 
 type ToolHandler = Callable[[BaseModel, AgentExecutionContext], Awaitable["ToolOutput"]]

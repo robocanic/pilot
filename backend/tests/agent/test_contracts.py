@@ -1,4 +1,4 @@
-"""Frozen DTO, Base interface, and wire-contract tests."""
+"""Frozen data model, Base interface, and wire-contract tests."""
 
 import inspect
 from pathlib import Path

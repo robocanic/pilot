@@ -24,7 +24,7 @@
 | Plan | 名称 | 主要产物 | 前置 |
 | --- | --- | --- | --- |
 | P01 | [工程基线](01-foundation.md) | Python 依赖、配置、目录、Compose、后端测试入口 | 无 |
-| P02 | [契约冻结与 LangChain Spike](02-contracts-langchain-spike.md) | 公共 DTO/Base 接口、golden fixtures、框架兼容性结论 | P01 |
+| P02 | [契约冻结与 LangChain Spike](02-contracts-langchain-spike.md) | 公共数据模型/Base 接口、golden fixtures、框架兼容性结论 | P01 |
 | P03 | [PostgreSQL](03-postgres.md) | ORM、Alembic、Repository、事务原语 | P02 |
 | P04 | [HTTP API](04-http-api.md) | 身份、错误、Conversation/Message API、Fake Launcher 接口 | P03 |
 | P05 | [Redis Streams 与 SSE](05-redis-sse.md) | Event Store、SSE Endpoint、游标/重放/reset | P02 |
@@ -123,7 +123,7 @@ P02 完成后，下列内容视为冻结：
 
 - HTTP 请求、响应、分页和错误 Envelope。
 - SSE wire format、Agent Event 联合类型与顺序。
-- PostgreSQL Message 与 LangChain Message 之间使用的 DTO。
+- PostgreSQL Message 与 LangChain Message 之间使用的数据模型。
 - `BaseAgentLoopLauncher`、`BaseAgentEventSink`、`BaseChatModelAdapter`、Tool 和持久化 Base 接口。
 - Completion ID、Redis Stream ID、`client_message_id` 的职责边界。
 - 共享 Fake 和 golden fixtures。

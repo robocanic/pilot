@@ -11,11 +11,10 @@ from backend.app.agent.contracts import (
     BaseToolExecutor,
     BaseToolRegistry,
 )
-from backend.app.agent.dto import (
+from backend.app.agent.models import (
     AgentExecutionContext,
     AgentLoopLaunchRequest,
     AgentStatus,
-    CompatibilityProfile,
     ConversationStreamState,
     InternalAgentEvent,
     InternalMessagePersisted,
@@ -30,12 +29,12 @@ from backend.app.agent.dto import (
     PersistedMessage,
     PersistedToolCall,
     ProviderConfig,
-    ProviderName,
     ProviderState,
     ToolCallFunction,
     ToolExecutionResult,
     ToolInvocation,
 )
+from backend.app.common.provider import CompatibilityProfile, ProviderName
 
 __all__ = [
     "AgentExecutionContext",

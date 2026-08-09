@@ -2,8 +2,8 @@
 
 from types import MappingProxyType
 
-from backend.app.agent import CompatibilityProfile
 from backend.app.agent.providers.base import ProviderConfigurationError
+from backend.app.common.provider import CompatibilityProfile
 from backend.app.schemas.provider import ProviderProfileCapabilities
 
 _COMMON_REQUEST_PARAMETERS = frozenset(

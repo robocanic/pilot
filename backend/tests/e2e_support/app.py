@@ -19,8 +19,6 @@ from backend.app.common.config import (
     AppEnvironment,
     ApplicationSettings,
     DatabaseSettings,
-    LLMCompatibilityProfile,
-    LLMProvider,
     LLMSettings,
     LogColor,
     LoggingFileSettings,
@@ -32,6 +30,7 @@ from backend.app.common.config import (
     SSESettings,
     ToolSettings,
 )
+from backend.app.common.provider import CompatibilityProfile, ProviderName
 from backend.app.db import (
     AsyncSessionFactory,
     UserRepository,
@@ -328,8 +327,8 @@ def _settings() -> Settings:
             ),
         ),
         llm=LLMSettings(
-            provider=LLMProvider.OPENAI_CHAT_COMPLETIONS,
-            compatibility_profile=LLMCompatibilityProfile.CUSTOM,
+            provider=ProviderName.OPENAI_CHAT_COMPLETIONS,
+            compatibility_profile=CompatibilityProfile.CUSTOM,
             model="e2e-fake-model",
             base_url=AnyHttpUrl("https://example.invalid/v1"),
             api_key=SecretStr("e2e-test-placeholder"),

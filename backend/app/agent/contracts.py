@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-from backend.app.agent.dto import (
+from backend.app.agent.models import (
     AgentExecutionContext,
     AgentLoopLaunchRequest,
     ConversationStreamState,
@@ -115,4 +115,3 @@ class BaseCompletionIdFactory(ABC):
     @abstractmethod
     def create(self) -> str:
         """Create one public Completion ID per model invocation."""
-

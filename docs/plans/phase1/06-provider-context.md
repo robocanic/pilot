@@ -1,7 +1,7 @@
 # Phase 1 / Plan 06：OpenAI-compatible Provider Adapter 与 Context Builder
 
 > 状态：Completed（P06 范围；全量回归待并行 P03 修复后由主 Agent 复验）  
-> 依赖：Plan 02 共享 DTO/Base 接口与 LangChain Spike 已完成；Provider/Profile 配置 Schema 已由基础配置 Plan 提供或接口已经冻结  
+> 依赖：Plan 02 共享数据模型/Base 接口与 LangChain Spike 已完成；Provider/Profile 配置 Schema 已由基础配置 Plan 提供或接口已经冻结
 > 可并行项：可与 PostgreSQL Repository、Redis/SSE、Tool Registry 和前端 Plan 并行；不得与 Plan 02 同时修改共享契约  
 > 独占路径：
 > - `backend/app/agent/providers/**`
@@ -81,7 +81,7 @@ class BaseChatModelAdapter(ABC):
 - Profile 决定可发送参数、Tool/Reasoning 字段映射和允许保存的 `provider_state`。
 - `provider_state` 是服务端私有数据，不得进入普通 API、SSE、日志或错误文本。
 - Adapter 返回 LangChain `BaseMessage`，不得把 OpenAI SDK 原始响应对象传给业务层。
-- API Key 只用于构造服务端模型 client，不得进入 DTO repr、日志或测试快照。
+- API Key 只用于构造服务端模型 client，不得进入 Pydantic 模型 repr、日志或测试快照。
 
 ### 2.3 Context Builder 契约
 
@@ -124,7 +124,7 @@ Sequence[BaseMessage]
 
 ## 4. 实施步骤
 
-1. 从 `backend.app.agent` 导入 Plan 02 已冻结的 Base 接口/DTO，不复制定义。
+1. 从 `backend.app.agent` 导入 Plan 02 已冻结的 Base 接口和数据模型，不复制定义。
 2. 定义 Profile 能力矩阵和稳定配置错误码，例如：
    - 未知 Provider/Profile。
    - 缺少模型名或 API Key。
@@ -219,7 +219,7 @@ uv run mypy backend/app
 - Fake Model 如何脚本化 Tool Call、文本、异常和私有状态。
 - targeted/full regression 的实际结果。
 
-如发现某 Provider 的实际协议无法通过当前 `BaseChatModel` 边界表达，不得把 SDK 原始响应泄漏给 Runner；应报告契约缺口并回到 Plan 02 扩展 Provider-neutral DTO。
+如发现某 Provider 的实际协议无法通过当前 `BaseChatModel` 边界表达，不得把 SDK 原始响应泄漏给 Runner；应报告契约缺口并回到 Plan 02 扩展 Provider-neutral 数据模型。
 
 ## 9. 实施结果与交接
 
@@ -310,9 +310,9 @@ messages = build_context(
 - 从最近消息组向前装入预算；遇到放不下的整组即停止，绝不留下悬空 Tool Call。
 - 不做摘要、压缩、Store 或写回。
 
-冻结的 `PersistedMessage` DTO 没有 `status` 字段。按主 Agent 裁决，它表示 Repository
-已经过滤出的 `status=normal` 完整 Agent Message；P06 不凭空扩改 P02 DTO，也无法对
-DTO 中不存在的 status 做二次校验。Context 对现有 DTO 能表达的归属、顺序与 Tool
+冻结的 `PersistedMessage` 模型没有 `status` 字段。按主 Agent 裁决，它表示 Repository
+已经过滤出的 `status=normal` 完整 Agent Message；P06 不凭空扩改 P02 数据模型，也无法对
+模型中不存在的 status 做二次校验。Context 对现有模型能表达的归属、顺序与 Tool
 组不变量全部做防御性校验。
 
 ### Fake 脚本能力
@@ -368,7 +368,7 @@ P06 单独提交前补齐全量通过证据。
 - 只有仍包含 Tool Call、确实要继续模型循环的 DeepSeek assistant 才恢复
   `reasoning_content`；final assistant 的过期 continuation state 被丢弃。
 - `build_context` 与 `ContextBuildError` 已从 `backend.app.agent` 包级导出；内部模块使用
-  具体 contracts/DTO import 避免循环依赖。
+  具体 contracts/models import 避免循环依赖。
 
 补强后 Provider 20 项、Context 11 项，共 31 项 targeted；P06 scoped Ruff 与 strict
 mypy 继续通过。

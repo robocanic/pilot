@@ -1,6 +1,6 @@
 """Validated capability descriptions for OpenAI-compatible provider profiles."""
 
-from backend.app.agent import CompatibilityProfile
+from backend.app.common.provider import CompatibilityProfile
 from pydantic import BaseModel, ConfigDict
 
 

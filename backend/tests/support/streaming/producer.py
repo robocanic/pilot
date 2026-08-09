@@ -1,4 +1,4 @@
-"""Controllable event producer backed by the frozen outbound DTO."""
+"""Controllable event producer backed by the frozen outbound data model."""
 
 from collections.abc import Sequence
 

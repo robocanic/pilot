@@ -3,7 +3,8 @@
 import asyncio
 from collections.abc import Sequence
 
-from backend.app.agent import BaseToolExecutor, ToolExecutionResult, ToolInvocation
+from backend.app.agent.contracts import BaseToolExecutor
+from backend.app.agent.models import ToolExecutionResult, ToolInvocation
 from backend.app.agent.tools.base import (
     ToolBatchAbortedError,
     ToolBatchErrorCode,

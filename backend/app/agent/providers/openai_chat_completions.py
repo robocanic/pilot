@@ -3,13 +3,11 @@
 from collections.abc import Sequence
 from typing import override
 
-from backend.app.agent import (
-    BaseChatModelAdapter,
-    CompatibilityProfile,
+from backend.app.agent.contracts import BaseChatModelAdapter
+from backend.app.agent.models import (
     MessageRole,
     PersistedMessage,
     ProviderConfig,
-    ProviderName,
     ProviderState,
 )
 from backend.app.agent.providers.base import (
@@ -17,6 +15,7 @@ from backend.app.agent.providers.base import (
     ProviderConfigurationError,
 )
 from backend.app.agent.providers.profiles import get_profile_capabilities
+from backend.app.common.provider import CompatibilityProfile, ProviderName
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import (
     AIMessage,
