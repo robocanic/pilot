@@ -4,7 +4,7 @@ import { ApiClient, ApiError } from "@/api";
 import {
   parseConversationListResponse,
   parseConversationResponse,
-  parseHarnessEventEnvelope,
+  parseAgentEventEnvelope,
   parseMessageListResponse,
   parseMessageSubmissionResponse,
   ValidationError,
@@ -41,16 +41,16 @@ describe("frozen HTTP and SSE contracts", () => {
     expect(() => parseMessageListResponse(record)).toThrow(ValidationError);
   });
 
-  it("validates every shared harness golden event", () => {
+  it("validates every shared agent golden event", () => {
     const golden = loadSseGolden();
-    expect(parseHarnessEventEnvelope(golden.assistant_persisted).type).toBe(
-      "harness.message.persisted",
+    expect(parseAgentEventEnvelope(golden.assistant_persisted).type).toBe(
+      "agent.message.persisted",
     );
-    expect(parseHarnessEventEnvelope(golden.tool_persisted).type).toBe(
-      "harness.message.persisted",
+    expect(parseAgentEventEnvelope(golden.tool_persisted).type).toBe(
+      "agent.message.persisted",
     );
-    expect(parseHarnessEventEnvelope(golden.stream_reset).type).toBe(
-      "harness.stream.reset",
+    expect(parseAgentEventEnvelope(golden.stream_reset).type).toBe(
+      "agent.stream.reset",
     );
   });
 

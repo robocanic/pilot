@@ -78,7 +78,7 @@ const InteractiveComposer = defineComponent({
     disabled: { type: Boolean, required: true },
     loading: { type: Boolean, required: true },
     maxLength: { type: Number, required: true },
-    placeholder: { type: String, default: "Message Cloud Harness" },
+    placeholder: { type: String, default: "Message Pilot" },
     onSend: {
       type: Function as PropType<(content: string) => Promise<void>>,
       required: true,

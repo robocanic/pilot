@@ -1,6 +1,6 @@
 import {
-  HARNESS_EVENT_TYPES,
-  type HarnessEventType,
+  AGENT_EVENT_TYPES,
+  type AgentEventType,
   type IncomingSseEvent,
   type RedisStreamId,
   parseRedisStreamId,
@@ -16,7 +16,7 @@ export abstract class BaseEventSourceConnection {
   public abstract onOpen(listener: () => void): () => void;
   public abstract onError(listener: () => void): () => void;
   public abstract onMessage(
-    type: "message" | HarnessEventType,
+    type: "message" | AgentEventType,
     listener: (event: EventSourceMessage) => void,
   ): () => void;
   public abstract close(): void;
@@ -47,7 +47,7 @@ class BrowserEventSourceConnection extends BaseEventSourceConnection {
   }
 
   public override onMessage(
-    type: "message" | HarnessEventType,
+    type: "message" | AgentEventType,
     listener: (event: EventSourceMessage) => void,
   ): () => void {
     const handler = (event: Event): void => {
@@ -145,7 +145,7 @@ export class EventStreamClient extends BaseEventStreamClient {
         dispatchIncomingEvent("message", event, callbacks),
       ),
     ];
-    for (const type of HARNESS_EVENT_TYPES) {
+    for (const type of AGENT_EVENT_TYPES) {
       removeListeners.push(
         connection.onMessage(type, (event) => dispatchIncomingEvent(type, event, callbacks)),
       );
@@ -160,7 +160,7 @@ function appendCursor(eventsUrl: string, after: RedisStreamId): string {
 }
 
 function dispatchIncomingEvent(
-  eventType: "message" | HarnessEventType,
+  eventType: "message" | AgentEventType,
   event: EventSourceMessage,
   callbacks: EventStreamCallbacks,
 ): void {

@@ -5,10 +5,10 @@ from datetime import UTC, datetime
 import pytest
 from backend.app.agent import OutboundStreamEvent
 from backend.app.schemas import (
+    AgentEventEnvelope,
+    AgentEventType,
     ChatCompletionChoice,
     ChatCompletionDelta,
-    HarnessEventEnvelope,
-    HarnessEventType,
     OpenAIChatCompletionChunk,
 )
 from backend.app.schemas.sse import LoopStartedData
@@ -84,23 +84,23 @@ def test_default_message_wire_omits_event_line() -> None:
     assert wire.endswith("\n\n")
 
 
-def test_harness_wire_includes_named_event() -> None:
-    envelope = HarnessEventEnvelope(
+def test_agent_wire_includes_named_event() -> None:
+    envelope = AgentEventEnvelope(
         conversation_id="123",
         request_message_id="456",
-        type=HarnessEventType.LOOP_STARTED,
+        type=AgentEventType.LOOP_STARTED,
         created_at=datetime(2026, 7, 25, tzinfo=UTC),
         data=LoopStartedData(provider="custom", model="test-model"),
     )
     wire = serialize_sse_event(
         RedisStreamEntry(
             id=RedisStreamId.parse("12-1"),
-            event=HarnessEventType.LOOP_STARTED.value,
+            event=AgentEventType.LOOP_STARTED.value,
             data=envelope.model_dump_json(),
         )
     )
 
-    assert "event: harness.loop.started\n" in wire
+    assert "event: agent.loop.started\n" in wire
     assert "id: 12-1\n" in wire
 
 

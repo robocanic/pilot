@@ -97,7 +97,7 @@ onBeforeUnmount(() => {
           workspace.current.value === null
             ? 'Create a conversation to begin'
             : workspace.inputEnabled.value
-              ? 'Message Cloud Harness'
+              ? 'Message Pilot'
               : 'Waiting for the current response'
         "
         :on-send="workspace.sendMessage"

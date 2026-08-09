@@ -25,6 +25,11 @@ _ANSI_COLORS: dict[str, str] = {
     "bright_white": "\033[97m",
 }
 _ANSI_RESET = "\033[0m"
+_UVICORN_LOGGER_NAMES: tuple[str, ...] = (
+    "uvicorn",
+    "uvicorn.error",
+    "uvicorn.access",
+)
 
 
 class ColoredFormatter(logging.Formatter):
@@ -54,6 +59,12 @@ def configure_logging(settings: LoggingSettings) -> QueueListener | None:
     root_logger = logging.getLogger()
     root_logger.handlers.clear()
     root_logger.setLevel(settings.level.value)
+
+    for logger_name in _UVICORN_LOGGER_NAMES:
+        logger = logging.getLogger(logger_name)
+        logger.handlers.clear()
+        logger.setLevel(settings.level.value)
+        logger.propagate = True
 
     if LogOutput.CONSOLE in settings.outputs:
         console_handler = logging.StreamHandler()

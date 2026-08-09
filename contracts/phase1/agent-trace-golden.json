@@ -15,10 +15,10 @@
     "after_agent"
   ],
   "successful_terminal_order": [
-    "harness.loop.completed",
+    "agent.loop.completed",
     "[DONE]"
   ],
   "failed_terminal_order": [
-    "harness.loop.failed"
+    "agent.loop.failed"
   ]
 }

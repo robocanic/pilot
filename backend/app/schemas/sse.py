@@ -60,15 +60,15 @@ class OpenAIChatCompletionChunk(FrozenSchema):
     choices: tuple[ChatCompletionChoice, ...] = Field(min_length=1, max_length=1)
 
 
-class HarnessEventType(StrEnum):
-    LOOP_STARTED = "harness.loop.started"
-    MESSAGE_PERSISTED = "harness.message.persisted"
-    TOOL_STARTED = "harness.tool.started"
-    TOOL_COMPLETED = "harness.tool.completed"
-    TOOL_FAILED = "harness.tool.failed"
-    LOOP_COMPLETED = "harness.loop.completed"
-    LOOP_FAILED = "harness.loop.failed"
-    STREAM_RESET = "harness.stream.reset"
+class AgentEventType(StrEnum):
+    LOOP_STARTED = "agent.loop.started"
+    MESSAGE_PERSISTED = "agent.message.persisted"
+    TOOL_STARTED = "agent.tool.started"
+    TOOL_COMPLETED = "agent.tool.completed"
+    TOOL_FAILED = "agent.tool.failed"
+    LOOP_COMPLETED = "agent.loop.completed"
+    LOOP_FAILED = "agent.loop.failed"
+    STREAM_RESET = "agent.stream.reset"
 
 
 class StreamResetReason(StrEnum):
@@ -159,7 +159,7 @@ class StreamResetData(FrozenSchema):
     reason: StreamResetReason
 
 
-HarnessEventData = Annotated[
+AgentEventData = Annotated[
     LoopStartedData
     | MessagePersistedData
     | ToolStartedData
@@ -172,25 +172,25 @@ HarnessEventData = Annotated[
 ]
 
 
-class HarnessEventEnvelope(FrozenSchema):
+class AgentEventEnvelope(FrozenSchema):
     schema_version: Literal[1] = 1
     conversation_id: str = Field(pattern=r"^[1-9][0-9]*$")
     request_message_id: str = Field(pattern=r"^[1-9][0-9]*$")
-    type: HarnessEventType
+    type: AgentEventType
     created_at: datetime
-    data: HarnessEventData
+    data: AgentEventData
 
     @model_validator(mode="after")
-    def validate_event_data(self) -> "HarnessEventEnvelope":
-        expected: dict[HarnessEventType, type[FrozenSchema]] = {
-            HarnessEventType.LOOP_STARTED: LoopStartedData,
-            HarnessEventType.MESSAGE_PERSISTED: MessagePersistedData,
-            HarnessEventType.TOOL_STARTED: ToolStartedData,
-            HarnessEventType.TOOL_COMPLETED: ToolCompletedData,
-            HarnessEventType.TOOL_FAILED: ToolFailedData,
-            HarnessEventType.LOOP_COMPLETED: LoopCompletedData,
-            HarnessEventType.LOOP_FAILED: LoopFailedData,
-            HarnessEventType.STREAM_RESET: StreamResetData,
+    def validate_event_data(self) -> "AgentEventEnvelope":
+        expected: dict[AgentEventType, type[FrozenSchema]] = {
+            AgentEventType.LOOP_STARTED: LoopStartedData,
+            AgentEventType.MESSAGE_PERSISTED: MessagePersistedData,
+            AgentEventType.TOOL_STARTED: ToolStartedData,
+            AgentEventType.TOOL_COMPLETED: ToolCompletedData,
+            AgentEventType.TOOL_FAILED: ToolFailedData,
+            AgentEventType.LOOP_COMPLETED: LoopCompletedData,
+            AgentEventType.LOOP_FAILED: LoopFailedData,
+            AgentEventType.STREAM_RESET: StreamResetData,
         }
         if not isinstance(self.data, expected[self.type]):
             raise ValueError(f"data does not match event type {self.type}")

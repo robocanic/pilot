@@ -326,7 +326,7 @@ Redis/SSE 实现只需替换 EventSink Base 接口，不得重新解释 Agent �
 ## 9. 实施结果与交接
 
 > 完成日期：2026-07-26  
-> 实测数据库：PostgreSQL 17.10（P03 专用 `cloud_harness_test`）  
+> 实测数据库：PostgreSQL 17.10（P03 专用 `pilot_test`）
 > 结果：P08 独占实现和 13 个 targeted 场景通过；没有 P02/P03/P06/P07 契约变更
 
 ### 稳定生产入口
@@ -364,19 +364,19 @@ Redis/SSE 实现只需替换 EventSink Base 接口，不得重新解释 Agent �
 成功 Tool Loop 的冻结轨迹为：
 
 ```text
-harness.loop.started
+agent.loop.started
 chat.completion.chunk(s)
 assistant committed
-harness.message.persisted
-harness.tool.started
+agent.message.persisted
+agent.tool.started
 tool executed
 tool message committed
-harness.message.persisted
-harness.tool.completed / harness.tool.failed
+agent.message.persisted
+agent.tool.completed / agent.tool.failed
 next model call
 final assistant + Conversation idle committed atomically
-harness.message.persisted
-harness.loop.completed
+agent.message.persisted
+agent.loop.completed
 [DONE]
 ```
 
@@ -393,7 +393,7 @@ harness.loop.completed
   正常终态，Conversation 不写流错误。成功路径只有一个、位于 `loop.completed` 后的
   `OutboundDone`；失败路径无 `[DONE]`。
 - Middleware、Provider 和 Tool 不持有 EventSink；只有 Runner 把类型化 custom event
-  转换为公开 Harness Event。`provider_state` 只持久化/回传模型，公开事件负向断言不可见。
+  转换为公开 Agent Event。`provider_state` 只持久化/回传模型，公开事件负向断言不可见。
 
 ### 失败语义
 
@@ -407,7 +407,7 @@ harness.loop.completed
 - 未分类模型/Middleware/Tool 基础设施异常统一为
   `agent_execution_failed / The Agent Loop could not complete.`，不暴露原异常。
 - 可恢复 Tool 错误仍使用 P07 冻结的 `tool_*` code，先持久化唯一错误 Tool Message，再发
-  `harness.tool.failed`，模型继续。
+  `agent.tool.failed`，模型继续。
 - `CancelledError` 进入 repair boundary 后继续抛出；测试在首个 `loop.started` sink append
   barrier 取消，证明 Conversation 修复为 `failed` 且取消没有被吞掉。
 

@@ -1,4 +1,4 @@
-"""Cloud Harness backend application package."""
+"""Pilot backend application package."""
 
 from backend.app.main import create_app
 

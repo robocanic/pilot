@@ -13,7 +13,7 @@ VALID_CONFIG: dict[str, object] = {
         "spa_dist_dir": "backend/app/web/static",
     },
     "database": {
-        "url": "postgresql+asyncpg://harness:harness@127.0.0.1:5432/cloud_harness_test"
+        "url": "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
     },
     "redis": {"url": "redis://127.0.0.1:6379/15"},
     "logging": {

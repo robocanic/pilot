@@ -65,7 +65,7 @@ DTO 统一使用配置为不可变的 Pydantic Model，不使用 dataclass 或 T
 - `AgentLoopLaunchRequest`
   - HTTP/Service 提交 user Message 后交给后台执行层的最小启动参数
 - HTTP/SSE golden DTO
-  - Message 请求/响应、统一错误 Envelope、OpenAI chunk、Harness Event Envelope 和 `[DONE]` 终止标记
+  - Message 请求/响应、统一错误 Envelope、OpenAI chunk、Agent Event Envelope 和 `[DONE]` 终止标记
 
 数据库实体 ID 在 Python 内部使用 `int`；对外 JSON 字符串化由 API/SSE Schema 负责，不在 Agent DTO 中混用字符串 ID。
 
@@ -148,7 +148,7 @@ class BaseConversationStreamAccess(ABC):
    - 若锁定版本无法提供可靠关联键，必须提出最小 Adapter 扩展，不能靠启发式文本匹配。
 
 2. **Redis/EventSink 写入失败策略**
-   - 推荐：EventSink 故障使本轮流进入 `degraded`，但不取消已运行的 Agent；继续完成 PostgreSQL 持久化，SSE 通过 `harness.stream.reset` 回到 HTTP/PG 事实。
+   - 推荐：EventSink 故障使本轮流进入 `degraded`，但不取消已运行的 Agent；继续完成 PostgreSQL 持久化，SSE 通过 `agent.stream.reset` 回到 HTTP/PG 事实。
    - 需裁决重试次数、进入 degraded 后是否继续尝试写事件，以及是否更新 Conversation 的错误字段。
    - 不允许把 EventSink 失败后的未完成 delta 假装成 PostgreSQL Message。
 
@@ -158,7 +158,7 @@ class BaseConversationStreamAccess(ABC):
 
 4. **`[DONE]` 的存储、ID 和失败语义**
    - 需裁决 `[DONE]` 是否作为一条普通 Redis Stream 记录保存并获得独立 SSE `id`。
-   - 推荐：成功路径严格为 `harness.loop.completed` 后唯一 `[DONE]`；失败路径发送 `harness.loop.failed` 后关闭，不发送 `[DONE]`。
+   - 推荐：成功路径严格为 `agent.loop.completed` 后唯一 `[DONE]`；失败路径发送 `agent.loop.failed` 后关闭，不发送 `[DONE]`。
    - 需要冻结 Agent EventSink、SSE Endpoint 和前端 reducer 均可依赖的唯一规则。
 
 5. **多 Tool Call 严格顺序**
@@ -174,11 +174,11 @@ class BaseConversationStreamAccess(ABC):
    - 冻结 Conversation/Message 的列表 Envelope、详情字段、opaque cursor、默认/最大页大小和下一页表示。
    - 冻结所有实体 ID 为十进制字符串，以及 `provider_state`、内部 `metadata` 永不进入公开响应。
 
-8. **`harness.message.persisted.data` 判别联合**
+8. **`agent.message.persisted.data` 判别联合**
    - 冻结 assistant 与 tool Message 的唯一判别字段、必填字段和禁止字段。
    - Python Pydantic 与 TypeScript reducer 必须消费同一份 golden fixture，不能按字段存在性做不一致猜测。
 
-9. **`harness.stream.reset.reason` 枚举**
+9. **`agent.stream.reset.reason` 枚举**
    - 冻结游标早于最早事件、Stream 丢失、终态无 Stream、数据损坏等客户端可见原因。
    - 未知内部异常必须映射为稳定、脱敏的 reason，不能把 Redis 或 Python 异常文本透传前端。
 
@@ -186,7 +186,7 @@ class BaseConversationStreamAccess(ABC):
 
 - 对 Plan 01 lockfile 中 LangChain、LangGraph、langchain-openai 精确版本的兼容性结论和契约冻结；如果版本不兼容，停止并由 P01 所有者受控调整 lockfile。
 - `contracts.py` 和 `dto.py` 中的上述共享类型与 Base 接口，并由 `agent/__init__.py` 统一导出。
-- HTTP/SSE golden fixtures，包括成功、Harness 事件、统一错误和终止帧。
+- HTTP/SSE golden fixtures，包括成功、Agent 事件、统一错误和终止帧。
 - 一个 Scripted Streaming `BaseChatModel`，至少支持：
   - 第一次模型调用分片生成两个 Function Tool Call。
   - 第二次模型调用流式生成最终文本。
@@ -322,12 +322,12 @@ uv run mypy backend/app
 - EventSink 首次写失败后本轮进入单向 degraded，不取消 Agent，不影响 PostgreSQL 完整
   Message/终态提交，后续由 SSE reset 回到 HTTP/PostgreSQL。
 - `client_message_id` 幂等命中返回 `202`，不重置 Stream、不新增 Message、不重复启动。
-- `[DONE]` 是成功路径中位于 `harness.loop.completed` 之后的独立 Redis 记录和 SSE ID；
+- `[DONE]` 是成功路径中位于 `agent.loop.completed` 之后的独立 Redis 记录和 SSE ID；
   失败路径不发送。
 - reset reason 固定为 `cursor_expired`、`stream_missing`、
   `terminal_stream_missing`、`corrupt_event`。
 - 分页默认 20、最大 100、opaque cursor、末页 `next_cursor=null`。
-- `harness.message.persisted.data.message_kind` 是 assistant/tool 的显式判别字段。
+- `agent.message.persisted.data.message_kind` 是 assistant/tool 的显式判别字段。
 
 ### 产物
 

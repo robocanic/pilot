@@ -14,8 +14,8 @@ from backend.app.agent import (
     OutboundStreamEvent,
 )
 from backend.app.schemas import (
-    HarnessEventEnvelope,
-    HarnessEventType,
+    AgentEventEnvelope,
+    AgentEventType,
     OpenAIChatCompletionChunk,
     StreamResetData,
     StreamResetReason,
@@ -73,7 +73,7 @@ def _event_fields(event: OutboundStreamEvent) -> tuple[str, str]:
     value = event.root
     if value.kind == "chat_completion":
         return "", value.data.model_dump_json()
-    if value.kind == "harness_event":
+    if value.kind == "agent_event":
         return value.data.type.value, value.data.model_dump_json()
     return "", value.data
 
@@ -81,7 +81,7 @@ def _event_fields(event: OutboundStreamEvent) -> tuple[str, str]:
 def _validate_entry(event: str, data: str) -> None:
     try:
         if event:
-            envelope = HarnessEventEnvelope.model_validate_json(data)
+            envelope = AgentEventEnvelope.model_validate_json(data)
             if envelope.type.value != event:
                 raise CorruptStreamEventError("event name does not match its envelope")
         elif data != "[DONE]":
@@ -140,7 +140,7 @@ class RedisAgentEventSink(BaseAgentEventSink):
         """Append one event and refresh its bounded temporary retention."""
         value = event.root
         if (
-            value.kind == "harness_event"
+            value.kind == "agent_event"
             and int(value.data.conversation_id) != self._conversation_id
         ):
             raise ValueError("event conversation_id does not match the scoped sink")
@@ -392,11 +392,11 @@ class ConversationStreamingService:
             return False
         last = entries[-1]
         if agent_status is AgentStatus.FAILED:
-            return last.event == HarnessEventType.LOOP_FAILED.value
+            return last.event == AgentEventType.LOOP_FAILED.value
         return (
             agent_status is AgentStatus.IDLE
             and len(entries) == 2
-            and entries[0].event == HarnessEventType.LOOP_COMPLETED.value
+            and entries[0].event == AgentEventType.LOOP_COMPLETED.value
             and last.event == ""
             and last.data == "[DONE]"
         )
@@ -408,16 +408,16 @@ class ConversationStreamingService:
     ) -> RedisStreamEntry | None:
         if state.request_message_id is None:
             return None
-        envelope = HarnessEventEnvelope(
+        envelope = AgentEventEnvelope(
             conversation_id=str(state.conversation_id),
             request_message_id=str(state.request_message_id),
-            type=HarnessEventType.STREAM_RESET,
+            type=AgentEventType.STREAM_RESET,
             created_at=datetime.now(UTC),
             data=StreamResetData(reason=reason),
         )
         return RedisStreamEntry(
             id=ZERO_STREAM_ID,
-            event=HarnessEventType.STREAM_RESET.value,
+            event=AgentEventType.STREAM_RESET.value,
             data=envelope.model_dump_json(),
         )
 

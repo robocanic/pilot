@@ -25,10 +25,10 @@ import {
 } from "../streaming/fakes";
 import {
   derivedChunkEvent,
-  derivedHarnessEvent,
+  derivedAgentEvent,
   derivedToolChunkEvent,
   goldenDefaultEvent,
-  goldenHarnessEvent,
+  goldenAgentEvent,
 } from "../streaming/fixtures";
 
 const userId = parseEntityId("1", "user");
@@ -77,7 +77,7 @@ describe("conversation UI rendering", () => {
     connection.dispatch(goldenDefaultEvent("1-0", "text_chunk"));
     expect(harness.stream.stream?.streamingMessages).toHaveLength(1);
 
-    connection.dispatch(goldenHarnessEvent("2-0", "assistant_persisted"));
+    connection.dispatch(goldenAgentEvent("2-0", "assistant_persisted"));
 
     expect(harness.stream.stream?.streamingMessages).toHaveLength(0);
     const formalMessages = harness.messages.forConversation(conversationId);
@@ -123,25 +123,25 @@ describe("conversation UI rendering", () => {
       }),
     );
     connection.dispatch(
-      derivedHarnessEvent("4-0", "harness.tool.started", {
+      derivedAgentEvent("4-0", "agent.tool.started", {
         tool_call_id: "call-running",
         name: "lookup",
       }),
     );
     connection.dispatch(
-      derivedHarnessEvent("5-0", "harness.tool.completed", {
+      derivedAgentEvent("5-0", "agent.tool.completed", {
         tool_call_id: "call-running",
         message_id: "900",
       }),
     );
     connection.dispatch(
-      derivedHarnessEvent("6-0", "harness.tool.started", {
+      derivedAgentEvent("6-0", "agent.tool.started", {
         tool_call_id: "call-failed",
         name: "unstable",
       }),
     );
     connection.dispatch(
-      derivedHarnessEvent("7-0", "harness.tool.failed", {
+      derivedAgentEvent("7-0", "agent.tool.failed", {
         tool_call_id: "call-failed",
         message_id: "901",
         code: "tool_failed",

@@ -21,7 +21,7 @@ const props = withDefaults(
     onSend: (content: string) => Promise<void>;
   }>(),
   {
-    placeholder: "Message Cloud Harness",
+    placeholder: "Message Pilot",
   },
 );
 

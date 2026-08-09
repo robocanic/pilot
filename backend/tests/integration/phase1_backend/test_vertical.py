@@ -12,8 +12,8 @@ import pytest
 from backend.app.agent import (
     AgentExecutionContext,
     AgentStatus,
+    OutboundAgentEvent,
     OutboundDone,
-    OutboundHarnessEvent,
     OutboundStreamEvent,
     PersistedToolCall,
     ProviderState,
@@ -37,8 +37,8 @@ from backend.app.db import (
 )
 from backend.app.main import AgentRuntimeComponents, create_app
 from backend.app.schemas import (
-    HarnessEventEnvelope,
-    HarnessEventType,
+    AgentEventEnvelope,
+    AgentEventType,
     LoopStartedData,
 )
 from backend.app.services import (
@@ -357,7 +357,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             disconnected_cursor = await _disconnect_sse_after(
                 app,
                 path=f"/api/v1/conversations/{conversation_id}/events",
-                event_name=HarnessEventType.TOOL_STARTED.value,
+                event_name=AgentEventType.TOOL_STARTED.value,
             )
             task_registry = cast(TaskRegistry, app.state.agent_loop_launcher)
             assert task_registry.active_count == 1
@@ -379,7 +379,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
                 ),
             )
             assert any(
-                entry.event == HarnessEventType.TOOL_COMPLETED.value
+                entry.event == AgentEventType.TOOL_COMPLETED.value
                 for entry in final_prefix
             )
             release_final_chunk.set()
@@ -445,7 +445,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
                 params={"after": "0-0"},
             )
             assert reset.status_code == 200
-            assert "harness.stream.reset" in reset.text
+            assert "agent.stream.reset" in reset.text
             assert "terminal_stream_missing" in reset.text
 
             wrong_method = await client.post(
@@ -695,7 +695,7 @@ async def test_fatal_model_failure_preserves_completed_history(
             events, _ = await _read_until(
                 store,
                 predicate=lambda entry: entry.event
-                == HarnessEventType.LOOP_FAILED.value,
+                == AgentEventType.LOOP_FAILED.value,
             )
             assert all(entry.data != "[DONE]" for entry in events)
             assert "private model failure" not in "".join(
@@ -877,11 +877,11 @@ async def test_task_scoped_redis_sink_never_crosses_conversations(
         await barrier.wait()
         await sink.append(
             OutboundStreamEvent(
-                root=OutboundHarnessEvent(
-                    data=HarnessEventEnvelope(
+                root=OutboundAgentEvent(
+                    data=AgentEventEnvelope(
                         conversation_id=str(conversation_id),
                         request_message_id=str(request_message_id),
-                        type=HarnessEventType.LOOP_STARTED,
+                        type=AgentEventType.LOOP_STARTED,
                         created_at=datetime(2026, 7, 26, tzinfo=UTC),
                         data=LoopStartedData(
                             provider="openai_chat_completions",
@@ -908,7 +908,7 @@ async def test_task_scoped_redis_sink_never_crosses_conversations(
             block_milliseconds=1,
         )
         assert len(entries) == 2
-        assert entries[0].event == HarnessEventType.LOOP_STARTED.value
+        assert entries[0].event == AgentEventType.LOOP_STARTED.value
         assert f'"conversation_id":"{conversation_id}"' in entries[0].data
         assert entries[1].data == "[DONE]"
 

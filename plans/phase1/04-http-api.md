@@ -529,7 +529,7 @@ uv run pytest -q
 ### 实际验证
 
 真实基础设施为 Compose PostgreSQL 17 与 Redis 7；HTTP/Service 数据行为使用专用
-`cloud_harness_test` PostgreSQL，ready 只对 Redis 执行 `PING`，没有创建 Stream。
+`pilot_test` PostgreSQL，ready 只对 Redis 执行 `PING`，没有创建 Stream。
 
 ```text
 uv run pytest backend/tests/unit/api backend/tests/unit/services -q

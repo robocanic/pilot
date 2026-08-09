@@ -9,7 +9,7 @@ import pytest
 from backend.app.agent import (
     BaseAgentEventSink,
     BaseToolExecutor,
-    OutboundHarnessEvent,
+    OutboundAgentEvent,
     OutboundStreamEvent,
     ProviderState,
     ToolExecutionResult,
@@ -17,12 +17,12 @@ from backend.app.agent import (
 )
 from backend.app.agent.tools import ToolRegistry
 from backend.app.db import AsyncSessionFactory
-from backend.app.schemas import HarnessEventType
+from backend.app.schemas import AgentEventType
 from backend.tests.agent.test_agent_runner_integration import (
     RecordingEventSink,
+    agent_types,
     build_runner,
     create_running_loop,
-    harness_types,
     load_loop_state,
 )
 from backend.tests.fakes.llm import (
@@ -111,7 +111,7 @@ async def test_recoverable_invalid_arguments_persist_error_and_continue(
     assert tool_message.content is not None
     assert "tool_invalid_arguments" in tool_message.content
     assert trace.entries == []
-    assert HarnessEventType.TOOL_FAILED in harness_types(sink)
+    assert AgentEventType.TOOL_FAILED in agent_types(sink)
     assert sink.events[-1].root.kind == "done"
 
 
@@ -157,7 +157,7 @@ async def test_second_model_failure_preserves_completed_history_without_done(
         "assistant",
         "tool",
     ]
-    assert HarnessEventType.LOOP_FAILED is harness_types(sink)[-1]
+    assert AgentEventType.LOOP_FAILED is agent_types(sink)[-1]
     assert all(event.root.kind != "done" for event in sink.events)
     assert "private provider exception" not in "".join(
         event.model_dump_json() for event in sink.events
@@ -356,8 +356,8 @@ async def test_model_call_limit_fails_after_persisted_tool_result(
     loop_failed = [
         event.root.data
         for event in sink.events
-        if isinstance(event.root, OutboundHarnessEvent)
-        and event.root.data.type is HarnessEventType.LOOP_FAILED
+        if isinstance(event.root, OutboundAgentEvent)
+        and event.root.data.type is AgentEventType.LOOP_FAILED
     ]
     assert len(loop_failed) == 1
     assert loop_failed[0].data.code == "agent_model_call_limit"

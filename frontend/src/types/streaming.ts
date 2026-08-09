@@ -34,18 +34,18 @@ export type StreamResetReason =
 
 export const INITIAL_REDIS_STREAM_ID = "0-0" as RedisStreamId;
 
-export const HARNESS_EVENT_TYPES = [
-  "harness.loop.started",
-  "harness.message.persisted",
-  "harness.tool.started",
-  "harness.tool.completed",
-  "harness.tool.failed",
-  "harness.loop.completed",
-  "harness.loop.failed",
-  "harness.stream.reset",
+export const AGENT_EVENT_TYPES = [
+  "agent.loop.started",
+  "agent.message.persisted",
+  "agent.tool.started",
+  "agent.tool.completed",
+  "agent.tool.failed",
+  "agent.loop.completed",
+  "agent.loop.failed",
+  "agent.stream.reset",
 ] as const;
 
-export type HarnessEventType = (typeof HARNESS_EVENT_TYPES)[number];
+export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
 export type ChunkToolCall = Readonly<{
   index: number;
@@ -86,7 +86,7 @@ export type PublicStreamMessage = Readonly<{
   tool_call_id: string | null;
 }>;
 
-type HarnessEnvelopeBase<Type extends HarnessEventType, Data> = Readonly<{
+type AgentEnvelopeBase<Type extends AgentEventType, Data> = Readonly<{
   schema_version: 1;
   conversation_id: EntityId;
   request_message_id: EntityId;
@@ -95,13 +95,13 @@ type HarnessEnvelopeBase<Type extends HarnessEventType, Data> = Readonly<{
   data: Data;
 }>;
 
-export type HarnessLoopStarted = HarnessEnvelopeBase<
-  "harness.loop.started",
+export type AgentLoopStarted = AgentEnvelopeBase<
+  "agent.loop.started",
   Readonly<{ provider: string; model: string }>
 >;
 
-export type HarnessMessagePersisted = HarnessEnvelopeBase<
-  "harness.message.persisted",
+export type AgentMessagePersisted = AgentEnvelopeBase<
+  "agent.message.persisted",
   | Readonly<{
       message_kind: "assistant";
       completion_id: CompletionId;
@@ -116,18 +116,18 @@ export type HarnessMessagePersisted = HarnessEnvelopeBase<
     }>
 >;
 
-export type HarnessToolStarted = HarnessEnvelopeBase<
-  "harness.tool.started",
+export type AgentToolStarted = AgentEnvelopeBase<
+  "agent.tool.started",
   Readonly<{ tool_call_id: string; name: string }>
 >;
 
-export type HarnessToolCompleted = HarnessEnvelopeBase<
-  "harness.tool.completed",
+export type AgentToolCompleted = AgentEnvelopeBase<
+  "agent.tool.completed",
   Readonly<{ tool_call_id: string; message_id: EntityId }>
 >;
 
-export type HarnessToolFailed = HarnessEnvelopeBase<
-  "harness.tool.failed",
+export type AgentToolFailed = AgentEnvelopeBase<
+  "agent.tool.failed",
   Readonly<{
     tool_call_id: string;
     message_id: EntityId;
@@ -136,34 +136,34 @@ export type HarnessToolFailed = HarnessEnvelopeBase<
   }>
 >;
 
-export type HarnessLoopCompleted = HarnessEnvelopeBase<
-  "harness.loop.completed",
+export type AgentLoopCompleted = AgentEnvelopeBase<
+  "agent.loop.completed",
   Readonly<{ final_message_id: EntityId }>
 >;
 
-export type HarnessLoopFailed = HarnessEnvelopeBase<
-  "harness.loop.failed",
+export type AgentLoopFailed = AgentEnvelopeBase<
+  "agent.loop.failed",
   Readonly<{ code: string; message: string }>
 >;
 
-export type HarnessStreamReset = HarnessEnvelopeBase<
-  "harness.stream.reset",
+export type AgentStreamReset = AgentEnvelopeBase<
+  "agent.stream.reset",
   Readonly<{ reason: StreamResetReason }>
 >;
 
-export type HarnessEventEnvelope =
-  | HarnessLoopStarted
-  | HarnessMessagePersisted
-  | HarnessToolStarted
-  | HarnessToolCompleted
-  | HarnessToolFailed
-  | HarnessLoopCompleted
-  | HarnessLoopFailed
-  | HarnessStreamReset;
+export type AgentEventEnvelope =
+  | AgentLoopStarted
+  | AgentMessagePersisted
+  | AgentToolStarted
+  | AgentToolCompleted
+  | AgentToolFailed
+  | AgentLoopCompleted
+  | AgentLoopFailed
+  | AgentStreamReset;
 
 export type IncomingSseEvent = Readonly<{
   eventId: RedisStreamId;
-  eventType: "message" | HarnessEventType;
+  eventType: "message" | AgentEventType;
   data: string;
 }>;
 
@@ -175,9 +175,9 @@ export type ParsedStreamEvent =
     }>
   | Readonly<{ kind: "done"; eventId: RedisStreamId }>
   | Readonly<{
-      kind: "harness";
+      kind: "agent";
       eventId: RedisStreamId;
-      data: HarnessEventEnvelope;
+      data: AgentEventEnvelope;
     }>;
 
 const REDIS_STREAM_ID_PATTERN = /^(?:0|[1-9][0-9]*)-(?:0|[1-9][0-9]*)$/u;
@@ -346,74 +346,74 @@ type CommonEnvelope = Readonly<{
 
 function parseCommonEnvelope(record: UnknownRecord): CommonEnvelope {
   if (record.schema_version !== 1) {
-    throw new ValidationError("harness event.schema_version must be 1");
+    throw new ValidationError("agent event.schema_version must be 1");
   }
   return {
     schema_version: 1,
-    conversation_id: parseEntityId(record.conversation_id, "harness event.conversation_id"),
+    conversation_id: parseEntityId(record.conversation_id, "agent event.conversation_id"),
     request_message_id: parseEntityId(
       record.request_message_id,
-      "harness event.request_message_id",
+      "agent event.request_message_id",
     ),
-    created_at: readDateTime(record.created_at, "harness event.created_at"),
+    created_at: readDateTime(record.created_at, "agent event.created_at"),
   };
 }
 
-export function parseHarnessEventEnvelope(value: unknown): HarnessEventEnvelope {
-  const record = readRecord(value, "harness event");
+export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
+  const record = readRecord(value, "agent event");
   assertOnlyKeys(
     record,
     ["schema_version", "conversation_id", "request_message_id", "type", "created_at", "data"],
-    "harness event",
+    "agent event",
   );
-  const type = readLiteral(record.type, HARNESS_EVENT_TYPES, "harness event.type");
+  const type = readLiteral(record.type, AGENT_EVENT_TYPES, "agent event.type");
   const common = parseCommonEnvelope(record);
-  const data = readRecord(record.data, "harness event.data");
+  const data = readRecord(record.data, "agent event.data");
 
   switch (type) {
-    case "harness.loop.started":
-      assertOnlyKeys(data, ["provider", "model"], "harness event.data");
+    case "agent.loop.started":
+      assertOnlyKeys(data, ["provider", "model"], "agent event.data");
       return {
         ...common,
         type,
         data: {
-          provider: readNonEmptyString(data.provider, "harness event.data.provider"),
-          model: readNonEmptyString(data.model, "harness event.data.model"),
+          provider: readNonEmptyString(data.provider, "agent event.data.provider"),
+          model: readNonEmptyString(data.model, "agent event.data.model"),
         },
       };
-    case "harness.message.persisted":
+    case "agent.message.persisted":
       return parseMessagePersisted(common, data);
-    case "harness.tool.started":
-      assertOnlyKeys(data, ["tool_call_id", "name"], "harness event.data");
+    case "agent.tool.started":
+      assertOnlyKeys(data, ["tool_call_id", "name"], "agent event.data");
       return {
         ...common,
         type,
         data: {
           tool_call_id: readNonEmptyString(
             data.tool_call_id,
-            "harness event.data.tool_call_id",
+            "agent event.data.tool_call_id",
           ),
-          name: readNonEmptyString(data.name, "harness event.data.name"),
+          name: readNonEmptyString(data.name, "agent event.data.name"),
         },
       };
-    case "harness.tool.completed":
-      assertOnlyKeys(data, ["tool_call_id", "message_id"], "harness event.data");
+    case "agent.tool.completed":
+      assertOnlyKeys(data, ["tool_call_id", "message_id"], "agent event.data");
       return {
         ...common,
         type,
         data: {
           tool_call_id: readNonEmptyString(
             data.tool_call_id,
-            "harness event.data.tool_call_id",
+            "agent event.data.tool_call_id",
           ),
-          message_id: parseEntityId(data.message_id, "harness event.data.message_id"),
+          message_id: parseEntityId(data.message_id, "agent event.data.message_id"),
         },
       };
-    case "harness.tool.failed":
+    case "agent.tool.failed":
       assertOnlyKeys(
         data,
         ["tool_call_id", "message_id", "code", "message"],
-        "harness event.data",
+        "agent event.data",
       );
       return {
         ...common,
@@ -421,37 +421,37 @@ export function parseHarnessEventEnvelope(value: unknown): HarnessEventEnvelope 
         data: {
           tool_call_id: readNonEmptyString(
             data.tool_call_id,
-            "harness event.data.tool_call_id",
+            "agent event.data.tool_call_id",
           ),
-          message_id: parseEntityId(data.message_id, "harness event.data.message_id"),
-          code: readNonEmptyString(data.code, "harness event.data.code"),
-          message: readNonEmptyString(data.message, "harness event.data.message"),
+          message_id: parseEntityId(data.message_id, "agent event.data.message_id"),
+          code: readNonEmptyString(data.code, "agent event.data.code"),
+          message: readNonEmptyString(data.message, "agent event.data.message"),
         },
       };
-    case "harness.loop.completed":
-      assertOnlyKeys(data, ["final_message_id"], "harness event.data");
+    case "agent.loop.completed":
+      assertOnlyKeys(data, ["final_message_id"], "agent event.data");
       return {
         ...common,
         type,
         data: {
           final_message_id: parseEntityId(
             data.final_message_id,
-            "harness event.data.final_message_id",
+            "agent event.data.final_message_id",
           ),
         },
       };
-    case "harness.loop.failed":
-      assertOnlyKeys(data, ["code", "message"], "harness event.data");
+    case "agent.loop.failed":
+      assertOnlyKeys(data, ["code", "message"], "agent event.data");
       return {
         ...common,
         type,
         data: {
-          code: readNonEmptyString(data.code, "harness event.data.code"),
-          message: readNonEmptyString(data.message, "harness event.data.message"),
+          code: readNonEmptyString(data.code, "agent event.data.code"),
+          message: readNonEmptyString(data.message, "agent event.data.message"),
         },
       };
-    case "harness.stream.reset":
-      assertOnlyKeys(data, ["reason"], "harness event.data");
+    case "agent.stream.reset":
+      assertOnlyKeys(data, ["reason"], "agent event.data");
       return {
         ...common,
         type,
@@ -459,7 +459,7 @@ export function parseHarnessEventEnvelope(value: unknown): HarnessEventEnvelope 
           reason: readLiteral(
             data.reason,
             ["cursor_expired", "stream_missing", "terminal_stream_missing", "corrupt_event"],
-            "harness event.data.reason",
+            "agent event.data.reason",
           ),
         },
       };
@@ -469,30 +469,30 @@ export function parseHarnessEventEnvelope(value: unknown): HarnessEventEnvelope 
 function parseMessagePersisted(
   common: CommonEnvelope,
   data: UnknownRecord,
-): HarnessMessagePersisted {
+): AgentMessagePersisted {
   assertOnlyKeys(
     data,
     ["message_kind", "completion_id", "tool_call_id", "message"],
-    "harness event.data",
+    "agent event.data",
   );
   const kind = readLiteral(
     data.message_kind,
     ["assistant", "tool"],
-    "harness event.data.message_kind",
+    "agent event.data.message_kind",
   );
-  const message = parseStreamMessage(data.message, "harness event.data.message");
+  const message = parseStreamMessage(data.message, "agent event.data.message");
   if (kind === "assistant") {
     if (message.role !== "assistant" || data.tool_call_id !== null) {
       throw new ValidationError("assistant persisted event discriminator is inconsistent");
     }
     return {
       ...common,
-      type: "harness.message.persisted",
+      type: "agent.message.persisted",
       data: {
         message_kind: kind,
         completion_id: parseCompletionId(
           data.completion_id,
-          "harness event.data.completion_id",
+          "agent event.data.completion_id",
         ),
         tool_call_id: null,
         message: { ...message, role: "assistant" },
@@ -504,14 +504,14 @@ function parseMessagePersisted(
   }
   const toolCallId = readNonEmptyString(
     data.tool_call_id,
-    "harness event.data.tool_call_id",
+    "agent event.data.tool_call_id",
   );
   if (message.tool_call_id !== toolCallId) {
     throw new ValidationError("tool persisted event IDs are inconsistent");
   }
   return {
     ...common,
-    type: "harness.message.persisted",
+    type: "agent.message.persisted",
     data: {
       message_kind: kind,
       completion_id: null,
@@ -538,9 +538,9 @@ export function parseIncomingSseEvent(event: IncomingSseEvent): ParsedStreamEven
       data: parseOpenAIChatCompletionChunk(value),
     };
   }
-  const envelope = parseHarnessEventEnvelope(value);
+  const envelope = parseAgentEventEnvelope(value);
   if (envelope.type !== event.eventType) {
-    throw new ValidationError("SSE event name does not match harness envelope type");
+    throw new ValidationError("SSE event name does not match agent envelope type");
   }
-  return { kind: "harness", eventId: event.eventId, data: envelope };
+  return { kind: "agent", eventId: event.eventId, data: envelope };
 }

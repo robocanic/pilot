@@ -17,7 +17,7 @@ from backend.app.agent import (
     BaseConversationStreamAccess,
     ConversationStreamState,
     MessageRole,
-    OutboundHarnessEvent,
+    OutboundAgentEvent,
     OutboundStreamEvent,
 )
 from backend.app.core.config import Settings
@@ -31,7 +31,7 @@ from backend.app.db import (
     UserRepository,
     session_scope,
 )
-from backend.app.schemas import HarnessEventType
+from backend.app.schemas import AgentEventType
 from backend.app.services.conversations import ConversationService
 from backend.app.services.message_submission import MessageSubmissionService
 from backend.app.services.streaming import (
@@ -173,7 +173,7 @@ class UUIDCompletionIdFactory(BaseCompletionIdFactory):
 
     @override
     def create(self) -> str:
-        return f"chatcmpl_harness_{uuid4().hex}"
+        return f"chatcmpl_agent_{uuid4().hex}"
 
 
 class TaskScopedRedisAgentEventSink(BaseAgentEventSink):
@@ -236,10 +236,10 @@ class _TaskSinkBinding:
 def _started_conversation_id(event: OutboundStreamEvent) -> int:
     value = event.root
     if (
-        not isinstance(value, OutboundHarnessEvent)
-        or value.data.type is not HarnessEventType.LOOP_STARTED
+        not isinstance(value, OutboundAgentEvent)
+        or value.data.type is not AgentEventType.LOOP_STARTED
     ):
-        raise RuntimeError("The first Agent event must be harness.loop.started")
+        raise RuntimeError("The first Agent event must be agent.loop.started")
     return int(value.data.conversation_id)
 
 
@@ -249,7 +249,7 @@ def _validate_bound_conversation(
 ) -> None:
     value = event.root
     if (
-        isinstance(value, OutboundHarnessEvent)
+        isinstance(value, OutboundAgentEvent)
         and int(value.data.conversation_id) != conversation_id
     ):
         raise RuntimeError("An Agent task cannot write another conversation stream")

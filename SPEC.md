@@ -1,4 +1,4 @@
-# Cloud Harness 工程初始化规范
+# Pilot 工程初始化规范
 
 > 状态：Draft  
 > 规范版本：0.4  
@@ -7,7 +7,7 @@
 
 ## 1. 文档目的
 
-本文档定义一个通用 Cloud Harness 的工程边界、技术架构、阶段规划和 Phase 1 验收标准。
+本文档定义一个通用 Pilot 的工程边界、技术架构、阶段规划和 Phase 1 验收标准。
 
 项目暂不绑定具体业务。第一阶段实现可运行的对话脚手架以及通用 Tool Call 基础设施，并确保数据模型、Agent 运行方式和 SSE 协议可以在后续加入待办、产物及 OpenSandbox，而不需要推翻现有设计。
 
@@ -30,7 +30,7 @@
 13. Phase 1 以 OpenAI-compatible Chat Completions API 作为 Provider 接入基线，以覆盖 OpenAI、DeepSeek、Qwen 等兼容服务；Provider Adapter 必须向 LangChain Agent 提供标准 `BaseChatModel`，Provider 原始响应不得直接透传到业务层或浏览器。
 14. 依赖按阶段引入。后续阶段才会使用的 SDK 不得提前加入 Phase 1 依赖。
 15. 前后端业务模型不引入独立的 Run、Execution 或 ToolCall 资源；Agent Loop 状态属于 Conversation，用户输入、assistant 输出、Tool Call 和 Tool Result 统一以有序 Message 历史表示。
-16. 浏览器收到的 AI Message 增量采用 OpenAI Chat Completions `chat.completion.chunk` 数据结构；Tool 和 Agent Loop 生命周期使用 `harness.*` 应用事件。
+16. 浏览器收到的 AI Message 增量采用 OpenAI Chat Completions `chat.completion.chunk` 数据结构；Tool 和 Agent Loop 生命周期使用 `agent.*` 应用事件。
 17. SSE delta 只进入 Redis，不写入 PostgreSQL；每次模型调用形成的完整 assistant Message 和每个 Tool Message 都必须按顺序持久化。
 18. Phase 1 按第 3 节定义的独立 Plan 实施；公共契约和 Fake/Fixture 必须先冻结，后续 Plan 不得在自己的范围内静默修改共享协议。
 
@@ -48,7 +48,7 @@
   → 模型可能产生 Tool Call
   → 后端执行 Tool 并把 Tool Result 交回模型
   → 重复模型调用和 Tool 执行，直到产生最终回复
-  → 浏览器通过 SSE 接收标准 Chat Completion 消息增量和 harness 生命周期事件
+  → 浏览器通过 SSE 接收标准 Chat Completion 消息增量和 agent 生命周期事件
   → 刷新页面
   → 从最后已消费事件继续接收
   → 完整 assistant/Tool Message 按生成顺序持久化
@@ -267,7 +267,7 @@ Agent Loop 必须由应用级 `TaskRegistry` 管理，并以 `conversation_id` �
 - 同一 `conversation_id` 已存在活动 Task 时，拒绝再次创建。
 - Registry 必须持有 Task 的强引用，不能让 Task 被垃圾回收。
 - Task 完成后通过 done callback 从 Registry 移除。
-- 所有未捕获异常必须转换为 `harness.loop.failed` 事件，并将 Conversation 的 `agent_status` 更新为 `failed`。
+- 所有未捕获异常必须转换为 `agent.loop.failed` 事件，并将 Conversation 的 `agent_status` 更新为 `failed`。
 - HTTP 请求断开不得取消后台 Task。
 - 应用关闭时允许取消未完成 Task。
 - 应用启动时，将数据库中 `agent_status=running` 的 Conversation 更新为 `failed`，错误码为 `server_restarted`；同时为已持久化但缺少匹配 tool Message 的 Tool Call 补写脱敏的终止 Tool Message，保证后续上下文不存在悬空 Tool Call。该操作只修复数据库历史，不恢复 Agent Loop。
@@ -369,8 +369,8 @@ Pinia 至少包含：
 
 - Conversation 的 `agent_status=running` 时，`chat.completion.chunk` 按其 JSON `id` 聚合为临时 assistant Message；文本增量按顺序拼接，`delta.tool_calls[]` 按 `index` 聚合参数。
 - 一个 Agent Loop 可以出现多个 Completion ID。`finish_reason=tool_calls` 只表示当前模型调用结束，前端不得把它误判为整个 Agent Loop 完成。
-- `harness.message.persisted` 到达后，将对应的临时 assistant/tool 展示替换或合并为后端正式 Message。
-- `harness.loop.completed` 和随后唯一的 `data: [DONE]` 表示整个 Agent Loop 成功结束；此时同步 Message 列表并清理本轮临时状态。
+- `agent.message.persisted` 到达后，将对应的临时 assistant/tool 展示替换或合并为后端正式 Message。
+- `agent.loop.completed` 和随后唯一的 `data: [DONE]` 表示整个 Agent Loop 成功结束；此时同步 Message 列表并清理本轮临时状态。
 - reducer 必须按 SSE 事件 ID 去重。
 - 每消费一个事件，把 `request_message_id`、最后事件 ID、已聚合的 `streamingMessages` 和 Tool 展示状态一起写入 `sessionStorage`，Key 至少包含当前 `user_id` 和 `conversation_id`。
 - 页面刷新后先恢复临时消息和 Tool 状态，再从保存的事件 ID 之后续接；如果本地快照不存在或不属于当前 user Message，则从 `0-0` 回放当前 Redis Stream。
@@ -530,7 +530,7 @@ Repository 负责数据库访问；Service 负责编排业务；API 层只处理
 - `MessageCreate`
 - `MessageResponse`
 - `OpenAIChatCompletionChunk`
-- `HarnessEventEnvelope`
+- `AgentEventEnvelope`
 - `ToolDefinition`
 - `ToolCall`
 - `ToolResult`
@@ -721,7 +721,7 @@ Phase 1 至少包含以下内部 Middleware 职责：
 
 Middleware 的执行顺序属于应用契约，必须由集成测试固定。Agent Runner 负责整个 Agent Loop 的开始、成功完成、致命失败和终态修复，不把这些职责交给 Provider SDK。
 
-Middleware 不得绕过 Runner 独立调用 `BaseAgentEventSink` 或 Redis。Middleware 通过 LangChain Runtime Stream Writer 产生应用内部类型化事件；Runner 按 `astream(version="v2")` 的到达顺序，把 `messages`、`custom` 和终态事件统一转换并调用 `BaseAgentEventSink`，Redis Adapter 再写入同一个 Redis Stream，从而保证 token delta、`harness.message.persisted`、Tool 生命周期和 `[DONE]` 的顺序。
+Middleware 不得绕过 Runner 独立调用 `BaseAgentEventSink` 或 Redis。Middleware 通过 LangChain Runtime Stream Writer 产生应用内部类型化事件；Runner 按 `astream(version="v2")` 的到达顺序，把 `messages`、`custom` 和终态事件统一转换并调用 `BaseAgentEventSink`，Redis Adapter 再写入同一个 Redis Stream，从而保证 token delta、`agent.message.persisted`、Tool 生命周期和 `[DONE]` 的顺序。
 
 ### 9.2 Tool 抽象与执行
 
@@ -739,7 +739,7 @@ Middleware 不得绕过 Runner 独立调用 `BaseAgentEventSink` 或 Redis。Mid
 - `create_agent` 的 Runtime Context 注入 `user_id`、`conversation_id` 和 `request_message_id`；Tool Executor 只从该服务端上下文读取资源归属，不得信任模型参数中的资源归属 ID。
 - 每次调用前必须完成参数 JSON 聚合和 Pydantic 校验，禁止对参数或结果使用 `eval`。
 - Phase 1 即使一个 assistant Message 产生多个 Tool Call，也必须由 Tool Execution Middleware 和顺序执行协调器按照 `tool_calls` 数组顺序进入 Tool Executor，暂不并行执行 Tool 函数。不得仅依赖 Provider 的 `parallel_tool_calls=false`，因为并非所有兼容 Provider 都支持该参数。
-- Tool 开始前发送 `harness.tool.started`；成功或可恢复失败后持久化一条 tool Message，再发送 `harness.tool.completed` 或 `harness.tool.failed`。
+- Tool 开始前发送 `agent.tool.started`；成功或可恢复失败后持久化一条 tool Message，再发送 `agent.tool.completed` 或 `agent.tool.failed`。
 - 可恢复的 Tool 错误以结构化、脱敏的 Tool Result 返回模型，由模型决定是否重试或换用其他方案；基础设施错误或达到循环上限时终止 Agent Loop。
 - 未来具有外部副作用的 Tool 必须以 `tool_call_id` 作为幂等键；Phase 1 不提前实现具体业务副作用。
 - 生产配置中 Phase 1 不注册业务 Tool。自动化测试通过测试专用 Fake LangChain Tool 验证多轮调用，Fake Tool 不进入生产 Registry。
@@ -778,7 +778,7 @@ Agent Runner 使用 LangChain Agent 的 `astream()` 消费流：
 
 - `messages` 模式提供 `AIMessageChunk` 和模型调用元数据，用于生成文本 delta、Tool Call delta、finish reason 和 usage 对应的标准 `chat.completion.chunk`。
 - `updates` 模式提供完整 Agent 步骤更新，用于一致性校验和可观测性；数据库持久化时机仍由 Middleware 保证，不得依赖 SSE 消费者恰好及时处理该事件。
-- Middleware 和 Tool 使用 Runtime Stream Writer 向 `custom` 模式发送应用内部类型化事件；只有 Runner 可以把它们转换为本规范定义的 `harness.*` 事件并写入 Redis。
+- Middleware 和 Tool 使用 Runtime Stream Writer 向 `custom` 模式发送应用内部类型化事件；只有 Runner 可以把它们转换为本规范定义的 `agent.*` 事件并写入 Redis。
 
 Phase 1 只注册：
 
@@ -810,21 +810,21 @@ openai_chat_completions
 5. 把 Conversation 更新为 `agent_status=running`，清空上一次错误，然后提交事务。
 6. 清理该 Conversation 上一次遗留的 Redis Stream，并调用 `TaskRegistry.start(conversation_id, request_message_id)`。
 7. API 返回 `202 Accepted`，响应中只有 Conversation 和刚创建的用户 Message。
-8. Agent 协程写入 `harness.loop.started`，从 PostgreSQL 加载完整上下文，通过 Provider Adapter 创建 `BaseChatModel`，并从当前 Registry 构造 LangChain Tools。
+8. Agent 协程写入 `agent.loop.started`，从 PostgreSQL 加载完整上下文，通过 Provider Adapter 创建 `BaseChatModel`，并从当前 Registry 构造 LangChain Tools。
 9. Agent Factory 使用模型、Tools、System Prompt 和应用 Middleware 调用 `create_agent`；Runner 通过 `agent.astream(..., stream_mode=["messages", "updates", "custom"], version="v2")` 运行本轮 Agent。
 10. Runner 把 `messages` 流中的 `AIMessageChunk` 转换为标准 `chat.completion.chunk` 并先调用 `BaseAgentEventSink`；Redis Adapter 将其 `XADD` 到 Redis，同时 Runner 在内存中按 Completion ID 聚合当前 assistant Message。Provider 私有字段不得进入浏览器事件。
 11. 当前模型调用结束后，Message Persistence Middleware 校验完整 `AIMessage`，提取 `provider_state` 并形成数据库 assistant Message：
-    - 如果包含 `tool_calls`，在事务中分配 `sequence_no`、持久化 assistant Message，提交后通过 Runtime Stream Writer 发出内部 `message.persisted` 事件，然后才允许 Tool 执行；Runner 将该事件转换为 `harness.message.persisted` 并交给 `BaseAgentEventSink`。
+    - 如果包含 `tool_calls`，在事务中分配 `sequence_no`、持久化 assistant Message，提交后通过 Runtime Stream Writer 发出内部 `message.persisted` 事件，然后才允许 Tool 执行；Runner 将该事件转换为 `agent.message.persisted` 并交给 `BaseAgentEventSink`。
     - 如果不包含 `tool_calls`，它就是最终 assistant Message；在同一事务中持久化该 Message 并把 Conversation 恢复为 `idle`。
 12. Tool Execution Middleware 对 assistant Message 中的 Tool Call 按数组顺序执行：
     - 等待顺序执行协调器允许当前 `tool_call_id` 进入 Tool Executor。
-    - 写入 `harness.tool.started`。
+    - 写入 `agent.tool.started`。
     - 聚合并校验 arguments，调用 Tool Executor。
     - 无论成功还是可恢复失败，都在事务中持久化一条匹配 `tool_call_id` 的 tool Message。
-    - 提交后通过 Runtime Stream Writer 依次发出内部 `message.persisted` 和 `tool.completed` 或 `tool.failed` 事件，Runner 将其转换为对应 `harness.*` 事件并交给 `BaseAgentEventSink`；最后把对应 LangChain `ToolMessage` 返回 Agent State。
+    - 提交后通过 Runtime Stream Writer 依次发出内部 `message.persisted` 和 `tool.completed` 或 `tool.failed` 事件，Runner 将其转换为对应 `agent.*` 事件并交给 `BaseAgentEventSink`；最后把对应 LangChain `ToolMessage` 返回 Agent State。
 13. 所有 Tool Message 持久化并进入 Agent State 后，LangChain Agent 自动再次调用模型，重复步骤 10–12，直到产生无 Tool Call 的最终 assistant Message 或达到循环限制。
-14. 步骤 11 中最终 assistant Message 与 Conversation `agent_status=idle` 的事务提交后，Runner 依次写入 `harness.message.persisted`、`harness.loop.completed`、唯一的 `data: [DONE]`，然后让 SSE 在事件消费完毕后关闭。
-15. Agent Loop 遇到致命错误时，Runner 保留此前已经完成的 assistant/tool Message，不持久化当前尚未完成的 assistant delta；对任何已持久化但尚无结果的 Tool Call 补写 `tool_not_executed` 或 `tool_result_unknown` 等脱敏终止 Tool Message，然后把 Conversation 更新为 `failed`，写入 `harness.loop.failed`。
+14. 步骤 11 中最终 assistant Message 与 Conversation `agent_status=idle` 的事务提交后，Runner 依次写入 `agent.message.persisted`、`agent.loop.completed`、唯一的 `data: [DONE]`，然后让 SSE 在事件消费完毕后关闭。
+15. Agent Loop 遇到致命错误时，Runner 保留此前已经完成的 assistant/tool Message，不持久化当前尚未完成的 assistant delta；对任何已持久化但尚无结果的 Tool Call 补写 `tool_not_executed` 或 `tool_result_unknown` 等脱敏终止 Tool Message，然后把 Conversation 更新为 `failed`，写入 `agent.loop.failed`。
 
 `failed` 只表示该 Conversation 最近一次 Agent Loop 失败，不表示 Conversation 永久不可用。下一条合法用户消息可以把它重新置为 `running`。
 
@@ -889,7 +889,7 @@ OpenAI 的 Chat Completions SSE 描述的是一次模型调用，而一个 Agent
 
 ```text
 id: 1721908800000-0
-data: {"id":"chatcmpl_harness_01","object":"chat.completion.chunk","created":1784971200,"model":"deepseek-v4-pro","choices":[{"index":0,"delta":{"role":"assistant","content":"你好"},"finish_reason":null}]}
+data: {"id":"chatcmpl_agent_01","object":"chat.completion.chunk","created":1784971200,"model":"deepseek-v4-pro","choices":[{"index":0,"delta":{"role":"assistant","content":"你好"},"finish_reason":null}]}
 
 ```
 
@@ -897,35 +897,35 @@ Tool Call 参数增量同样使用标准 `delta.tool_calls[]`：
 
 ```text
 id: 1721908800010-0
-data: {"id":"chatcmpl_harness_01","object":"chat.completion.chunk","created":1784971200,"model":"deepseek-v4-pro","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"杭"}}]},"finish_reason":null}]}
+data: {"id":"chatcmpl_agent_01","object":"chat.completion.chunk","created":1784971200,"model":"deepseek-v4-pro","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"杭"}}]},"finish_reason":null}]}
 
 ```
 
 Provider Adapter 必须为一次模型调用生成稳定的 Completion ID。上游 Provider 如果提供可用 ID，可将其保存在 Message `metadata` 中；浏览器协议不得依赖 Provider ID 的具体格式。
 
-### 10.4 Harness 应用事件
+### 10.4 Agent 应用事件
 
 Tool 执行和整个 Agent Loop 生命周期不属于 OpenAI 单次 Chat Completion 协议，使用带命名空间的 SSE `event`：
 
 | 事件 | data | 说明 |
 | --- | --- | --- |
-| `harness.loop.started` | request_message_id、provider、model | Conversation 的 Agent Loop 开始 |
-| `harness.message.persisted` | request_message_id、completion_id/tool_call_id、message | 一条完整 assistant/tool Message 已持久化 |
-| `harness.tool.started` | request_message_id、tool_call_id、name | Tool 开始执行 |
-| `harness.tool.completed` | request_message_id、tool_call_id、message_id | Tool 成功且 Tool Message 已持久化 |
-| `harness.tool.failed` | request_message_id、tool_call_id、message_id、code、message | Tool 可恢复失败；错误 Tool Message 已持久化，Agent Loop 可以继续 |
-| `harness.loop.completed` | request_message_id、final_message_id | 最终 assistant Message 已持久化，Conversation 恢复为 `idle` |
-| `harness.loop.failed` | request_message_id、code、message | Agent Loop 致命失败，Conversation 进入 `failed` |
-| `harness.stream.reset` | reason | 游标或临时流已不可用，要求客户端通过 HTTP 重新同步 |
+| `agent.loop.started` | request_message_id、provider、model | Conversation 的 Agent Loop 开始 |
+| `agent.message.persisted` | request_message_id、completion_id/tool_call_id、message | 一条完整 assistant/tool Message 已持久化 |
+| `agent.tool.started` | request_message_id、tool_call_id、name | Tool 开始执行 |
+| `agent.tool.completed` | request_message_id、tool_call_id、message_id | Tool 成功且 Tool Message 已持久化 |
+| `agent.tool.failed` | request_message_id、tool_call_id、message_id、code、message | Tool 可恢复失败；错误 Tool Message 已持久化，Agent Loop 可以继续 |
+| `agent.loop.completed` | request_message_id、final_message_id | 最终 assistant Message 已持久化，Conversation 恢复为 `idle` |
+| `agent.loop.failed` | request_message_id、code、message | Agent Loop 致命失败，Conversation 进入 `failed` |
+| `agent.stream.reset` | reason | 游标或临时流已不可用，要求客户端通过 HTTP 重新同步 |
 
-Harness 事件统一使用以下 JSON 信封：
+Agent 事件统一使用以下 JSON 信封：
 
 ```json
 {
   "schema_version": 1,
   "conversation_id": "123",
   "request_message_id": "456",
-  "type": "harness.tool.started",
+  "type": "agent.tool.started",
   "created_at": "2026-07-25T12:00:00Z",
   "data": {
     "tool_call_id": "call_abc",
@@ -938,12 +938,12 @@ SSE 示例：
 
 ```text
 id: 1721908800020-0
-event: harness.tool.started
-data: {"schema_version":1,"conversation_id":"123","request_message_id":"456","type":"harness.tool.started","created_at":"2026-07-25T12:00:00Z","data":{"tool_call_id":"call_abc","name":"get_weather"}}
+event: agent.tool.started
+data: {"schema_version":1,"conversation_id":"123","request_message_id":"456","type":"agent.tool.started","created_at":"2026-07-25T12:00:00Z","data":{"tool_call_id":"call_abc","name":"get_weather"}}
 
 ```
 
-普通 OpenAI chunk 不设置自定义 `event` 名称，使用 EventSource 默认的 `message` 事件；Harness 事件必须显式设置 `event: harness.*`。标准 OpenAI 消费者可以只处理默认 message 事件，应用前端同时监听所需的 Harness 事件。
+普通 OpenAI chunk 不设置自定义 `event` 名称，使用 EventSource 默认的 `message` 事件；Agent 事件必须显式设置 `event: agent.*`。标准 OpenAI 消费者可以只处理默认 message 事件，应用前端同时监听所需的 Agent 事件。
 
 ### 10.5 续接规则
 
@@ -961,8 +961,8 @@ SSE 接口从查询参数 `after` 和 `Last-Event-ID` 请求头收集合法游�
 - 如果没有有效的本地快照，则使用 `after=0-0` 从当前 Conversation Stream 的开头重建临时响应。
 - `POST message` 成功后，把该 Conversation 的游标重置为 `0-0`。
 - reducer 按事件 ID 幂等处理。
-- 如果收到 `harness.stream.reset`，关闭当前 EventSource，通过普通 HTTP 重新获取 Conversation 和 Message 状态。
-- 如果收到 `data: [DONE]`，确认已处理 `harness.loop.completed`，同步持久化 Message 后正常关闭本轮连接。
+- 如果收到 `agent.stream.reset`，关闭当前 EventSource，通过普通 HTTP 重新获取 Conversation 和 Message 状态。
+- 如果收到 `data: [DONE]`，确认已处理 `agent.loop.completed`，同步持久化 Message 后正常关闭本轮连接。
 
 服务端行为：
 
@@ -970,8 +970,8 @@ SSE 接口从查询参数 `after` 和 `Last-Event-ID` 请求头收集合法游�
 - 使用阻塞 `XREAD`，但阻塞时间小于心跳周期。
 - 空闲时输出 SSE comment heartbeat，例如 `: ping`。
 - Conversation 的 `agent_status` 已不是 `running`，且当前连接已消费完全部事件后，正常关闭连接。
-- 当前游标早于 Redis 中最早可用事件，或 Redis Stream 在本轮运行期间异常丢失时，发送一次 `harness.stream.reset` 后关闭连接。
-- Conversation 的 `agent_status` 已不是 `running`，但 Redis Stream 已不存在时，发送一次 `harness.stream.reset` 后关闭连接。
+- 当前游标早于 Redis 中最早可用事件，或 Redis Stream 在本轮运行期间异常丢失时，发送一次 `agent.stream.reset` 后关闭连接。
+- Conversation 的 `agent_status` 已不是 `running`，但 Redis Stream 已不存在时，发送一次 `agent.stream.reset` 后关闭连接。
 - 客户端断开只结束该 SSE 生成器，不影响 Agent Task。
 
 ### 10.6 一致性语义
@@ -1129,8 +1129,8 @@ Phase 1 启动命令必须保持单进程，例如 Uvicorn `workers=1`；不得�
 - 错误码稳定，展示文案可调整。
 - API 返回 `request_id`。
 - Provider 原始异常不得直接返回浏览器。
-- Tool 参数校验或执行失败时，优先形成脱敏的错误 Tool Message，并通过 `harness.tool.failed` 通知；该事件不等于整个 Agent Loop 失败。
-- Agent 启动后的致命错误通过 `harness.loop.failed` SSE 事件表达，并更新 Conversation；此前完整的 assistant/tool Message 保留，当前未完成的临时 assistant delta 不创建 Message。
+- Tool 参数校验或执行失败时，优先形成脱敏的错误 Tool Message，并通过 `agent.tool.failed` 通知；该事件不等于整个 Agent Loop 失败。
+- Agent 启动后的致命错误通过 `agent.loop.failed` SSE 事件表达，并更新 Conversation；此前完整的 assistant/tool Message 保留，当前未完成的临时 assistant delta 不创建 Message。
 - 达到模型调用次数、Tool Call 次数、Tool 超时或 Tool 输出大小限制时，使用稳定错误码终止 Agent Loop。
 - Redis 短暂故障时不得把尚未持久化的流式文本假装为已完成消息。
 
@@ -1194,20 +1194,20 @@ Phase 1：
 - Middleware、Tool 和 Provider Adapter 不直接调用 Redis 或 `BaseAgentEventSink`；同一 Agent Loop 的全部 SSE 事件只由 Runner 单点有序提交给 `BaseAgentEventSink`，Redis Adapter 是唯一执行实际 `XADD` 的实现。
 - `request_message_id` 能把同一 Agent Loop 产生的全部 assistant/tool Message 关联到触发 user Message。
 - Tool 参数经过 Pydantic 校验；未知 Tool、非法参数、超时和超大输出产生稳定且脱敏的错误。
-- 可恢复 Tool 失败产生 `harness.tool.failed` 和错误 Tool Message 后，模型仍可继续调用。
+- 可恢复 Tool 失败产生 `agent.tool.failed` 和错误 Tool Message 后，模型仍可继续调用。
 - 达到模型调用次数或 Tool Call 总数限制时，Agent Loop 进入 `failed`。
 - Agent Loop 运行期间 PostgreSQL 中不存在流式占位 assistant Message。
 - Agent Task 不随发送消息请求结束而取消。
 - 默认 message SSE 的 `data` 满足 OpenAI `chat.completion.chunk` Schema，且不包含应用自定义顶层字段。
 - `delta.tool_calls[]`、`finish_reason=tool_calls`、最终 finish reason 和唯一 `[DONE]` 的顺序正确。
-- Harness SSE 事件包含合法 `id`、`event: harness.*` 和 JSON `data`。
+- Agent SSE 事件包含合法 `id`、`event: agent.*` 和 JSON `data`。
 - SSE Redis 游标 ID 与 JSON Completion ID 被独立处理。
 - 断开 SSE 后 Agent 继续写 Redis。
 - 使用 `after` 重连只获取后续事件。
 - 重复事件不会造成 assistant/tool Message 或 Tool 展示状态重复。
 - 每个完整的中间 assistant/tool Message 都在下一次模型调用前可从 PostgreSQL 读取。
 - Agent 成功后最终 assistant Message 和 Conversation `idle` 状态原子持久化。
-- Agent 致命异常后的 `harness.loop.failed` 和 Conversation `failed` 状态；此前完整 Message 保留，当前未完成 assistant delta 不持久化。
+- Agent 致命异常后的 `agent.loop.failed` 和 Conversation `failed` 状态；此前完整 Message 保留，当前未完成 assistant delta 不持久化。
 - Agent Loop 进入终态前，会为所有已持久化 Tool Call 形成唯一 Tool Message；致命错误使用脱敏的终止 Tool Message 补齐。
 - Fake Streaming `BaseChatModel` + Fake LangChain Tool 覆盖至少两次模型调用、一次 Tool 执行和一次私有 continuation state 回传，不访问真实外部 API。
 - 应用启动时清理遗留的 `agent_status=running` Conversation，并为缺失结果的 Tool Call 补写 `server_restarted` 终止 Tool Message。
@@ -1224,12 +1224,12 @@ LLM 测试使用 Fake Streaming `BaseChatModel` 和 Fake `BaseChatModelAdapter` 
 - 按 Completion ID 聚合多个 assistant Message 的文本增量。
 - 按 Tool Call `index` 聚合分片的名称和 arguments。
 - `finish_reason=tool_calls` 不会结束整个 Agent Loop。
-- `harness.message.persisted` 会把临时 assistant/tool 展示替换为正式 Message。
+- `agent.message.persisted` 会把临时 assistant/tool 展示替换为正式 Message。
 - Tool 卡片正确显示 started、completed 和 failed。
 - 按事件 ID 去重。
 - 页面刷新后使用保存的游标恢复。
 - Agent Loop 完成和 `[DONE]` 后用正式 Message 同步全部临时展示。
-- `harness.stream.reset` 后重新同步。
+- `agent.stream.reset` 后重新同步。
 - 错误状态可见且输入框恢复可用。
 
 ### 17.3 端到端验收
@@ -1244,7 +1244,7 @@ LLM 测试使用 Fake Streaming `BaseChatModel` 和 Fake `BaseChatModelAdapter` 
 6. 第二轮模型开始流式产生最终 assistant 文本。
 7. 接收前若干个 chunk 后刷新页面。
 8. 从最后 Redis 事件 ID 继续，且不重复 Tool 调用。
-9. 收到 `harness.loop.completed` 和唯一的 `[DONE]`。
+9. 收到 `agent.loop.completed` 和唯一的 `[DONE]`。
 10. 再次刷新。
 11. 从 PostgreSQL 按顺序加载且只加载一组 user → assistant(tool_calls) → tool → final assistant Message。
 
@@ -1287,7 +1287,7 @@ PostgreSQL Enum、JSONB、约束、行锁和并发必须在真实 PostgreSQL 上
 - FastAPI 以单实例、单 Uvicorn worker 运行。
 - 不存在独立的执行表、执行 API 或前端执行模型。
 - SSE 事件来自 Redis Stream，而不是直接绑在 LLM HTTP 响应上。
-- AI Message SSE `data` 使用标准 `chat.completion.chunk`，Tool 和 Agent Loop 生命周期使用 `harness.*` 事件。
+- AI Message SSE `data` 使用标准 `chat.completion.chunk`，Tool 和 Agent Loop 生命周期使用 `agent.*` 事件。
 - 流式增量不作为 Message 写入 PostgreSQL；每个完整 assistant/tool Message 按 `sequence_no` 持久化。
 - 刷新页面后可以从最后事件 ID 继续接收。
 - 最终 assistant Message 和 Conversation 的 `agent_status` 原子进入 PostgreSQL；致命失败时保留此前完成的 assistant/tool Message。
@@ -1314,9 +1314,9 @@ P02 必须通过最小可运行 Spike 和共享 fixtures 明确以下契约，�
 
 - Conversation/Message 列表、详情、分页和错误响应的完整 JSON。
 - 相同 `client_message_id` 的幂等重放状态码和响应体。
-- `harness.message.persisted.data` 的 assistant/tool 判别联合结构。
+- `agent.message.persisted.data` 的 assistant/tool 判别联合结构。
 - `[DONE]` 是否以及如何作为带 Redis Stream ID 的事件保存。
-- `harness.stream.reset.reason` 的稳定枚举。
+- `agent.stream.reset.reason` 的稳定枚举。
 - Completion ID 的生成者及其与 Provider ID、Message ID 的映射。
 - Redis `XADD` 失败时 Agent Loop、PostgreSQL 状态和客户端恢复的降级语义。
 - 锁定版本下 `create_agent.astream()`、多 stream mode、Middleware 和多个 Tool Call 调度的真实行为。

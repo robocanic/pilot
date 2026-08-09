@@ -23,7 +23,7 @@ const emit = defineEmits<{
   <aside class="conversation-sidebar" aria-label="Conversations" data-testid="sidebar">
     <header class="conversation-sidebar__header">
       <div>
-        <p class="conversation-sidebar__product">Cloud Harness</p>
+        <p class="conversation-sidebar__product">Pilot</p>
         <h1>Conversations</h1>
       </div>
       <button

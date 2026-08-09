@@ -2,7 +2,7 @@ import {
   type CompletionId,
   type EntityId,
   type FinishReason,
-  type HarnessEventEnvelope,
+  type AgentEventEnvelope,
   type ParsedStreamEvent,
   type PublicStreamMessage,
   type RedisStreamId,
@@ -101,7 +101,7 @@ export function reduceStreamEvent(
     state = applyChunk(state, event.data);
   } else if (event.kind === "done") {
     if (!state.loopCompleted) {
-      throw new ValidationError("[DONE] arrived before harness.loop.completed");
+      throw new ValidationError("[DONE] arrived before agent.loop.completed");
     }
     state = { ...state, phase: "completed", receivedDone: true };
     effects = [
@@ -112,7 +112,7 @@ export function reduceStreamEvent(
     ];
   } else {
     assertEnvelopeMatchesState(state, event.data);
-    const result = applyHarnessEvent(state, event.data);
+    const result = applyAgentEvent(state, event.data);
     state = result.state;
     effects = result.effects;
   }
@@ -191,17 +191,17 @@ function applyChunk(
   return { ...state, streamingMessages, tools };
 }
 
-function applyHarnessEvent(
+function applyAgentEvent(
   state: ConversationStreamState,
-  event: HarnessEventEnvelope,
+  event: AgentEventEnvelope,
 ): Readonly<{ state: ConversationStreamState; effects: readonly StreamEffect[] }> {
   switch (event.type) {
-    case "harness.loop.started":
+    case "agent.loop.started":
       return {
         state: { ...state, phase: "running", error: null },
         effects: [],
       };
-    case "harness.message.persisted":
+    case "agent.message.persisted":
       if (event.data.message_kind === "assistant") {
         return {
           state: {
@@ -223,7 +223,7 @@ function applyHarnessEvent(
         },
         effects: [{ type: "persist_message", message: event.data.message }],
       };
-    case "harness.tool.started":
+    case "agent.tool.started":
       return {
         state: {
           ...state,
@@ -231,7 +231,7 @@ function applyHarnessEvent(
         },
         effects: [],
       };
-    case "harness.tool.completed":
+    case "agent.tool.completed":
       return {
         state: {
           ...state,
@@ -244,7 +244,7 @@ function applyHarnessEvent(
         },
         effects: [],
       };
-    case "harness.tool.failed":
+    case "agent.tool.failed":
       return {
         state: {
           ...state,
@@ -257,12 +257,12 @@ function applyHarnessEvent(
         },
         effects: [],
       };
-    case "harness.loop.completed":
+    case "agent.loop.completed":
       return {
         state: { ...state, phase: "completing", loopCompleted: true },
         effects: [],
       };
-    case "harness.loop.failed":
+    case "agent.loop.failed":
       return {
         state: {
           ...state,
@@ -276,7 +276,7 @@ function applyHarnessEvent(
           { type: "close_stream" },
         ],
       };
-    case "harness.stream.reset":
+    case "agent.stream.reset":
       return applyReset(state, event.data.reason);
   }
 }
@@ -340,12 +340,12 @@ function updateTool(
 
 function assertEnvelopeMatchesState(
   state: ConversationStreamState,
-  event: HarnessEventEnvelope,
+  event: AgentEventEnvelope,
 ): void {
   if (
     event.conversation_id !== state.conversationId ||
     event.request_message_id !== state.requestMessageId
   ) {
-    throw new ValidationError("harness event does not belong to the active agent loop");
+    throw new ValidationError("agent event does not belong to the active agent loop");
   }
 }

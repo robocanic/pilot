@@ -1,14 +1,14 @@
 """Public API and transport schemas."""
 
 from backend.app.schemas.sse import (
+    AgentEventEnvelope,
+    AgentEventType,
     ChatCompletionChoice,
     ChatCompletionDelta,
     ChunkToolCall,
     ChunkToolFunction,
     DoneFrame,
     FinishReason,
-    HarnessEventEnvelope,
-    HarnessEventType,
     LoopCompletedData,
     LoopFailedData,
     LoopStartedData,
@@ -32,8 +32,8 @@ __all__ = [
     "ChunkToolFunction",
     "DoneFrame",
     "FinishReason",
-    "HarnessEventEnvelope",
-    "HarnessEventType",
+    "AgentEventEnvelope",
+    "AgentEventType",
     "LoopCompletedData",
     "LoopFailedData",
     "LoopStartedData",

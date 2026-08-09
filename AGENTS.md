@@ -1,4 +1,4 @@
-# Cloud Harness 仓库协作规范
+# Pilot 仓库协作规范
 
 本文件作用于整个仓库。“必须”“不得”和“红线”均为强制约束。
 
@@ -6,7 +6,7 @@
 
 ### 当前范围
 
-- 项目是通用 Cloud Harness，当前实施 Phase 1 对话脚手架。
+- 项目是通用 Pilot，当前实施 Phase 1 对话脚手架。
 - Phase 1 只交付左侧对话列表、中间消息流和输入框，不渲染右侧待办/产物面板。
 - 产品与架构以 `SPEC.md` 为准；实施顺序、文件所有权和验收以 `plans/phase1/00-overview.md` 及当前 Plan 为准。
 - 开始 Plan 前必须阅读本文件、完整 `SPEC.md`、总览、当前 Plan 和前置 Plan 交接。发生冲突时停止并报告，不得局部创造第二套协议。
@@ -65,13 +65,13 @@
 - 标准 Agent 使用 `langchain.agents.create_agent`，Phase 1 不手写 `StateGraph`、不启用 Checkpointer。
 - Tool 参数使用 Pydantic 校验；一个 assistant Message 的多个 Tool Call 顺序执行，并各自产生唯一 tool Message。
 - 完整 assistant/tool Message 按 `sequence_no` 写 PostgreSQL；流式 delta 只进入 Redis。
-- AI delta 遵循 OpenAI `chat.completion.chunk`；生命周期使用 `harness.*`。Redis Stream ID 与 Completion ID 不得混用。
+- AI delta 遵循 OpenAI `chat.completion.chunk`；生命周期使用 `agent.*`。Redis Stream ID 与 Completion ID 不得混用。
 - Provider 私有 reasoning、continuation state、密钥和原始错误不得进入 API、SSE、日志或前端。
 
 ### 错误、安全与验证
 
 - 禁止空 `except`、吞异常和返回成功。边界错误必须转换为稳定、脱敏的应用错误并保留异常链。
-- Runner 必须把未捕获 Agent 异常转换为 `harness.loop.failed`，更新 Conversation 为 `failed`，保留此前完整 Message。
+- Runner 必须把未捕获 Agent 异常转换为 `agent.loop.failed`，更新 Conversation 为 `failed`，保留此前完整 Message。
 - 禁止 `eval` / `exec`、不受控动态 import、任意路径或命令执行。命令/代码执行只能在后续 OpenSandbox 隔离环境中实现。
 - Secret 只来自 Settings/部署 secret；日志不得包含密钥、Authorization、完整消息、敏感 Tool 输出或 `provider_state`。
 - `backend/app/**` 不得包含仅由测试使用的导出、分支或清单；测试辅助代码放在 `backend/tests/**`。

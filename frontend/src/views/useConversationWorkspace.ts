@@ -126,7 +126,7 @@ export function useConversationWorkspace(
         await router.replace(conversationPath(recent.id));
       }
     } catch (error: unknown) {
-      actionError.value = describeError(error, "Unable to open Cloud Harness.");
+      actionError.value = describeError(error, "Unable to open Pilot.");
     }
   }
 

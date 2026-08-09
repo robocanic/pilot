@@ -86,7 +86,7 @@ def test_settings_reject_a_synchronous_database_driver(
 ) -> None:
     database = valid_config["database"]
     assert isinstance(database, dict)
-    database["url"] = "postgresql://harness:harness@127.0.0.1:5432/cloud_harness_test"
+    database["url"] = "postgresql://pilot:pilot@127.0.0.1:5432/pilot_test"
 
     with pytest.raises(ValidationError, match="postgresql\\+asyncpg"):
         Settings(**valid_config)

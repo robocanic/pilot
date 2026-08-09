@@ -13,13 +13,13 @@ import {
   useMessageStore,
   useSessionStore,
 } from "@/stores";
-import type { HarnessEventType, IncomingSseEvent } from "@/types";
+import type { AgentEventType, IncomingSseEvent } from "@/types";
 
 export class FakeEventSourceConnection extends BaseEventSourceConnection {
   readonly #openListeners = new Set<() => void>();
   readonly #errorListeners = new Set<() => void>();
   readonly #messageListeners = new Map<
-    "message" | HarnessEventType,
+    "message" | AgentEventType,
     Set<(event: EventSourceMessage) => void>
   >();
   public closed = false;
@@ -35,7 +35,7 @@ export class FakeEventSourceConnection extends BaseEventSourceConnection {
   }
 
   public override onMessage(
-    type: "message" | HarnessEventType,
+    type: "message" | AgentEventType,
     listener: (event: EventSourceMessage) => void,
   ): () => void {
     const listeners = this.#messageListeners.get(type) ?? new Set();

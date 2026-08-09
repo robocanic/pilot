@@ -27,7 +27,7 @@ import type {
 } from "./stream-reducer";
 
 const SNAPSHOT_SCHEMA_VERSION = 1;
-const SNAPSHOT_PREFIX = "cloud-harness:stream:v1";
+const SNAPSHOT_PREFIX = "pilot:stream:v1";
 
 export abstract class BaseSnapshotStorage {
   public abstract get(key: string): string | null;

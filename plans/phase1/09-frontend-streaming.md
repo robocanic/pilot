@@ -33,8 +33,8 @@
 - 按 Tool Call `index` 聚合分片参数。
 - 按 Redis SSE ID 去重。
 - 刷新页面后从 sessionStorage 恢复本轮临时状态，并从最后游标之后续接。
-- `harness.message.persisted` 到达后，将临时展示与正式 Message 合并。
-- `harness.stream.reset` 后回到 PostgreSQL HTTP 事实来源。
+- `agent.message.persisted` 到达后，将临时展示与正式 Message 合并。
+- `agent.stream.reset` 后回到 PostgreSQL HTTP 事实来源。
 
 本 Plan 不渲染页面，不直接依赖 Element-Plus-X 请求 Hook。
 
@@ -57,12 +57,12 @@
 
 - 默认 `message` 事件的 `data` 是标准 `chat.completion.chunk`，或终止标记 `[DONE]`。
 - JSON chunk 内的 `id` 是 Completion ID；`event.lastEventId` 是 Redis Cursor，必须分别保存。
-- Harness 事件使用 `event: harness.*` 和 `schema_version=1` 信封。
+- Agent 事件使用 `event: agent.*` 和 `schema_version=1` 信封。
 - `finish_reason=tool_calls` 只结束当前模型调用，不结束 Agent Loop。
-- 只有 `harness.loop.completed` 加随后唯一 `[DONE]` 表示成功完成。
-- `harness.message.persisted` 用冻结字段关联 Completion ID 或 Tool Call ID，并携带正式 Message。
-- `harness.tool.started/completed/failed` 只更新 Tool 展示状态。
-- `harness.stream.reset` 要求关闭流、丢弃不可信临时态、重新通过 HTTP 同步。
+- 只有 `agent.loop.completed` 加随后唯一 `[DONE]` 表示成功完成。
+- `agent.message.persisted` 用冻结字段关联 Completion ID 或 Tool Call ID，并携带正式 Message。
+- `agent.tool.started/completed/failed` 只更新 Tool 展示状态。
+- `agent.stream.reset` 要求关闭流、丢弃不可信临时态、重新通过 HTTP 同步。
 - 每处理一个有效业务事件后，原子更新当前内存状态与 sessionStorage 快照。
 - sessionStorage Key 至少包含 `user_id + conversation_id`；快照必须包含：
   - `schema_version`
@@ -120,7 +120,7 @@
    - 多个模型调用产生多个 streaming assistant，不得覆盖。
    - `[DONE]` 在 JSON parse 之前分支处理。
 5. **实现持久化消息合并**
-   - `harness.message.persisted` 只用冻结关联字段匹配临时项。
+   - `agent.message.persisted` 只用冻结关联字段匹配临时项。
    - 正式 Message 替换或合并临时展示，不创建重复项。
 6. **实现 Store 编排**
    - 发送成功后立即放入正式 user Message，重置游标至 `0-0`，连接 `events_url`。
@@ -246,7 +246,7 @@ pnpm --dir frontend build
   `string`。
 - Snapshot：`StreamSnapshotRepository` 通过 `BaseSnapshotStorage` 注入；生产使用
   `SessionSnapshotStorage`。Key 为
-  `cloud-harness:stream:v1:{user_id}:{conversation_id}`。
+  `pilot:stream:v1:{user_id}:{conversation_id}`。
 - Snapshot schema_version 为 1，包含 `conversation_id`、`request_message_id`、
   `last_event_id`、`seen_event_ids`、全部 `streaming_messages`、Tool 展示状态、
   `phase`、`error`、`loop_completed` 和 `received_done`。版本、结构或 request
@@ -275,7 +275,7 @@ EventSource、HTTP transport、snapshot storage 也全部只位于测试目录�
   Tool name/arguments 分片、`finish_reason=tool_calls`、assistant/tool persisted 合并、
   Tool started/completed/failed、Redis ID 去重、snapshot 恢复/失效、Fake EventSource
   单步/checkpoint/重复/error、`loop.failed`、reset、`loop.completed → [DONE]`。
-- `harness.loop.completed` 只标记 `completing`；随后 `[DONE]` 才执行一次 HTTP Message
+- `agent.loop.completed` 只标记 `completing`；随后 `[DONE]` 才执行一次 HTTP Message
   重载、关闭连接和清理 snapshot，避免重复同步。
 - reset 和损坏事件会关闭流、清空不可信临时态、删除 snapshot 并通过 HTTP 重载；
   网络 error 交给原生 EventSource 重连，不使用固定 timer。

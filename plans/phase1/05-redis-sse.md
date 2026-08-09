@@ -7,7 +7,7 @@
   - Plan 01 与 Plan 02 已完成，Redis 配置、`BaseAgentEventSink`、公开 SSE Schema 和 golden fixtures 已冻结。
   - 基础后端工程、异步 Redis 客户端和测试配置已经可用。
   - P02 已冻结 `BaseConversationStreamAccess`；本 Plan 使用 Fake 实现按 `conversation_id + user_id` 校验归属并读取 `agent_status`，不等待 P03/P04。
-  - `OpenAIChatCompletionChunk`、`HarnessEventEnvelope` 及共享 SSE fixtures 已由契约负责人冻结。
+  - `OpenAIChatCompletionChunk`、`AgentEventEnvelope` 及共享 SSE fixtures 已由契约负责人冻结。
 - **可并行项**：
   - 可与 Agent、Provider、Tool 执行实现并行；本 Plan 使用 Fake Event Producer，不等待真实 Agent。
   - 可与 Plan 09、Plan 10 并行；双方只共享只读契约和 fixtures。
@@ -39,19 +39,19 @@
 - Redis Key：`conversation:{conversation_id}:events`。
 - Redis Stream ID 直接作为 SSE `id`；必须按 `<milliseconds>-<sequence>` 两段整数比较，禁止字符串字典序比较。
 - Redis Entry 至少包含：
-  - `event`：空字符串表示 EventSource 默认 `message`；否则为 `harness.*`。
+  - `event`：空字符串表示 EventSource 默认 `message`；否则为 `agent.*`。
   - `data`：已经通过冻结 Schema 校验的 UTF-8 JSON，或终止标记 `[DONE]`。
 - 默认 `message` 的 JSON `data` 是标准 `chat.completion.chunk`；JSON 内 `id` 是 Completion ID，与 SSE `id` 无关。
-- Harness 事件使用 `event: harness.*` 和 `HarnessEventEnvelope(schema_version=1, ...)`。
+- Agent 事件使用 `event: agent.*` 和 `AgentEventEnvelope(schema_version=1, ...)`。
 - 支持事件：
-  - `harness.loop.started`
-  - `harness.message.persisted`
-  - `harness.tool.started`
-  - `harness.tool.completed`
-  - `harness.tool.failed`
-  - `harness.loop.completed`
-  - `harness.loop.failed`
-  - `harness.stream.reset`
+  - `agent.loop.started`
+  - `agent.message.persisted`
+  - `agent.tool.started`
+  - `agent.tool.completed`
+  - `agent.tool.failed`
+  - `agent.loop.completed`
+  - `agent.loop.failed`
+  - `agent.stream.reset`
 - 一个成功 Agent Loop 只产生一次 `data: [DONE]`；中间 `finish_reason=tool_calls` 不产生 `[DONE]`。
 - 游标来源为查询参数 `after` 和请求头 `Last-Event-ID`：
   - 两者均合法时选择更新者。
@@ -63,7 +63,7 @@
 - XREAD 阻塞时间必须短于 heartbeat 周期；空闲输出 `: ping` comment。
 - 在读取 Redis 前必须先完成用户归属校验。
 - Conversation 已不为 `running` 且事件已消费完时正常关闭。
-- 游标早于最早可用事件、运行期间 Stream 丢失，或终态 Conversation 的 Stream 不存在时，发送一次 `harness.stream.reset` 后关闭。
+- 游标早于最早可用事件、运行期间 Stream 丢失，或终态 Conversation 的 Stream 不存在时，发送一次 `agent.stream.reset` 后关闭。
 - 共享 fixtures 位于契约 Plan 指定的 `contracts/phase1/` 下。本 Plan 只能读取，不能复制出另一套或改写。
 
 如果上述任一 Schema 或 fixture 缺失、相互冲突，停止实现对应部分并向契约负责人提交阻塞项；不得创造第二套临时协议。
@@ -84,7 +84,7 @@
 4. Redis Stream ID 值对象或集中式解析/比较函数。
 5. SSE wire serializer：
    - 默认 message 不写 `event:`。
-   - Harness event 显式写 `event:`。
+   - Agent event 显式写 `event:`。
    - 每条数据正确写 `id:`、`data:` 和空行。
    - heartbeat 不携带业务事件 ID。
 6. `GET /api/v1/conversations/{id}/events` 的独立 APIRouter，可供应用总路由接入。
@@ -175,7 +175,7 @@ uv run pytest backend/tests
 - [x] SSE 事件来自 Redis Stream，不绑定事件生产请求。
 - [x] 刷新/重连可以从最后事件 ID 之后恢复。
 - [x] 客户端断开不会取消生产者。
-- [x] 默认 message 和 `harness.*` wire 格式符合冻结契约。
+- [x] 默认 message 和 `agent.*` wire 格式符合冻结契约。
 - [x] Redis Cursor 与 Completion ID 始终独立。
 - [x] TTL、MAXLEN、heartbeat 和 reset 行为均有真实 Redis 测试。
 - [x] SSE data 不包含 `provider_state`、Secret、DSN 或内部堆栈。
@@ -203,7 +203,7 @@ uv run pytest backend/tests
 
 - `RedisAgentEventSink(redis, conversation_id=..., event_ttl_seconds=...,
   stream_maxlen=...)` 是 conversation-scoped 的 P02 `BaseAgentEventSink` 实现，也是生产
-  代码中唯一调用 `XADD` 的位置。`append()` 返回 Redis Stream ID；Harness envelope 的
+  代码中唯一调用 `XADD` 的位置。`append()` 返回 Redis Stream ID；Agent envelope 的
   `conversation_id` 必须与 sink scope 一致。
 - `ConversationEventStore` 提供 `read_after()`、`clear()`、`refresh_ttl()`、
   `exists()` 和 `first_id()`。注入的 redis-py client 必须使用
@@ -258,7 +258,7 @@ uv run mypy backend/app/services backend/app/api/v1
 
 - reset 是 Redis Stream 已不可读时的合成事件，使用合法游标 `0-0` 作为一次性 SSE ID；
   客户端收到后立即关闭并回到 HTTP/PG，不继续使用该游标。
-- 冻结 `HarnessEventEnvelope` 要求 `request_message_id`，而 P02
+- 冻结 `AgentEventEnvelope` 要求 `request_message_id`，而 P02
   `ConversationStreamState.request_message_id` 可空。没有任何历史 request 的新建 idle
   Conversation 无法构造合法 reset，因此直接关闭；有过 Agent Loop 的终态/缺流状态必须
   由最终 Conversation Reader 提供最近的 request Message ID。
@@ -274,9 +274,9 @@ uv run mypy backend/app/services backend/app/api/v1
   EOF：`ConversationEventStore.last_entries()` 通过 `XREVRANGE` 查询并校验最新两条
   记录，按时间顺序返回给 Streaming Service 判断终态。
 - 成功终态只接受 PostgreSQL `idle` 且 Redis 尾部严格为
-  `harness.loop.completed → [DONE]`；失败终态只接受 PostgreSQL `failed` 且 Redis
-  最后一条为 `harness.loop.failed`。其他已有 Stream 的终态尾部统一发送一次
-  `harness.stream.reset(reason=terminal_stream_missing)` 后关闭。
+  `agent.loop.completed → [DONE]`；失败终态只接受 PostgreSQL `failed` 且 Redis
+  最后一条为 `agent.loop.failed`。其他已有 Stream 的终态尾部统一发送一次
+  `agent.stream.reset(reason=terminal_stream_missing)` 后关闭。
 - `[DONE]` 在读取时先暂存，待 PostgreSQL 终态与 Redis 成功尾部均确认后才写入 SSE；
   这避免非法或残缺尾部先让客户端结束、导致后续 reset 无法消费。失败路径仍不发送
   `[DONE]`。

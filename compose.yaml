@@ -1,16 +1,16 @@
-name: cloud-harness
+name: pilot
 
 services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-cloud_harness}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-harness}
-      POSTGRES_USER: ${POSTGRES_USER:-harness}
+      POSTGRES_DB: ${POSTGRES_DB:-pilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pilot}
+      POSTGRES_USER: ${POSTGRES_USER:-pilot}
     ports:
       - "5432:5432"
     volumes:
-      - cloud_harness_postgres_data:/var/lib/postgresql/data
+      - pilot_postgres_data:/var/lib/postgresql/data
     healthcheck:
       test:
         [
@@ -29,7 +29,7 @@ services:
     ports:
       - "6379:6379"
     volumes:
-      - cloud_harness_redis_data:/data
+      - pilot_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -48,7 +48,7 @@ services:
     image: pilot-phase1:${PILOT_IMAGE_TAG:-local}
     environment:
       PILOT_APPLICATION__BASE_URL: http://localhost:${PILOT_APP_PORT:-8000}
-      PILOT_DATABASE__URL: postgresql+asyncpg://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD:-harness}@postgres:5432/${POSTGRES_DB:-cloud_harness}
+      PILOT_DATABASE__URL: postgresql+asyncpg://${POSTGRES_USER:-pilot}:${POSTGRES_PASSWORD:-pilot}@postgres:5432/${POSTGRES_DB:-pilot}
       PILOT_LLM__API_KEY: ${PILOT_LLM__API_KEY:-replace-with-provider-api-key}
       PILOT_REDIS__URL: redis://redis:6379/0
     command:
@@ -82,5 +82,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  cloud_harness_postgres_data:
-  cloud_harness_redis_data:
+  pilot_postgres_data:
+  pilot_redis_data:

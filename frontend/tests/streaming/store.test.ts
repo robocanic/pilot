@@ -18,9 +18,9 @@ import {
   createFakeStoreHarness,
 } from "./fakes";
 import {
-  derivedHarnessEvent,
+  derivedAgentEvent,
   goldenDefaultEvent,
-  goldenHarnessEvent,
+  goldenAgentEvent,
   loadHttpGolden,
 } from "./fixtures";
 
@@ -69,7 +69,7 @@ describe("conversation stream store orchestration", () => {
     store.start(userId, conversationId, requestMessageId, eventsUrl, fixture.runtime);
     const connection = fixture.factory.latest();
     connection.dispatch(goldenDefaultEvent("1-0", "text_chunk"));
-    connection.dispatch(goldenHarnessEvent("2-0", "stream_reset"));
+    connection.dispatch(goldenAgentEvent("2-0", "stream_reset"));
     await flushPromises();
 
     expect(connection.closed).toBe(true);
@@ -92,7 +92,7 @@ describe("conversation stream store orchestration", () => {
     const connection = fixture.factory.latest();
 
     connection.dispatch(
-      derivedHarnessEvent("1-0", "harness.loop.completed", {
+      derivedAgentEvent("1-0", "agent.loop.completed", {
         final_message_id: "457",
       }),
     );

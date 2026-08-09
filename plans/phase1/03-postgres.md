@@ -476,14 +476,14 @@ MessageRepository
 
 ```text
 docker compose up -d postgres
-docker compose exec -T postgres createdb -U harness cloud_harness_test
+docker compose exec -T postgres createdb -U pilot pilot_test
 ```
 
 实际执行：
 
 ```text
 $env:PILOT_DATABASE__URL =
-  "postgresql+asyncpg://harness:harness@127.0.0.1:5432/cloud_harness_test"
+  "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
 uv run alembic upgrade head
 # upgrade -> 20260726_0001
 
@@ -512,7 +512,7 @@ uv run pytest -q
 # 117 passed
 ```
 
-集成测试只使用 `cloud_harness_test`，每个测试前仅清空该测试库的三张业务表；没有删除数据库、
+集成测试只使用 `pilot_test`，每个测试前仅清空该测试库的三张业务表；没有删除数据库、
 Compose volume 或非测试数据。测试覆盖真实 native Enum、JSONB、timestamptz、ALWAYS
 Identity、catalog 索引/约束、角色组合、partial unique、软删除、租户隔离、幂等初始化、
 sequence 与 User→Conversation 行锁并发。
@@ -520,12 +520,12 @@ sequence 与 User→Conversation 行锁并发。
 主 Agent 验收时进一步收紧了数据库 CHECK：`tool_calls` 非空时不仅必须是 JSON array，
 还必须至少包含一个元素，防止绕过 DTO 写入
 `assistant(content=NULL, tool_calls=[])`。修改后的初始 revision 已在显式
-`cloud_harness_test` URL 上重新执行 `downgrade base → upgrade head`，P03 unit 5 项与真实
+`pilot_test` URL 上重新执行 `downgrade base → upgrade head`，P03 unit 5 项与真实
 PostgreSQL integration 11 项继续通过。
 
-主验收首次手动重放 migration 时曾漏设测试 URL，误对本地 `cloud_harness` 开发库执行
+主验收首次手动重放 migration 时曾漏设测试 URL，误对本地 `pilot` 开发库执行
 `downgrade base`，随后立即 `upgrade head` 恢复 schema；该次操作可能清除了开发库三张业务
-表的原有数据。此后迁移命令均显式设置 `PILOT_DATABASE__URL=.../cloud_harness_test`。
+表的原有数据。此后迁移命令均显式设置 `PILOT_DATABASE__URL=.../pilot_test`。
 
 ### 文件与风险
 

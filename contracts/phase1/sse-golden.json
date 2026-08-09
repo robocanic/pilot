@@ -1,6 +1,6 @@
 {
   "text_chunk": {
-    "id": "chatcmpl_harness_01",
+    "id": "chatcmpl_agent_01",
     "object": "chat.completion.chunk",
     "created": 1784971200,
     "model": "scripted-test-model",
@@ -16,7 +16,7 @@
     ]
   },
   "tool_chunk": {
-    "id": "chatcmpl_harness_01",
+    "id": "chatcmpl_agent_01",
     "object": "chat.completion.chunk",
     "created": 1784971200,
     "model": "scripted-test-model",
@@ -44,11 +44,11 @@
     "schema_version": 1,
     "conversation_id": "123",
     "request_message_id": "456",
-    "type": "harness.message.persisted",
+    "type": "agent.message.persisted",
     "created_at": "2026-07-25T12:00:01Z",
     "data": {
       "message_kind": "assistant",
-      "completion_id": "chatcmpl_harness_01",
+      "completion_id": "chatcmpl_agent_01",
       "tool_call_id": null,
       "message": {
         "id": "457",
@@ -75,7 +75,7 @@
     "schema_version": 1,
     "conversation_id": "123",
     "request_message_id": "456",
-    "type": "harness.message.persisted",
+    "type": "agent.message.persisted",
     "created_at": "2026-07-25T12:00:02Z",
     "data": {
       "message_kind": "tool",
@@ -97,7 +97,7 @@
     "schema_version": 1,
     "conversation_id": "123",
     "request_message_id": "456",
-    "type": "harness.stream.reset",
+    "type": "agent.stream.reset",
     "created_at": "2026-07-25T12:00:03Z",
     "data": {
       "reason": "cursor_expired"

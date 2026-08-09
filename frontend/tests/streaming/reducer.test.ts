@@ -12,10 +12,10 @@ import {
 
 import {
   derivedChunkEvent,
-  derivedHarnessEvent,
+  derivedAgentEvent,
   derivedToolChunkEvent,
   goldenDefaultEvent,
-  goldenHarnessEvent,
+  goldenAgentEvent,
 } from "./fixtures";
 
 function initialState() {
@@ -96,12 +96,12 @@ describe("conversation stream reducer", () => {
     ).state;
     const assistant = reduceStreamEvent(
       state,
-      parseIncomingSseEvent(goldenHarnessEvent("2-0", "assistant_persisted")),
+      parseIncomingSseEvent(goldenAgentEvent("2-0", "assistant_persisted")),
     );
     state = assistant.state;
     const tool = reduceStreamEvent(
       state,
-      parseIncomingSseEvent(goldenHarnessEvent("3-0", "tool_persisted")),
+      parseIncomingSseEvent(goldenAgentEvent("3-0", "tool_persisted")),
     );
 
     expect(state.streamingMessages).toHaveLength(0);
@@ -112,19 +112,19 @@ describe("conversation stream reducer", () => {
 
   it("tracks tool started, completed, and failed states idempotently", () => {
     const started = parseIncomingSseEvent(
-      derivedHarnessEvent("1-0", "harness.tool.started", {
+      derivedAgentEvent("1-0", "agent.tool.started", {
         tool_call_id: "call_slow",
         name: "slow_tool",
       }),
     );
     const completed = parseIncomingSseEvent(
-      derivedHarnessEvent("2-0", "harness.tool.completed", {
+      derivedAgentEvent("2-0", "agent.tool.completed", {
         tool_call_id: "call_slow",
         message_id: "458",
       }),
     );
     const failed = parseIncomingSseEvent(
-      derivedHarnessEvent("3-0", "harness.tool.failed", {
+      derivedAgentEvent("3-0", "agent.tool.failed", {
         tool_call_id: "call_other",
         message_id: "459",
         code: "tool_timeout",
@@ -146,7 +146,7 @@ describe("conversation stream reducer", () => {
 
   it("only completes after loop.completed followed by the shared [DONE] frame", () => {
     const completed = parseIncomingSseEvent(
-      derivedHarnessEvent("1-0", "harness.loop.completed", {
+      derivedAgentEvent("1-0", "agent.loop.completed", {
         final_message_id: "457",
       }),
     );
@@ -172,7 +172,7 @@ describe("conversation stream reducer", () => {
     ).state;
     const reset = reduceStreamEvent(
       state,
-      parseIncomingSseEvent(goldenHarnessEvent("2-0", "stream_reset")),
+      parseIncomingSseEvent(goldenAgentEvent("2-0", "stream_reset")),
     );
     state = reset.state;
 
@@ -189,7 +189,7 @@ describe("conversation stream reducer", () => {
     const failed = reduceStreamEvent(
       initialState(),
       parseIncomingSseEvent(
-        derivedHarnessEvent("1-0", "harness.loop.failed", {
+        derivedAgentEvent("1-0", "agent.loop.failed", {
           code: "provider_unavailable",
           message: "The model provider is unavailable.",
         }),

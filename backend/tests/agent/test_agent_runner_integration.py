@@ -14,7 +14,7 @@ from backend.app.agent import (
     BaseMessagePersistence,
     BaseToolExecutor,
     CompatibilityProfile,
-    OutboundHarnessEvent,
+    OutboundAgentEvent,
     OutboundStreamEvent,
     PersistedMessage,
     ProviderConfig,
@@ -35,7 +35,7 @@ from backend.app.db import (
     UserRepository,
     session_scope,
 )
-from backend.app.schemas import HarnessEventType
+from backend.app.schemas import AgentEventType
 from backend.tests.agent.fixtures.contract_trace import SequenceCompletionIdFactory
 from backend.tests.fakes.llm import (
     FakeChatModelAdapter,
@@ -216,10 +216,10 @@ async def load_loop_state(
     return conversation.agent_status.value, tuple(messages)
 
 
-def harness_types(sink: RecordingEventSink) -> tuple[HarnessEventType, ...]:
-    types: list[HarnessEventType] = []
+def agent_types(sink: RecordingEventSink) -> tuple[AgentEventType, ...]:
+    types: list[AgentEventType] = []
     for event in sink.events:
-        if isinstance(event.root, OutboundHarnessEvent):
+        if isinstance(event.root, OutboundAgentEvent):
             types.append(event.root.data.type)
     return tuple(types)
 
@@ -273,14 +273,14 @@ async def test_runner_persists_complete_tool_loop_in_order(
     assert [message.sequence_no for message in messages] == [1, 2, 3, 4]
     assert trace.entries == ["echo:hello"]
     assert model.call_count == 2
-    assert harness_types(sink) == (
-        HarnessEventType.LOOP_STARTED,
-        HarnessEventType.MESSAGE_PERSISTED,
-        HarnessEventType.TOOL_STARTED,
-        HarnessEventType.MESSAGE_PERSISTED,
-        HarnessEventType.TOOL_COMPLETED,
-        HarnessEventType.MESSAGE_PERSISTED,
-        HarnessEventType.LOOP_COMPLETED,
+    assert agent_types(sink) == (
+        AgentEventType.LOOP_STARTED,
+        AgentEventType.MESSAGE_PERSISTED,
+        AgentEventType.TOOL_STARTED,
+        AgentEventType.MESSAGE_PERSISTED,
+        AgentEventType.TOOL_COMPLETED,
+        AgentEventType.MESSAGE_PERSISTED,
+        AgentEventType.LOOP_COMPLETED,
     )
     assert sink.events[-1].root.kind == "done"
     streamed_text = [
@@ -386,16 +386,16 @@ async def test_multiple_tools_wait_for_previous_index_to_finish(
     tool_lifecycle = [
         (event.root.data.type, getattr(event.root.data.data, "tool_call_id", None))
         for event in sink.events
-        if isinstance(event.root, OutboundHarnessEvent)
+        if isinstance(event.root, OutboundAgentEvent)
         and event.root.data.type
         in {
-            HarnessEventType.TOOL_STARTED,
-            HarnessEventType.TOOL_COMPLETED,
+            AgentEventType.TOOL_STARTED,
+            AgentEventType.TOOL_COMPLETED,
         }
     ]
     assert tool_lifecycle == [
-        (HarnessEventType.TOOL_STARTED, "call-slow"),
-        (HarnessEventType.TOOL_COMPLETED, "call-slow"),
-        (HarnessEventType.TOOL_STARTED, "call-fast"),
-        (HarnessEventType.TOOL_COMPLETED, "call-fast"),
+        (AgentEventType.TOOL_STARTED, "call-slow"),
+        (AgentEventType.TOOL_COMPLETED, "call-slow"),
+        (AgentEventType.TOOL_STARTED, "call-fast"),
+        (AgentEventType.TOOL_COMPLETED, "call-fast"),
     ]

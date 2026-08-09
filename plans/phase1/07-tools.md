@@ -128,7 +128,7 @@ Coordinator 只协调执行，不写 PostgreSQL、不发布 Redis/SSE，也不�
 
 - 不实现 Message Persistence Middleware 或 Agent Runner。
 - 不连接 PostgreSQL、Redis 或真实外部服务。
-- 不发布 `harness.*` 事件；生命周期事件由 Plan 08 Middleware 产生。
+- 不发布 `agent.*` 事件；生命周期事件由 Plan 08 Middleware 产生。
 - 不实现 HTTP API、Permission Mode、用户审批或 Hook 插件系统。
 - 不注册待办、产物、OpenSandbox、文件、命令或代码执行 Tool。
 - 不添加 S3/OpenSandbox SDK。

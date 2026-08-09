@@ -27,7 +27,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 DEFAULT_TEST_DATABASE_URL = (
-    "postgresql+asyncpg://harness:harness@127.0.0.1:5432/cloud_harness_test"
+    "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
 )
 
 

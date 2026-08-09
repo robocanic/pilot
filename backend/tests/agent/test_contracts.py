@@ -20,8 +20,8 @@ from backend.app.agent import (
     PersistedMessage,
 )
 from backend.app.schemas import (
+    AgentEventEnvelope,
     DoneFrame,
-    HarnessEventEnvelope,
     OpenAIChatCompletionChunk,
     StreamResetReason,
 )
@@ -98,9 +98,9 @@ def test_sse_golden_fixtures_validate_and_hide_private_state() -> None:
     fixture = load_json_fixture("sse-golden.json")
     OpenAIChatCompletionChunk.model_validate(fixture["text_chunk"])
     OpenAIChatCompletionChunk.model_validate(fixture["tool_chunk"])
-    HarnessEventEnvelope.model_validate(fixture["assistant_persisted"])
-    HarnessEventEnvelope.model_validate(fixture["tool_persisted"])
-    reset = HarnessEventEnvelope.model_validate(fixture["stream_reset"])
+    AgentEventEnvelope.model_validate(fixture["assistant_persisted"])
+    AgentEventEnvelope.model_validate(fixture["tool_persisted"])
+    reset = AgentEventEnvelope.model_validate(fixture["stream_reset"])
     assert reset.data.reason is StreamResetReason.CURSOR_EXPIRED
     DoneFrame.model_validate(fixture["done"])
     serialized = (CONTRACTS / "sse-golden.json").read_text(encoding="utf-8")
@@ -165,5 +165,5 @@ async def test_recording_fakes_are_explicit_base_implementations() -> None:
     with pytest.raises(ConnectionError, match="scripted EventSink failure"):
         await failing_sink.append(event)
 
-    completion_ids = SequenceCompletionIdFactory(["chatcmpl_harness_01"])
-    assert completion_ids.create() == "chatcmpl_harness_01"
+    completion_ids = SequenceCompletionIdFactory(["chatcmpl_agent_01"])
+    assert completion_ids.create() == "chatcmpl_agent_01"

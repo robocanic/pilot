@@ -23,9 +23,9 @@ from backend.app.agent import (
     InternalToolFailed,
     InternalToolStarted,
     MessageRole,
+    OutboundAgentEvent,
     OutboundChatCompletion,
     OutboundDone,
-    OutboundHarnessEvent,
     OutboundStreamEvent,
     PersistedMessage,
     ProviderConfig,
@@ -44,13 +44,13 @@ from backend.app.agent.middleware import (
 from backend.app.agent.providers import ProviderConfigurationError
 from backend.app.agent.tools import OrderedToolCoordinator, ToolBatchError
 from backend.app.schemas import (
+    AgentEventEnvelope,
+    AgentEventType,
     ChatCompletionChoice,
     ChatCompletionDelta,
     ChunkToolCall,
     ChunkToolFunction,
     FinishReason,
-    HarnessEventEnvelope,
-    HarnessEventType,
     LoopCompletedData,
     LoopFailedData,
     LoopStartedData,
@@ -235,9 +235,9 @@ class AgentRunner:
                     "The Agent Loop ended without a final assistant message.",
                 )
             await outbound.append(
-                self._harness_event(
+                self._agent_event(
                     context,
-                    HarnessEventType.LOOP_COMPLETED,
+                    AgentEventType.LOOP_COMPLETED,
                     LoopCompletedData(
                         final_message_id=str(persistence.final_message_id)
                     ),
@@ -262,9 +262,9 @@ class AgentRunner:
                     "The Agent fatal boundary could not repair persistence."
                 ) from repair_exc
             await outbound.append(
-                self._harness_event(
+                self._agent_event(
                     context,
-                    HarnessEventType.LOOP_FAILED,
+                    AgentEventType.LOOP_FAILED,
                     LoopFailedData(code=code, message=safe_message),
                 )
             )
@@ -285,9 +285,9 @@ class AgentRunner:
         self,
         context: AgentExecutionContext,
     ) -> OutboundStreamEvent:
-        return self._harness_event(
+        return self._agent_event(
             context,
-            HarnessEventType.LOOP_STARTED,
+            AgentEventType.LOOP_STARTED,
             LoopStartedData(
                 provider=self._provider_config.provider.value,
                 model=self._provider_config.model,
@@ -311,9 +311,9 @@ class AgentRunner:
                     "agent_persisted_message_invalid",
                     "An internal persisted event contained a user message.",
                 )
-            return self._harness_event(
+            return self._agent_event(
                 context,
-                HarnessEventType.MESSAGE_PERSISTED,
+                AgentEventType.MESSAGE_PERSISTED,
                 MessagePersistedData(
                     message_kind=message_kind,
                     completion_id=value.completion_id,
@@ -322,18 +322,18 @@ class AgentRunner:
                 ),
             )
         if isinstance(value, InternalToolStarted):
-            return self._harness_event(
+            return self._agent_event(
                 context,
-                HarnessEventType.TOOL_STARTED,
+                AgentEventType.TOOL_STARTED,
                 ToolStartedData(
                     tool_call_id=value.invocation.tool_call_id,
                     name=value.invocation.name,
                 ),
             )
         if isinstance(value, InternalToolCompleted):
-            return self._harness_event(
+            return self._agent_event(
                 context,
-                HarnessEventType.TOOL_COMPLETED,
+                AgentEventType.TOOL_COMPLETED,
                 ToolCompletedData(
                     tool_call_id=value.invocation.tool_call_id,
                     message_id=str(value.message.id),
@@ -345,9 +345,9 @@ class AgentRunner:
                     "agent_tool_error_code_missing",
                     "A failed Tool result omitted its stable error code.",
                 )
-            return self._harness_event(
+            return self._agent_event(
                 context,
-                HarnessEventType.TOOL_FAILED,
+                AgentEventType.TOOL_FAILED,
                 ToolFailedData(
                     tool_call_id=value.invocation.tool_call_id,
                     message_id=str(value.message.id),
@@ -360,10 +360,10 @@ class AgentRunner:
             "The Agent runtime returned an unknown internal event.",
         )
 
-    def _harness_event(
+    def _agent_event(
         self,
         context: AgentExecutionContext,
-        event_type: HarnessEventType,
+        event_type: AgentEventType,
         data: (
             LoopStartedData
             | MessagePersistedData
@@ -375,8 +375,8 @@ class AgentRunner:
         ),
     ) -> OutboundStreamEvent:
         return OutboundStreamEvent(
-            root=OutboundHarnessEvent(
-                data=HarnessEventEnvelope(
+            root=OutboundAgentEvent(
+                data=AgentEventEnvelope(
                     conversation_id=str(context.conversation_id),
                     request_message_id=str(context.request_message_id),
                     type=event_type,

@@ -185,9 +185,9 @@ uv run pytest
 ### Redis、SSE 与多 Conversation 隔离
 
 - `TaskScopedRedisAgentEventSink` 实现冻结的 `BaseAgentEventSink`。它以
-  `asyncio.current_task()` 为隔离键，要求首个事件为 `harness.loop.started`，从中绑定唯一
+  `asyncio.current_task()` 为隔离键，要求首个事件为 `agent.loop.started`，从中绑定唯一
   Conversation，先清理该 Conversation 的旧 Stream，再委托唯一
-  `RedisAgentEventSink`；Task done callback 删除绑定。后续 Harness Event 若携带其他
+  `RedisAgentEventSink`；Task done callback 删除绑定。后续 Agent Event 若携带其他
   Conversation ID 会 fail closed。
 - 同一共享 Runner 可同时服务不同 Conversation，测试以 `asyncio.Barrier` 同时写两个
   Loop，证明各自 Redis Key 只包含本 Conversation 的 `loop.started` 和 `[DONE]`。
@@ -199,7 +199,7 @@ uv run pytest
   catch-all 前注册，因此 GET 命中 SSE、错误 method 返回统一 `405
   method_not_allowed`。
 - ASGI 级断线测试显式驱动 `receive()` 返回 `http.disconnect`：客户端收到
-  `harness.tool.started` 后断开时，TaskRegistry 仍有活动 Task；释放 Tool/final-text
+  `agent.tool.started` 后断开时，TaskRegistry 仍有活动 Task；释放 Tool/final-text
   barrier 后 Tool 只执行一次，并可从断线前 Redis Stream ID 排他续接到唯一 `[DONE]`。
 
 ### Lifespan 与终态
@@ -224,7 +224,7 @@ uv run pytest
   `tool_started/release_tool`、`final_chunk_started/release_final_chunk`；没有固定
   `sleep`。
 - Playwright 可依赖的稳定公开场景是：创建 Conversation → POST Message → 默认 SSE
-  chunk + Harness lifecycle → `http.disconnect`/重新订阅 → 唯一 `[DONE]` → HTTP
+  chunk + Agent lifecycle → `http.disconnect`/重新订阅 → 唯一 `[DONE]` → HTTP
   Message 历史为 `user → assistant(tool_calls) → tool → assistant`。不得依赖 TaskRegistry
   私有字典、LangGraph 内部事件或数据库 metadata。
 - 测试数据初始化由 fixture 调用 `UserRepository.ensure_dev_user()`；生产/Playwright

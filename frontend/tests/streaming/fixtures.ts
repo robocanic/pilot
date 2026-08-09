@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 
 import {
-  type HarnessEventType,
-  HARNESS_EVENT_TYPES,
+  type AgentEventType,
+  AGENT_EVENT_TYPES,
   type IncomingSseEvent,
   parseCompletionId,
   parseRedisStreamId,
@@ -33,13 +33,13 @@ export function goldenDefaultEvent(
   };
 }
 
-export function goldenHarnessEvent(
+export function goldenAgentEvent(
   eventId: string,
   key: "assistant_persisted" | "tool_persisted" | "stream_reset",
 ): IncomingSseEvent {
   const value = loadSseGolden()[key];
   const record = readRecord(value, `SSE golden.${key}`);
-  const type = readLiteral(record.type, HARNESS_EVENT_TYPES, `SSE golden.${key}.type`);
+  const type = readLiteral(record.type, AGENT_EVENT_TYPES, `SSE golden.${key}.type`);
   return {
     eventId: parseRedisStreamId(eventId, "test event ID"),
     eventType: type,
@@ -109,9 +109,9 @@ export function derivedToolChunkEvent(
   };
 }
 
-export function derivedHarnessEvent(
+export function derivedAgentEvent(
   eventId: string,
-  type: HarnessEventType,
+  type: AgentEventType,
   data: object,
 ): IncomingSseEvent {
   const base = readRecord(

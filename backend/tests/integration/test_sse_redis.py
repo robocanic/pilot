@@ -18,8 +18,8 @@ from backend.app.agent import (
 from backend.app.api.v1 import build_events_router
 from backend.app.core.config import Settings
 from backend.app.schemas import (
-    HarnessEventEnvelope,
-    HarnessEventType,
+    AgentEventEnvelope,
+    AgentEventType,
     OpenAIChatCompletionChunk,
 )
 from backend.app.schemas.sse import LoopCompletedData, LoopFailedData
@@ -74,14 +74,14 @@ def _events() -> tuple[OutboundStreamEvent, ...]:
         SSE_GOLDEN_PATH.read_text(encoding="utf-8")
     )
     chunk = OpenAIChatCompletionChunk.model_validate(fixture["text_chunk"])
-    assistant_persisted = HarnessEventEnvelope.model_validate(
+    assistant_persisted = AgentEventEnvelope.model_validate(
         fixture["assistant_persisted"]
     )
-    tool_persisted = HarnessEventEnvelope.model_validate(fixture["tool_persisted"])
-    completed = HarnessEventEnvelope(
+    tool_persisted = AgentEventEnvelope.model_validate(fixture["tool_persisted"])
+    completed = AgentEventEnvelope(
         conversation_id=str(TEST_CONVERSATION_ID),
         request_message_id=str(TEST_REQUEST_MESSAGE_ID),
-        type=HarnessEventType.LOOP_COMPLETED,
+        type=AgentEventType.LOOP_COMPLETED,
         created_at=datetime(2026, 7, 25, tzinfo=UTC),
         data=LoopCompletedData(final_message_id="459"),
     )
@@ -90,13 +90,13 @@ def _events() -> tuple[OutboundStreamEvent, ...]:
             {"kind": "chat_completion", "data": chunk}
         ),
         OutboundStreamEvent.model_validate(
-            {"kind": "harness_event", "data": assistant_persisted}
+            {"kind": "agent_event", "data": assistant_persisted}
         ),
         OutboundStreamEvent.model_validate(
-            {"kind": "harness_event", "data": tool_persisted}
+            {"kind": "agent_event", "data": tool_persisted}
         ),
         OutboundStreamEvent.model_validate(
-            {"kind": "harness_event", "data": completed}
+            {"kind": "agent_event", "data": completed}
         ),
         OutboundStreamEvent.model_validate({"kind": "done", "data": "[DONE]"}),
     )
@@ -105,11 +105,11 @@ def _events() -> tuple[OutboundStreamEvent, ...]:
 def _failed_event() -> OutboundStreamEvent:
     return OutboundStreamEvent.model_validate(
         {
-            "kind": "harness_event",
-            "data": HarnessEventEnvelope(
+            "kind": "agent_event",
+            "data": AgentEventEnvelope(
                 conversation_id=str(TEST_CONVERSATION_ID),
                 request_message_id=str(TEST_REQUEST_MESSAGE_ID),
-                type=HarnessEventType.LOOP_FAILED,
+                type=AgentEventType.LOOP_FAILED,
                 created_at=datetime(2026, 7, 25, tzinfo=UTC),
                 data=LoopFailedData(
                     code="agent_model_failed",
@@ -141,9 +141,9 @@ async def test_real_redis_append_ttl_and_exclusive_replay(redis_client: Redis) -
     assert 0 < await redis_client.ttl(f"conversation:{conversation_id}:events") <= 120
     replay = await store.read_after(RedisStreamId.parse(ids[0]), block_milliseconds=1)
     assert [entry.event for entry in replay] == [
-        "harness.message.persisted",
-        "harness.message.persisted",
-        "harness.loop.completed",
+        "agent.message.persisted",
+        "agent.message.persisted",
+        "agent.loop.completed",
         "",
     ]
     assert sum(entry.data == "[DONE]" for entry in replay) == 1
@@ -190,7 +190,7 @@ async def test_disconnect_does_not_cancel_the_producer(redis_client: Redis) -> N
     await subscription.aclose()
     remaining = await producer.produce(start=1)
 
-    assert "chatcmpl_harness_01" in first_wire
+    assert "chatcmpl_agent_01" in first_wire
     assert len(remaining) == 4
     replay = await store.read_after(RedisStreamId.parse(first[0]), block_milliseconds=1)
     assert len(replay) == 4
@@ -404,7 +404,7 @@ async def test_terminal_conversation_with_only_prefix_emits_reset(
         )
     ]
 
-    assert any("chatcmpl_harness_01" in frame for frame in frames)
+    assert any("chatcmpl_agent_01" in frame for frame in frames)
     assert sum('"reason":"terminal_stream_missing"' in frame for frame in frames) == 1
     await store.clear()
 
@@ -447,7 +447,7 @@ async def test_legal_success_terminal_closes_without_reset(redis_client: Redis) 
     ]
 
     assert sum("data: [DONE]" in frame for frame in frames) == 1
-    assert not any("harness.stream.reset" in frame for frame in frames)
+    assert not any("agent.stream.reset" in frame for frame in frames)
     await store.clear()
 
 
@@ -489,8 +489,8 @@ async def test_legal_failure_terminal_closes_without_reset(redis_client: Redis) 
         )
     ]
 
-    assert any("event: harness.loop.failed" in frame for frame in frames)
-    assert not any("harness.stream.reset" in frame for frame in frames)
+    assert any("event: agent.loop.failed" in frame for frame in frames)
+    assert not any("agent.stream.reset" in frame for frame in frames)
     assert not any("data: [DONE]" in frame for frame in frames)
     await store.clear()
 

@@ -1,7 +1,7 @@
 [project]
 name = "pilot"
 version = "0.1.0"
-description = "Cloud Harness conversation application"
+description = "Pilot conversation application"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.16,<2",

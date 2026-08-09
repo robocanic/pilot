@@ -120,7 +120,7 @@ pnpm --dir frontend build
 P02 完成后，下列内容视为冻结：
 
 - HTTP 请求、响应、分页和错误 Envelope。
-- SSE wire format、Harness Event 联合类型与顺序。
+- SSE wire format、Agent Event 联合类型与顺序。
 - PostgreSQL Message 与 LangChain Message 之间使用的 DTO。
 - `BaseAgentLoopLauncher`、`BaseAgentEventSink`、`BaseChatModelAdapter`、Tool 和持久化 Base 接口。
 - Completion ID、Redis Stream ID、`client_message_id` 的职责边界。

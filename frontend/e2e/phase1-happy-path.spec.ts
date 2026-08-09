@@ -35,7 +35,7 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
 
   const composer = page.getByTestId("composer");
   const editor = composer.getByRole("textbox", {
-    name: "Message Cloud Harness",
+    name: "Message Pilot",
   });
   const sendButton = composer.getByRole("button", { name: "Send message" });
   await expect(sendButton).toBeVisible();
@@ -149,7 +149,7 @@ async function readScenarioStatus(request: APIRequestContext): Promise<ScenarioS
 async function readStoredSnapshot(page: Page): Promise<StoredSnapshot> {
   const serialized = await page.evaluate(() => {
     const key = Object.keys(window.sessionStorage).find((candidate) =>
-      candidate.startsWith("cloud-harness:stream:v1:"),
+      candidate.startsWith("pilot:stream:v1:"),
     );
     return key === undefined ? null : window.sessionStorage.getItem(key);
   });
@@ -178,7 +178,7 @@ async function readStoredSnapshot(page: Page): Promise<StoredSnapshot> {
 async function streamSnapshotKeys(page: Page): Promise<readonly string[]> {
   return page.evaluate(() =>
     Object.keys(window.sessionStorage).filter((candidate) =>
-      candidate.startsWith("cloud-harness:stream:v1:"),
+      candidate.startsWith("pilot:stream:v1:"),
     ),
   );
 }

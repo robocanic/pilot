@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from backend.app.schemas import HarnessEventEnvelope, OpenAIChatCompletionChunk
+from backend.app.schemas import AgentEventEnvelope, OpenAIChatCompletionChunk
 from pydantic import (
     AnyHttpUrl,
     BaseModel,
@@ -180,9 +180,9 @@ class OutboundChatCompletion(FrozenModel):
     data: OpenAIChatCompletionChunk
 
 
-class OutboundHarnessEvent(FrozenModel):
-    kind: Literal["harness_event"] = "harness_event"
-    data: HarnessEventEnvelope
+class OutboundAgentEvent(FrozenModel):
+    kind: Literal["agent_event"] = "agent_event"
+    data: AgentEventEnvelope
 
 
 class OutboundDone(FrozenModel):
@@ -191,7 +191,7 @@ class OutboundDone(FrozenModel):
 
 
 OutboundStreamEventValue = Annotated[
-    OutboundChatCompletion | OutboundHarnessEvent | OutboundDone,
+    OutboundChatCompletion | OutboundAgentEvent | OutboundDone,
     Field(discriminator="kind"),
 ]
 
