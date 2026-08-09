@@ -72,7 +72,7 @@ flowchart TD
 
 ## 4. 文件所有权
 
-- P01 独占 `backend/pyproject.toml`、`backend/uv.lock`、基础配置和后端测试命令。
+- P01 独占根目录 `pyproject.toml`、`uv.lock`、基础配置和后端测试命令。
 - P02 独占共享契约、公共 Fake/Testkit、OpenAPI/SSE golden fixtures。
 - P03 独占 Alembic migration head 和 `db/**`。
 - P04 独占 Conversation/Message HTTP 业务 Service 和 Router。
@@ -93,9 +93,9 @@ flowchart TD
 P01 必须建立后端入口，P09 必须建立前端入口；对应入口建立后，后续 Plan 不得自行发明另一套命令：
 
 ```text
-uv run --project backend ruff check --config backend/pyproject.toml backend
-uv run --project backend mypy --config-file backend/pyproject.toml backend/app
-uv run --project backend pytest backend/tests
+uv run ruff check backend
+uv run mypy backend/app
+uv run pytest
 pnpm --dir frontend typecheck
 pnpm --dir frontend test
 pnpm --dir frontend build

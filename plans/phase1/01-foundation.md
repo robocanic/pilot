@@ -44,7 +44,7 @@ backend/tests/smoke/**
 
 - `backend/app/api/router.py` 在本 Plan 中只建立稳定的 Router 装配接缝和最小 live 路由。Plan 04 开始后，该文件所有权移交给 Plan 04。
 - 不得创建 Plan 03 独占的 `backend/app/db/**`，也不得创建 Plan 04 的业务 Schema、Service 或业务 Router。
-- 若仓库采用 `backend/pyproject.toml` 而不是根目录 `pyproject.toml`，必须在动手前由主任务统一修改本 Plan 的独占路径；subagent 不得自行形成第二套 Python 工程。
+- Python 项目元数据固定使用根目录 `pyproject.toml` 和 `uv.lock`；不得自行形成第二套 Python 工程。
 
 ## 目标
 

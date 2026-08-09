@@ -146,7 +146,7 @@ flowchart TD
 - Targeted tests、全量回归、lint 和 typecheck 命令。
 - 需要真实 PostgreSQL/Redis 还是只能使用 Fake 的验证边界。
 
-P01 独占 `backend/pyproject.toml`、`backend/uv.lock`、基础配置和后端测试命令；P02 独占公共契约、共享 Fake/Testkit 和 golden fixtures；P03 独占 Alembic migration head；P09 独占前端依赖和 `frontend/pnpm-lock.yaml`。其他 Plan 如果发现冻结契约无法实现，必须停止并返回 P02 做受控修订，不能在自己的实现中产生第二套协议。
+P01 独占根目录 `pyproject.toml`、`uv.lock`、基础配置和后端测试命令；P02 独占公共契约、共享 Fake/Testkit 和 golden fixtures；P03 独占 Alembic migration head；P09 独占前端依赖和 `frontend/pnpm-lock.yaml`。其他 Plan 如果发现冻结契约无法实现，必须停止并返回 P02 做受控修订，不能在自己的实现中产生第二套协议。
 
 ### Phase 2：Agent 待办
 
@@ -423,8 +423,6 @@ Phase 1 明确不安装：
 
 ```text
 backend/
-  pyproject.toml
-  uv.lock
   alembic.ini
   config.example.yaml
   app/
@@ -506,6 +504,8 @@ plans/
   phase1/
 compose.yaml
 Dockerfile
+pyproject.toml
+uv.lock
 ```
 
 Repository 负责数据库访问；Service 负责编排业务；API 层只处理协议、依赖注入和错误映射。Agent 层不得直接依赖 FastAPI Request 或 Response。
@@ -1253,9 +1253,9 @@ LLM 测试使用 Fake Streaming `BaseChatModel` 和 Fake `BaseChatModelAdapter` 
 P01 必须建立后端统一验证入口，P09 必须在创建前端工程时建立前端统一验证入口。对应入口建立后，后续 Plan 复用以下命令：
 
 ```text
-uv run --project backend ruff check --config backend/pyproject.toml backend
-uv run --project backend mypy --config-file backend/pyproject.toml backend/app
-uv run --project backend pytest backend/tests
+uv run ruff check backend
+uv run mypy backend/app
+uv run pytest
 pnpm --dir frontend typecheck
 pnpm --dir frontend test
 pnpm --dir frontend build

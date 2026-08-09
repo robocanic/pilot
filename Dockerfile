@@ -26,8 +26,8 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY --from=uv /uv /uvx /bin/
-COPY backend/pyproject.toml backend/uv.lock ./backend/
-RUN uv sync --project backend --frozen --no-dev --no-install-project
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
 
 FROM ${PYTHON_IMAGE} AS runtime
