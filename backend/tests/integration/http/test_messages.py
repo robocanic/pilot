@@ -12,7 +12,7 @@ from backend.app.agent import (
     AgentStatus,
     BaseAgentLoopLauncher,
 )
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 from backend.app.db import (
     AsyncSessionFactory,
     Conversation,

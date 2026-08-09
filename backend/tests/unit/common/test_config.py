@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 from _pytest.monkeypatch import MonkeyPatch
-from backend.app.core.config import (
+from backend.app.common.config import (
     AppEnvironment,
     LLMCompatibilityProfile,
     LLMProvider,

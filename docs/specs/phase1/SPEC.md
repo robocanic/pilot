@@ -341,7 +341,7 @@ backend/
         base.py
         executor.py
         registry.py
-    core/
+    common/
       config.py
       errors.py
       logging.py

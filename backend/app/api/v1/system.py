@@ -13,8 +13,8 @@ from backend.app.api.dependencies import (
     get_session_factory,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
-from backend.app.core.config import Settings
-from backend.app.core.errors import AppError
+from backend.app.common.config import Settings
+from backend.app.common.errors import AppError
 from backend.app.db import AsyncSessionFactory, UserRecord
 from backend.app.schemas.system import (
     BootstrapResponse,

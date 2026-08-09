@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 from backend.app.main import create_app
 from httpx import ASGITransport, AsyncClient
 

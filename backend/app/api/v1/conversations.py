@@ -10,7 +10,7 @@ from backend.app.api.dependencies import (
     get_current_user,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 from backend.app.db import UserRecord
 from backend.app.schemas.common import (
     DEFAULT_PAGE_SIZE,

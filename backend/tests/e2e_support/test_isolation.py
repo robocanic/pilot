@@ -1,6 +1,6 @@
 """Production wiring must never register browser-test control routes."""
 
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 from backend.app.main import create_app
 
 

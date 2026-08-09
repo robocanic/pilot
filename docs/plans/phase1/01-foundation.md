@@ -31,11 +31,11 @@ config.example.yaml
 compose.yaml
 backend/app/__init__.py
 backend/app/main.py
-backend/app/core/**
+backend/app/common/**
 backend/app/api/__init__.py
 backend/app/api/router.py
 backend/tests/conftest.py
-backend/tests/unit/core/**
+backend/tests/unit/common/**
 backend/tests/smoke/**
 ```
 .
@@ -120,7 +120,7 @@ Tool、SSE 分组。默认文件为 `config.yaml`，`PILOT_CONFIG_FILE` 可选�
 
 ### 基础错误与日志契约
 
-- `core/errors.py` 可以定义与 HTTP 无关的 `AppError` 基类，至少携带稳定 `code`、安全 `message` 和可选 HTTP 状态提示。
+- `common/errors.py` 可以定义与 HTTP 无关的 `AppError` 基类，至少携带稳定 `code`、安全 `message` 和可选 HTTP 状态提示。
 - HTTP 异常处理器和最终错误 Envelope 由 Plan 04 实现。
 - 日志默认不记录完整消息正文、模型响应、API Key 或 Secret。
 - 日志配置不得依赖 OpenTelemetry。
@@ -178,9 +178,9 @@ Tool、SSE 分组。默认文件为 `config.yaml`，`PILOT_CONFIG_FILE` 可选�
 
 ```text
 uv sync --locked --all-groups
-uv run ruff check backend/app/core backend/app/main.py backend/tests/unit/core backend/tests/smoke
-uv run mypy backend/app/core backend/app/main.py
-uv run pytest backend/tests/unit/core backend/tests/smoke -q
+uv run ruff check backend/app/common backend/app/main.py backend/tests/unit/common backend/tests/smoke
+uv run mypy backend/app/common backend/app/main.py
+uv run pytest backend/tests/unit/common backend/tests/smoke -q
 docker compose config
 docker compose up -d postgres redis
 docker compose ps
@@ -261,7 +261,7 @@ uv run pytest -q
 
 - 根级唯一 Python 工程：`pyproject.toml`、`uv.lock`。
 - 安全配置示例：`config.example.yaml`；本地 `config.yaml` 由 `.gitignore` 排除。
-- 分组 Settings：`backend.app.core.config.Settings`，包含 Application、Database、Redis、
+- 分组 Settings：`backend.app.common.config.Settings`，包含 Application、Database、Redis、
   Logging、LLM、Agent、Tool、SSE 八组配置。
 - FastAPI 工厂：`backend.app.main.create_app`；启动方式为
   `uv run uvicorn backend.app.main:create_app --factory --workers 1`。
@@ -269,7 +269,7 @@ uv run pytest -q
 - Router 接缝：`backend.app.api.router.api_router` / `build_api_router()`；当前只注册
   `GET /api/v1/health/live`。
 - 文档路径：`/api/docs`、`/api/openapi.json`。
-- 基础错误：`backend.app.core.errors.AppError`。
+- 基础错误：`backend.app.common.errors.AppError`。
 - PostgreSQL/Redis 本地基础设施：`compose.yaml`；服务名分别为 `postgres` 和 `redis`。
 - P01 共 21 项配置、错误和应用 smoke tests；后续 pytest fixture 扩展入口为
   `backend/tests/conftest.py`。
@@ -322,13 +322,13 @@ uv lock
 uv sync --locked --all-groups
 # Checked 69 installed packages
 
-uv run ruff check backend/app/core backend/app/main.py backend/tests/unit/core backend/tests/smoke
+uv run ruff check backend/app/common backend/app/main.py backend/tests/unit/common backend/tests/smoke
 # All checks passed
 
-uv run mypy backend/app/core backend/app/main.py
+uv run mypy backend/app/common backend/app/main.py
 # Success: no issues found in 5 source files
 
-uv run pytest backend/tests/unit/core backend/tests/smoke -q
+uv run pytest backend/tests/unit/common backend/tests/smoke -q
 # 21 passed
 
 uv run ruff check .
@@ -367,14 +367,14 @@ uv run uvicorn backend.app.main:create_app --factory --host 127.0.0.1 --port 809
 - `backend/app/__init__.py`
 - `backend/app/api/__init__.py`
 - `backend/app/api/router.py`
-- `backend/app/core/__init__.py`
-- `backend/app/core/config.py`
-- `backend/app/core/errors.py`
-- `backend/app/core/logging.py`
+- `backend/app/common/__init__.py`
+- `backend/app/common/config.py`
+- `backend/app/common/errors.py`
+- `backend/app/common/logging.py`
 - `backend/app/main.py`
 - `backend/tests/conftest.py`
-- `backend/tests/unit/core/test_config.py`
-- `backend/tests/unit/core/test_errors.py`
+- `backend/tests/unit/common/test_config.py`
+- `backend/tests/unit/common/test_errors.py`
 - `backend/tests/smoke/test_app.py`
 - `docs/plans/phase1/01-foundation.md`
 

@@ -4,8 +4,8 @@ import logging
 from pathlib import Path
 
 import pytest
-from backend.app.core.config import LogOutput, Settings
-from backend.app.core.logging import configure_logging, shutdown_logging
+from backend.app.common.config import LogOutput, Settings
+from backend.app.common.logging import configure_logging, shutdown_logging
 
 
 @pytest.mark.plan01

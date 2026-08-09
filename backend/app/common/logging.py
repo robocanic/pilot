@@ -4,7 +4,7 @@ import logging
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from queue import SimpleQueue
 
-from backend.app.core.config import LoggingSettings, LogOutput
+from backend.app.common.config import LoggingSettings, LogOutput
 
 _ANSI_COLORS: dict[str, str] = {
     "black": "\033[30m",

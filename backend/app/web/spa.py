@@ -3,7 +3,7 @@
 from pathlib import Path, PurePosixPath
 
 from backend.app.api.errors import ErrorEnvelopeRoute
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 from fastapi import APIRouter, FastAPI
 from starlette.exceptions import HTTPException
 from starlette.responses import Response

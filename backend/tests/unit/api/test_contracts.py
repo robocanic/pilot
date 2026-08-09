@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import backend.app.api.errors as api_errors
 import pytest
 from backend.app.api.errors import ErrorEnvelopeRoute
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 from backend.app.db import ConversationCursor
 from backend.app.main import create_app
 from backend.app.schemas.common import (

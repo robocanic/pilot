@@ -11,7 +11,7 @@ from backend.app.agent import (
     BaseAgentLoopLauncher,
 )
 from backend.app.agent.runner import AgentRunner
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 
 _LOGGER = logging.getLogger(__name__)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from backend.app.core.config import DatabaseSettings
+from backend.app.common.config import DatabaseSettings
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,

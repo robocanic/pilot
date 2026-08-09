@@ -5,7 +5,7 @@ from __future__ import annotations
 from http import HTTPStatus
 
 from backend.app.agent import AgentStatus
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 from backend.app.db import (
     AsyncSessionFactory,
     ConversationCursor,

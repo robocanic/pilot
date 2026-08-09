@@ -8,7 +8,7 @@ from collections.abc import Callable, Coroutine
 from http import HTTPStatus
 from uuid import uuid4
 
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 from backend.app.schemas.error import ErrorEnvelope, PublicError
 from fastapi import APIRouter, Request, Response
 from fastapi.exceptions import RequestValidationError

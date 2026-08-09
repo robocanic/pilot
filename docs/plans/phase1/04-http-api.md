@@ -57,7 +57,7 @@ backend/tests/integration/http/**
 
 ```text
 backend/app/main.py
-backend/app/core/config.py
+backend/app/common/config.py
 backend/app/db/**
 backend/app/agent/**
 backend/app/services/streaming.py

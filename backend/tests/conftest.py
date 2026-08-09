@@ -1,7 +1,7 @@
 """Shared test fixtures for backend plans."""
 
 import pytest
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 
 VALID_CONFIG: dict[str, object] = {
     "application": {

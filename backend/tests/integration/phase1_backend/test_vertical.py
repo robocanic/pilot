@@ -23,7 +23,7 @@ from backend.app.agent.factory import AgentFactory
 from backend.app.agent.runner import BaseClock
 from backend.app.agent.tools import ToolDefinition, ToolOutput, ToolRegistry
 from backend.app.api.dependencies import TaskScopedRedisAgentEventSink
-from backend.app.core.config import RedisSettings, Settings
+from backend.app.common.config import RedisSettings, Settings
 from backend.app.db import (
     AsyncSessionFactory,
     ConversationRepository,

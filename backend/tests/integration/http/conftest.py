@@ -11,7 +11,7 @@ from alembic import command
 from alembic.config import Config
 from backend.app.agent import AgentLoopLaunchRequest, BaseAgentLoopLauncher
 from backend.app.api.dependencies import configure_http_api
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 from backend.app.db import (
     AsyncSessionFactory,
     UserRepository,

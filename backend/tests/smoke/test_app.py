@@ -7,7 +7,7 @@ from types import ModuleType
 
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 from backend.app.main import create_app
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient

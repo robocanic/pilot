@@ -8,7 +8,7 @@ from backend.app.api.v1 import (
     build_messages_router,
     build_system_router,
 )
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 from fastapi import APIRouter
 from fastapi.routing import APIRoute
 from starlette.requests import Request

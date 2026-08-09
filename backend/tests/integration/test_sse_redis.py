@@ -16,7 +16,7 @@ from backend.app.agent import (
     OutboundStreamEvent,
 )
 from backend.app.api.v1 import build_events_router
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 from backend.app.schemas import (
     AgentEventEnvelope,
     AgentEventType,
@@ -39,7 +39,11 @@ TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 TEST_CONVERSATION_ID = 123
 TEST_REQUEST_MESSAGE_ID = 456
 SSE_GOLDEN_PATH = (
-    Path(__file__).parents[3] / "contracts" / "phase1" / "sse-golden.json"
+    Path(__file__).parents[3]
+    / "docs"
+    / "contracts"
+    / "phase1"
+    / "sse-golden.json"
 )
 
 

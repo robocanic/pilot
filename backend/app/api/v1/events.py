@@ -5,8 +5,8 @@ from typing import Annotated, cast
 
 from backend.app.api.dependencies import CurrentUserIdDependency
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
-from backend.app.core.config import Settings
-from backend.app.core.errors import AppError
+from backend.app.common.config import Settings
+from backend.app.common.errors import AppError
 from backend.app.schemas.common import EntityId
 from backend.app.services import ConversationStreamingService, select_stream_cursor
 from fastapi import APIRouter, Depends, Header, Path, Query, Request

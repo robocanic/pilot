@@ -27,8 +27,8 @@ from backend.app.api import (
     get_current_user_id,
 )
 from backend.app.api.v1 import build_events_router
-from backend.app.core.config import Settings
-from backend.app.core.logging import configure_logging, shutdown_logging
+from backend.app.common.config import Settings
+from backend.app.common.logging import configure_logging, shutdown_logging
 from backend.app.db import create_engine, create_session_factory
 from backend.app.services import (
     ConversationStreamingService,

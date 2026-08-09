@@ -14,7 +14,7 @@ from backend.app.agent.factory import AgentFactory
 from backend.app.agent.runner import SystemClock
 from backend.app.agent.tools import ToolDefinition, ToolOutput, ToolRegistry
 from backend.app.api import UUIDCompletionIdFactory
-from backend.app.core.config import (
+from backend.app.common.config import (
     AgentSettings,
     AppEnvironment,
     ApplicationSettings,

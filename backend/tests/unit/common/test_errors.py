@@ -3,7 +3,7 @@
 from http import HTTPStatus
 
 import pytest
-from backend.app.core.errors import AppError
+from backend.app.common.errors import AppError
 
 
 @pytest.mark.plan01

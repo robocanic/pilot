@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from backend.app.core.config import Settings
+from backend.app.common.config import Settings
 from backend.app.db import (
     UserRepository,
     create_engine,
