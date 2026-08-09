@@ -30,22 +30,23 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   await page.goto("/");
   await expect(page.getByTestId("desktop-layout")).toBeVisible();
   await page.getByTestId("new-conversation").click();
-  await expect(page).toHaveURL(/\/c\/[1-9][0-9]*$/u);
-  const conversationId = conversationIdFrom(page);
+  await expect(page).toHaveURL(/\/$/u);
 
   const composer = page.getByTestId("composer");
   const editor = composer.getByRole("textbox", {
-    name: "Message Pilot",
+    name: "输入消息，开始新对话",
   });
-  const sendButton = composer.getByRole("button", { name: "Send message" });
+  const sendButton = composer.getByRole("button", { name: "发送消息" });
   await expect(sendButton).toBeVisible();
   await editor.fill("Use the browser tool");
   await expect(sendButton).toBeEnabled();
-  await composer.locator(".elx-x-sender__send-button").click();
+  await sendButton.click();
+  await expect(page).toHaveURL(/\/c\/[1-9][0-9]*$/u);
+  const conversationId = conversationIdFrom(page);
 
   const toolCard = page.getByTestId("tool-card");
   await expect(toolCard).toBeVisible();
-  await expect(toolCard).toContainText("Completed");
+  await expect(toolCard).toContainText("已完成");
   await expect(page.getByText("Final answer", { exact: false })).toBeVisible();
   await expect
     .poll(async () => readScenarioStatus(request))

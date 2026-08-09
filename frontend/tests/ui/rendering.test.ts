@@ -99,7 +99,7 @@ describe("conversation UI rendering", () => {
     expect(formalMessages[0]?.id).toBe(parseEntityId("457", "assistant message"));
     expect(html).not.toContain('data-message-id="457"');
     expect(html).toContain("slow_tool");
-    expect(html).toContain("Requested");
+    expect(html).toContain("等待执行");
   });
 
   it("renders multiple completion IDs and all tool lifecycle states", async () => {
@@ -164,8 +164,8 @@ describe("conversation UI rendering", () => {
 
     expect(html).toContain("First");
     expect(html).toContain("Second");
-    expect(html).toContain("Completed");
-    expect(html).toContain("Failed");
+    expect(html).toContain("已完成");
+    expect(html).toContain("失败");
     expect(html).toContain("The tool could not finish.");
   });
 
@@ -194,9 +194,9 @@ describe("conversation UI rendering", () => {
       })),
     );
 
-    expect(html).toContain("Running");
-    expect(html).toContain("Completed");
-    expect(html).toContain("Failed");
+    expect(html).toContain("执行中");
+    expect(html).toContain("已完成");
+    expect(html).toContain("失败");
     expect(html).toContain("Recoverable failure");
   });
 
@@ -261,7 +261,9 @@ describe("conversation UI rendering", () => {
             AppShell,
             {
               mobileOpen: true,
+              sidebarCollapsed: false,
               "onUpdate:mobileOpen": (): void => undefined,
+              "onUpdate:sidebarCollapsed": (): void => undefined,
             },
             {
               sidebar: () => h("nav", "Conversation navigation"),

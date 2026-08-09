@@ -79,12 +79,12 @@ onMounted(() => {
   <section
     ref="scroller"
     class="message-list"
-    aria-label="Conversation messages"
+    aria-label="对话消息"
     data-testid="message-list"
     @scroll.passive="updateFollowPreference"
   >
     <div v-if="props.loading" class="message-list__state" role="status">
-      Loading messages…
+      正在加载消息…
     </div>
     <div
       v-else-if="
@@ -94,9 +94,9 @@ onMounted(() => {
       "
       class="message-list__empty"
     >
-      <p class="message-list__eyebrow">New conversation</p>
-      <h2>What would you like to work on?</h2>
-      <p>Start with a question or describe the outcome you need.</p>
+      <p class="message-list__eyebrow">新对话</p>
+      <h2>今天想一起完成什么？</h2>
+      <p>输入一个问题，或者描述你希望达成的目标。</p>
     </div>
     <div v-else class="message-list__content">
       <template v-for="entry in entries" :key="entry.key">

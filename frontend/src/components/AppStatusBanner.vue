@@ -5,10 +5,10 @@ const props = defineProps<{
 }>();
 
 const labels: Readonly<Record<typeof props.kind, string>> = {
-  running: "Agent running",
-  reconnecting: "Reconnecting",
-  failed: "Agent failed",
-  error: "Action failed",
+  running: "正在回复",
+  reconnecting: "正在重连",
+  failed: "回复失败",
+  error: "操作失败",
 };
 </script>
 

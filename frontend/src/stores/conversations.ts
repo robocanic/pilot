@@ -79,7 +79,7 @@ export const useConversationStore = defineStore("conversations", {
     ): Promise<ConversationResponse> {
       const conversation = await client.getConversation(conversationId);
       this.current = conversation;
-      this.upsert(conversation);
+      this.updateInPlace(conversation);
       return conversation;
     },
     async rename(
@@ -88,7 +88,7 @@ export const useConversationStore = defineStore("conversations", {
       client: ApiClient = apiClient,
     ): Promise<ConversationResponse> {
       const conversation = await client.updateConversation(conversationId, input);
-      this.upsert(conversation);
+      this.updateInPlace(conversation);
       if (this.current?.id === conversationId) {
         this.current = conversation;
       }
@@ -106,6 +106,21 @@ export const useConversationStore = defineStore("conversations", {
         conversation,
         ...this.items.filter((item) => item.id !== conversation.id),
       ];
+    },
+    updateInPlace(conversation: ConversationSummary): void {
+      const existingIndex = this.items.findIndex(
+        (item) => item.id === conversation.id,
+      );
+      if (existingIndex === -1) {
+        this.items = [conversation, ...this.items];
+        return;
+      }
+      this.items = this.items.map((item, index) =>
+        index === existingIndex ? conversation : item,
+      );
+    },
+    clearCurrent(): void {
+      this.current = null;
     },
     setAgentStatus(status: AgentStatus): void {
       if (this.current === null) {

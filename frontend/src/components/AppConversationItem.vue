@@ -51,7 +51,7 @@ function cancelRename(): void {
   >
     <form v-if="editing" class="conversation-item__edit" @submit.prevent="commitRename">
       <label class="visually-hidden" :for="`title-${props.conversation.id}`">
-        Conversation title
+        对话标题
       </label>
       <input
         :id="`title-${props.conversation.id}`"
@@ -75,20 +75,20 @@ function cancelRename(): void {
         class="conversation-item__running"
         role="status"
       >
-        Running
+        回复中
       </span>
       <span
         v-else-if="props.conversation.agent_status === 'failed'"
         class="conversation-item__failed"
       >
-        Needs attention
+        需处理
       </span>
     </button>
     <div class="conversation-item__actions">
       <button
         type="button"
         class="icon-button"
-        :aria-label="`Rename ${props.conversation.title}`"
+        :aria-label="`重命名 ${props.conversation.title}`"
         @click="beginRename"
       >
         <span aria-hidden="true">✎</span>
@@ -96,7 +96,7 @@ function cancelRename(): void {
       <button
         type="button"
         class="icon-button"
-        :aria-label="`Delete ${props.conversation.title}`"
+        :aria-label="`删除 ${props.conversation.title}`"
         @click="emit('remove', props.conversation.id)"
       >
         <span aria-hidden="true">×</span>

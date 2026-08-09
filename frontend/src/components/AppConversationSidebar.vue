@@ -20,30 +20,30 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <aside class="conversation-sidebar" aria-label="Conversations" data-testid="sidebar">
+  <aside class="conversation-sidebar" aria-label="对话列表" data-testid="sidebar">
     <header class="conversation-sidebar__header">
       <div>
         <p class="conversation-sidebar__product">Pilot</p>
-        <h1>Conversations</h1>
+        <h1>对话列表</h1>
       </div>
       <button
         type="button"
         class="primary-button conversation-sidebar__new"
-        aria-label="New conversation"
+        aria-label="新建对话"
         data-testid="new-conversation"
         @click="emit('create')"
       >
         <span aria-hidden="true">＋</span>
-        <span>New</span>
+        <span>新建</span>
       </button>
     </header>
     <div v-if="props.loading && props.conversations.length === 0" class="conversation-sidebar__state">
-      Loading conversations…
+      正在加载对话…
     </div>
     <div v-else-if="props.conversations.length === 0" class="conversation-sidebar__state">
-      No conversations yet.
+      还没有对话
     </div>
-    <nav v-else aria-label="Conversation history">
+    <nav v-else aria-label="历史对话">
       <ul class="conversation-sidebar__list">
         <AppConversationItem
           v-for="conversation in props.conversations"
@@ -63,7 +63,7 @@ const emit = defineEmits<{
       :disabled="props.loading"
       @click="emit('loadMore')"
     >
-      Load more
+      加载更多
     </button>
   </aside>
 </template>

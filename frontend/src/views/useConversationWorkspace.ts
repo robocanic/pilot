@@ -71,10 +71,13 @@ export function useConversationWorkspace(
     const id = currentId.value;
     return id !== null && messageStore.loadingConversationIds.includes(id);
   });
+  const isDraftConversation = computed(
+    () => currentId.value === null && readConversationId(route) === null,
+  );
   const inputEnabled = computed(
     () =>
-      conversations.current !== null &&
-      streaming.inputEnabled.value &&
+      ((isDraftConversation.value && session.isReady) ||
+        (conversations.current !== null && streaming.inputEnabled.value)) &&
       !submitting.value,
   );
   const maxMessageLength = computed(
@@ -87,7 +90,7 @@ export function useConversationWorkspace(
     if (stream.connectionState === "reconnecting") {
       return {
         kind: "reconnecting",
-        message: stream.transportError ?? "The live response is reconnecting.",
+        message: stream.transportError ?? "正在重新连接实时回复。",
       };
     }
     if (
@@ -99,13 +102,13 @@ export function useConversationWorkspace(
         message:
           stream.stream?.error?.message ??
           conversations.current?.last_error?.message ??
-          "The last response did not complete. You can send another message.",
+          "上一次回复未能完成，你可以重新发送消息。",
       };
     }
     if (stream.isRunning || conversations.current?.agent_status === "running") {
       return {
         kind: "running",
-        message: "The assistant is working. This conversation accepts one request at a time.",
+        message: "Pilot 正在处理，本对话暂时只能等待当前回复完成。",
       };
     }
     return null;
@@ -119,14 +122,11 @@ export function useConversationWorkspace(
       const routeId = readConversationId(route);
       if (routeId !== null) {
         await openConversation(routeId);
-        return;
-      }
-      const recent = conversations.items[0];
-      if (recent !== undefined) {
-        await router.replace(conversationPath(recent.id));
+      } else {
+        conversations.clearCurrent();
       }
     } catch (error: unknown) {
-      actionError.value = describeError(error, "Unable to open Pilot.");
+      actionError.value = describeError(error, "无法打开 Pilot。");
     }
   }
 
@@ -149,7 +149,7 @@ export function useConversationWorkspace(
         if (token === latestNavigationToken) {
           actionError.value = describeError(
             error,
-            "Unable to open this conversation.",
+            "无法打开这个对话。",
           );
         }
       } finally {
@@ -170,12 +170,8 @@ export function useConversationWorkspace(
     invalidateNavigation();
     await navigationQueue;
     actionError.value = null;
-    try {
-      const conversation = await conversations.create();
-      await router.push(conversationPath(conversation.id));
-    } catch (error: unknown) {
-      actionError.value = describeError(error, "Unable to create a conversation.");
-    }
+    conversations.clearCurrent();
+    await router.push("/");
   }
 
   async function renameConversation(
@@ -184,14 +180,14 @@ export function useConversationWorkspace(
   ): Promise<void> {
     const normalized = title.trim();
     if (normalized.length === 0) {
-      actionError.value = "Conversation title cannot be empty.";
+      actionError.value = "对话标题不能为空。";
       return;
     }
     actionError.value = null;
     try {
       await conversations.rename(conversationId, { title: normalized });
     } catch (error: unknown) {
-      actionError.value = describeError(error, "Unable to rename this conversation.");
+      actionError.value = describeError(error, "无法重命名这个对话。");
     }
   }
 
@@ -209,7 +205,7 @@ export function useConversationWorkspace(
     } catch (error: unknown) {
       actionError.value = describeError(
         error,
-        "Unable to delete this conversation. A running conversation must finish first.",
+        "无法删除这个对话，请先等待当前回复完成。",
       );
     }
   }
@@ -219,23 +215,27 @@ export function useConversationWorkspace(
     try {
       await conversations.loadMore();
     } catch (error: unknown) {
-      actionError.value = describeError(error, "Unable to load more conversations.");
+      actionError.value = describeError(error, "无法加载更多对话。");
     }
   }
 
   async function sendMessage(content: string): Promise<void> {
     if (!inputEnabled.value) {
-      actionError.value = "Wait for the current response before sending another message.";
+      actionError.value = "请等待当前回复完成后再发送消息。";
       throw new Error(actionError.value);
     }
     submitting.value = true;
     actionError.value = null;
     try {
+      if (conversations.current === null) {
+        const conversation = await conversations.create();
+        await router.replace(conversationPath(conversation.id));
+      }
       await streaming.send(content);
     } catch (error: unknown) {
       actionError.value = describeError(
         error,
-        "Unable to send this message. Your draft has been kept.",
+        "消息发送失败，草稿已保留。",
       );
       throw error;
     } finally {

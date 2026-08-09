@@ -21,7 +21,7 @@ describe("AppChatComposer submission state", () => {
 
     expect(onSend).toHaveBeenCalledWith("Keep me");
     expect(result.clearDraft).toBe(false);
-    expect(result.error).toContain("draft has been kept");
+    expect(result.error).toContain("草稿已保留");
   });
 
   it("validates empty and oversized content before calling the store", async () => {
@@ -30,8 +30,8 @@ describe("AppChatComposer submission state", () => {
     const empty = await submitComposerDraft("  ", 5, false, onSend);
     const oversized = await submitComposerDraft("123456", 5, false, onSend);
 
-    expect(empty.error).toContain("Enter a message");
-    expect(oversized.error).toContain("5 characters");
+    expect(empty.error).toContain("请输入消息");
+    expect(oversized.error).toContain("5 个字符");
     expect(onSend).not.toHaveBeenCalled();
   });
 });

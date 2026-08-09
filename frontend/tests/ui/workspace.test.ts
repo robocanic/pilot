@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 
 describe("conversation workspace orchestration", () => {
-  it("creates, selects, renames, and removes conversations through stores", async () => {
+  it("keeps a new conversation local until the first message is sent", async () => {
     const harness = createFakeStoreHarness();
     const router = createAppRouter(createMemoryHistory());
     await router.push("/");
@@ -34,8 +34,70 @@ describe("conversation workspace orchestration", () => {
       harness.conversations.items = [conversation];
       return conversation;
     });
+    harness.session.user = {
+      id: userId,
+      display_name: "Developer",
+      role: "user",
+    };
+    harness.session.config = { max_message_length: 16_000 };
+    const submit = vi.spyOn(harness.stream, "submitMessage").mockResolvedValue();
+
     await workspace.createConversation();
+    expect(router.currentRoute.value.fullPath).toBe("/");
+    expect(harness.conversations.create).not.toHaveBeenCalled();
+    expect(harness.conversations.items).toHaveLength(0);
+
+    await workspace.sendMessage("Hello");
     expect(router.currentRoute.value.fullPath).toBe("/c/123");
+    expect(harness.conversations.create).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith(
+      userId,
+      conversation.id,
+      "Hello",
+      expect.any(String),
+    );
+  });
+
+  it("opens the root route as an unsaved draft even when history exists", async () => {
+    const harness = createFakeStoreHarness();
+    const router = createAppRouter(createMemoryHistory());
+    await router.push("/");
+    const workspace = useConversationWorkspace(router, router.currentRoute.value);
+    const conversation = parseConversationResponse(
+      loadHttpGolden().conversation_detail,
+    );
+    const currentUser = {
+      id: userId,
+      display_name: "Developer",
+      role: "user" as const,
+    };
+    const config = { max_message_length: 16_000 };
+    vi.spyOn(harness.session, "load").mockImplementation(async () => {
+      harness.session.user = currentUser;
+      harness.session.config = config;
+      return { user: currentUser, config };
+    });
+    vi.spyOn(harness.conversations, "loadInitial").mockImplementation(async () => {
+      harness.conversations.items = [conversation];
+      harness.conversations.current = conversation;
+    });
+
+    await workspace.initialize();
+
+    expect(router.currentRoute.value.fullPath).toBe("/");
+    expect(workspace.current.value).toBeNull();
+    expect(workspace.conversations.value).toEqual([conversation]);
+    expect(workspace.inputEnabled.value).toBe(true);
+  });
+
+  it("selects, renames, and removes conversations through stores", async () => {
+    const harness = createFakeStoreHarness();
+    const router = createAppRouter(createMemoryHistory());
+    await router.push("/");
+    const workspace = useConversationWorkspace(router, router.currentRoute.value);
+    const conversation = parseConversationResponse(
+      loadHttpGolden().conversation_detail,
+    );
 
     const select = vi
       .spyOn(harness.conversations, "select")
@@ -116,7 +178,7 @@ describe("conversation workspace orchestration", () => {
 
     harness.conversations.current = accepted.conversation;
     await expect(workspace.sendMessage("Again")).rejects.toThrow(
-      "Wait for the current response",
+      "请等待当前回复完成",
     );
   });
 

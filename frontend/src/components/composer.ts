@@ -13,13 +13,13 @@ export async function submitComposerDraft(
   if (content.length === 0) {
     return {
       clearDraft: false,
-      error: "Enter a message before sending.",
+      error: "请输入消息后再发送。",
     };
   }
   if (content.length > maxLength) {
     return {
       clearDraft: false,
-      error: `Message must be ${maxLength} characters or fewer.`,
+      error: `消息不能超过 ${maxLength} 个字符。`,
     };
   }
   if (disabled) {
@@ -37,7 +37,7 @@ export async function submitComposerDraft(
   } catch {
     return {
       clearDraft: false,
-      error: "Message was not sent. Your draft has been kept.",
+      error: "消息未发送，草稿已保留。",
     };
   }
 }

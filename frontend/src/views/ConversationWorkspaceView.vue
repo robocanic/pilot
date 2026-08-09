@@ -15,8 +15,14 @@ import { useConversationWorkspace } from "./useConversationWorkspace";
 const route = useRoute();
 const workspace = useConversationWorkspace();
 const mobileOpen = ref(false);
+const sidebarCollapsed = ref(false);
 
-const title = computed(() => workspace.current.value?.title ?? "New conversation");
+const title = computed(() => workspace.current.value?.title ?? "新对话");
+const agentStatusLabels = {
+  idle: "空闲",
+  running: "回复中",
+  failed: "需处理",
+} as const;
 
 async function initialize(): Promise<void> {
   await workspace.initialize();
@@ -50,7 +56,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppShell v-model:mobile-open="mobileOpen">
+  <AppShell
+    v-model:mobile-open="mobileOpen"
+    v-model:sidebar-collapsed="sidebarCollapsed"
+  >
     <template #sidebar>
       <AppConversationSidebar
         :conversations="workspace.conversations.value"
@@ -66,12 +75,9 @@ onBeforeUnmount(() => {
     </template>
     <template #header>
       <div class="workspace-header">
-        <div>
-          <p class="workspace-header__eyebrow">Conversation</p>
-          <h2>{{ title }}</h2>
-        </div>
+        <h2>{{ title }}</h2>
         <span v-if="workspace.current.value" class="workspace-header__status">
-          {{ workspace.current.value.agent_status }}
+          {{ agentStatusLabels[workspace.current.value.agent_status] }}
         </span>
       </div>
     </template>
@@ -95,10 +101,10 @@ onBeforeUnmount(() => {
         :max-length="workspace.maxMessageLength.value"
         :placeholder="
           workspace.current.value === null
-            ? 'Create a conversation to begin'
+            ? '输入消息，开始新对话'
             : workspace.inputEnabled.value
-              ? 'Message Pilot'
-              : 'Waiting for the current response'
+              ? '给 Pilot 发送消息'
+              : '正在等待当前回复完成'
         "
         :on-send="workspace.sendMessage"
       />

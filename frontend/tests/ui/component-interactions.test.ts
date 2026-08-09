@@ -161,13 +161,16 @@ const InteractiveConversationItem = defineComponent({
 const InteractiveShell = defineComponent({
   props: {
     mobileOpen: { type: Boolean, required: true },
+    sidebarCollapsed: { type: Boolean, required: true },
   },
   emits: {
     "update:mobileOpen": (_open: boolean): boolean => true,
+    "update:sidebarCollapsed": (_collapsed: boolean): boolean => true,
   },
   setup(props, context) {
     const bindings = runScriptSetup(ShellScript, props, context);
     const mobileOpen = readBindingRef(bindings, "mobileOpen");
+    const sidebarCollapsed = readBindingRef(bindings, "sidebarCollapsed");
     return () =>
       h("shell-host", [
         h("mobile-menu-button", {
@@ -175,7 +178,13 @@ const InteractiveShell = defineComponent({
             mobileOpen.value = true;
           },
         }),
+        h("sidebar-toggle-button", {
+          onClick: (): void => {
+            sidebarCollapsed.value = !sidebarCollapsed.value;
+          },
+        }),
         h("drawer-state", String(mobileOpen.value)),
+        h("sidebar-state", String(sidebarCollapsed.value)),
       ]);
   },
 });
@@ -183,11 +192,16 @@ const InteractiveShell = defineComponent({
 const InteractiveShellHost = defineComponent({
   setup() {
     const mobileOpen = ref(false);
+    const sidebarCollapsed = ref(false);
     return () =>
       h(InteractiveShell, {
         mobileOpen: mobileOpen.value,
+        sidebarCollapsed: sidebarCollapsed.value,
         "onUpdate:mobileOpen": (open: boolean): void => {
           mobileOpen.value = open;
+        },
+        "onUpdate:sidebarCollapsed": (collapsed: boolean): void => {
+          sidebarCollapsed.value = collapsed;
         },
       });
   },
@@ -258,7 +272,7 @@ describe("real script-setup component interactions", () => {
     expect(onSend).toHaveBeenCalledWith("Keep me");
     expect(senderControl).toEqual({ text: "Keep me", clearCount: 0 });
     expect(findTestNode(mounted.root, "composer-error").children[0]?.text).toContain(
-      "draft has been kept",
+      "草稿已保留",
     );
     mounted.app.unmount();
   });
@@ -302,6 +316,24 @@ describe("real script-setup component interactions", () => {
 
     expect(findTestNode(mounted.root, "drawer-state").children[0]?.text).toBe(
       "true",
+    );
+    mounted.app.unmount();
+  });
+
+  it("collapses and restores the desktop conversation sidebar", async () => {
+    const mounted = mountForTest(InteractiveShellHost, {});
+    const toggle = findTestNode(mounted.root, "sidebar-toggle-button");
+
+    await trigger(toggle, "onClick");
+    await nextTick();
+    expect(findTestNode(mounted.root, "sidebar-state").children[0]?.text).toBe(
+      "true",
+    );
+
+    await trigger(toggle, "onClick");
+    await nextTick();
+    expect(findTestNode(mounted.root, "sidebar-state").children[0]?.text).toBe(
+      "false",
     );
     mounted.app.unmount();
   });
