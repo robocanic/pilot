@@ -8,6 +8,7 @@ from typing import Annotated
 from backend.app.api.dependencies import (
     get_conversation_service,
     get_current_user,
+    require_authenticated_write,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
 from backend.app.common.errors import AppError
@@ -82,6 +83,7 @@ def build_conversations_router() -> APIRouter:
     )
     async def create_conversation(
         body: ConversationCreate,
+        _: Annotated[None, Depends(require_authenticated_write)],
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[ConversationService, Depends(get_conversation_service)],
     ) -> ConversationResponse:
@@ -112,6 +114,7 @@ def build_conversations_router() -> APIRouter:
     async def update_conversation(
         conversation_id: ConversationIdPath,
         body: ConversationUpdate,
+        _: Annotated[None, Depends(require_authenticated_write)],
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[ConversationService, Depends(get_conversation_service)],
     ) -> ConversationResponse:
@@ -129,6 +132,7 @@ def build_conversations_router() -> APIRouter:
     )
     async def delete_conversation(
         conversation_id: ConversationIdPath,
+        _: Annotated[None, Depends(require_authenticated_write)],
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[ConversationService, Depends(get_conversation_service)],
     ) -> Response:

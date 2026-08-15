@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "token_shape": {
+    "random_bytes": 32,
+    "encoding": "base64url_without_padding",
+    "encoded_length": 43,
+    "regex": "^[A-Za-z0-9_-]{43}$"
+  },
+  "policies": [
+    {
+      "name": "production_set",
+      "base_url": "https://pilot.example.com",
+      "set_cookie": "__Host-pilot_session=<TOKEN>; Path=/; Secure; HttpOnly; SameSite=Strict",
+      "must_not_contain": [
+        "Domain=",
+        "Max-Age=",
+        "Expires="
+      ]
+    },
+    {
+      "name": "production_clear",
+      "set_cookie": "__Host-pilot_session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Strict",
+      "must_not_contain": [
+        "Domain="
+      ]
+    },
+    {
+      "name": "local_http_set",
+      "base_url": "http://localhost:8000",
+      "set_cookie": "pilot_session=<TOKEN>; Path=/; HttpOnly; SameSite=Strict",
+      "must_not_contain": [
+        "Secure",
+        "Domain=",
+        "Max-Age=",
+        "Expires="
+      ]
+    },
+    {
+      "name": "local_http_clear",
+      "set_cookie": "pilot_session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict",
+      "must_not_contain": [
+        "Secure",
+        "Domain="
+      ]
+    }
+  ],
+  "invalid_token_examples": [
+    "",
+    "short",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  ]
+}

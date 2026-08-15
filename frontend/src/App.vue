@@ -1,7 +1,38 @@
 <script setup lang="ts">
-import { RouterView } from "vue-router";
+import { useRouter } from "vue-router";
+
+import { useSessionStore } from "@/stores";
+
+const session = useSessionStore();
+const router = useRouter();
+
+async function retryBootstrap(): Promise<void> {
+  try {
+    await session.bootstrap();
+  } catch {
+    if (session.status === "anonymous") {
+      await router.replace({ name: "login" });
+    }
+  }
+}
 </script>
 
 <template>
-  <RouterView />
+  <main v-if="session.status === 'unknown'" class="auth-state-page">
+    <section aria-labelledby="auth-state-heading">
+      <h1 id="auth-state-heading">正在连接 Pilot</h1>
+      <p v-if="session.error" role="alert">{{ session.error }}</p>
+      <p v-else>正在安全地检查当前会话…</p>
+      <button
+        v-if="session.error"
+        type="button"
+        class="primary-button"
+        :disabled="session.loading"
+        @click="retryBootstrap"
+      >
+        {{ session.loading ? "正在重试…" : "重试" }}
+      </button>
+    </section>
+  </main>
+  <RouterView v-else />
 </template>

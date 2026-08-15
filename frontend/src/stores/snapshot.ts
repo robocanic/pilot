@@ -33,6 +33,9 @@ export abstract class BaseSnapshotStorage {
   public abstract get(key: string): string | null;
   public abstract set(key: string, value: string): void;
   public abstract remove(key: string): void;
+  public keys(): readonly string[] {
+    return [];
+  }
 }
 
 export class SessionSnapshotStorage extends BaseSnapshotStorage {
@@ -46,6 +49,17 @@ export class SessionSnapshotStorage extends BaseSnapshotStorage {
 
   public override remove(key: string): void {
     window.sessionStorage.removeItem(key);
+  }
+
+  public override keys(): readonly string[] {
+    const keys: string[] = [];
+    for (let index = 0; index < window.sessionStorage.length; index += 1) {
+      const key = window.sessionStorage.key(index);
+      if (key !== null) {
+        keys.push(key);
+      }
+    }
+    return keys;
   }
 }
 
@@ -92,6 +106,15 @@ export class StreamSnapshotRepository {
 
   public clear(userId: EntityId, conversationId: EntityId): void {
     this.#storage.remove(streamSnapshotKey(userId, conversationId));
+  }
+
+  public clearUser(userId: EntityId): void {
+    const prefix = `${SNAPSHOT_PREFIX}:${userId}:`;
+    for (const key of this.#storage.keys()) {
+      if (key.startsWith(prefix)) {
+        this.#storage.remove(key);
+      }
+    }
   }
 }
 

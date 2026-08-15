@@ -30,7 +30,7 @@ from backend.app.services import (
     RedisStreamId,
 )
 from backend.tests.support.streaming import FixtureEventProducer
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from httpx import ASGITransport, AsyncClient
 from pydantic import JsonValue, TypeAdapter
 from redis.asyncio import Redis
@@ -38,13 +38,7 @@ from redis.asyncio import Redis
 TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 TEST_CONVERSATION_ID = 123
 TEST_REQUEST_MESSAGE_ID = 456
-SSE_GOLDEN_PATH = (
-    Path(__file__).parents[3]
-    / "docs"
-    / "contracts"
-    / "phase1"
-    / "sse-golden.json"
-)
+SSE_GOLDEN_PATH = Path(__file__).parents[3] / "docs" / "contracts" / "phase1" / "sse-golden.json"
 
 
 class FakeConversationStreamAccess(BaseConversationStreamAccess):
@@ -78,9 +72,7 @@ def _events() -> tuple[OutboundStreamEvent, ...]:
         SSE_GOLDEN_PATH.read_text(encoding="utf-8")
     )
     chunk = OpenAIChatCompletionChunk.model_validate(fixture["text_chunk"])
-    assistant_persisted = AgentEventEnvelope.model_validate(
-        fixture["assistant_persisted"]
-    )
+    assistant_persisted = AgentEventEnvelope.model_validate(fixture["assistant_persisted"])
     tool_persisted = AgentEventEnvelope.model_validate(fixture["tool_persisted"])
     completed = AgentEventEnvelope(
         conversation_id=str(TEST_CONVERSATION_ID),
@@ -90,18 +82,10 @@ def _events() -> tuple[OutboundStreamEvent, ...]:
         data=LoopCompletedData(final_message_id="459"),
     )
     return (
-        OutboundStreamEvent.model_validate(
-            {"kind": "chat_completion", "data": chunk}
-        ),
-        OutboundStreamEvent.model_validate(
-            {"kind": "agent_event", "data": assistant_persisted}
-        ),
-        OutboundStreamEvent.model_validate(
-            {"kind": "agent_event", "data": tool_persisted}
-        ),
-        OutboundStreamEvent.model_validate(
-            {"kind": "agent_event", "data": completed}
-        ),
+        OutboundStreamEvent.model_validate({"kind": "chat_completion", "data": chunk}),
+        OutboundStreamEvent.model_validate({"kind": "agent_event", "data": assistant_persisted}),
+        OutboundStreamEvent.model_validate({"kind": "agent_event", "data": tool_persisted}),
+        OutboundStreamEvent.model_validate({"kind": "agent_event", "data": completed}),
         OutboundStreamEvent.model_validate({"kind": "done", "data": "[DONE]"}),
     )
 
@@ -202,6 +186,56 @@ async def test_disconnect_does_not_cancel_the_producer(redis_client: Redis) -> N
 
 
 @pytest.mark.asyncio
+async def test_stream_stops_at_passive_session_revalidation_boundary(
+    redis_client: Redis,
+) -> None:
+    store = ConversationEventStore(
+        redis_client,
+        conversation_id=TEST_CONVERSATION_ID,
+        event_ttl_seconds=120,
+    )
+    await store.clear()
+    sink = RedisAgentEventSink(
+        redis_client,
+        conversation_id=TEST_CONVERSATION_ID,
+        event_ttl_seconds=120,
+        stream_maxlen=100,
+    )
+    await sink.append(_events()[0])
+    state = ConversationStreamState(
+        user_id=91,
+        conversation_id=TEST_CONVERSATION_ID,
+        request_message_id=TEST_REQUEST_MESSAGE_ID,
+        agent_status=AgentStatus.RUNNING,
+    )
+    service = ConversationStreamingService(
+        redis_client,
+        FakeConversationStreamAccess(state),
+        heartbeat_seconds=0.05,
+        event_ttl_seconds=120,
+    )
+    valid = True
+    checks = 0
+
+    async def passive_session_is_valid() -> bool:
+        nonlocal checks
+        checks += 1
+        return valid
+
+    subscription = service.stream(
+        state=state,
+        cursor=RedisStreamId.parse("0-0"),
+        passive_session_is_valid=passive_session_is_valid,
+    )
+    assert "chatcmpl_agent_01" in await anext(subscription)
+    valid = False
+    with pytest.raises(StopAsyncIteration):
+        await anext(subscription)
+    assert checks == 2
+    await store.clear()
+
+
+@pytest.mark.asyncio
 async def test_missing_and_expired_streams_emit_one_reset(redis_client: Redis) -> None:
     conversation_id = TEST_CONVERSATION_ID
     store = ConversationEventStore(
@@ -270,10 +304,7 @@ async def test_cross_user_access_is_rejected_before_redis_read(redis_client: Red
         event_ttl_seconds=120,
     )
 
-    assert (
-        await service.get_state(user_id=92, conversation_id=TEST_CONVERSATION_ID)
-        is None
-    )
+    assert await service.get_state(user_id=92, conversation_id=TEST_CONVERSATION_ID) is None
     assert access.calls == [(92, TEST_CONVERSATION_ID)]
 
 
@@ -532,7 +563,16 @@ async def test_events_router_replays_fixture_with_sse_headers(
     )
     app = FastAPI()
     app.state.settings = settings
-    app.include_router(build_events_router(service))
+
+    async def current_user_id(request: Request) -> int:
+        del request
+        return 1
+
+    events_router = build_events_router(
+        service,
+        current_session_dependency=current_user_id,
+    )
+    app.include_router(events_router)
 
     async with AsyncClient(
         transport=ASGITransport(app=app),

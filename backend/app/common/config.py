@@ -81,25 +81,12 @@ class _SettingsGroup(BaseModel):
 
 
 class ApplicationSettings(_SettingsGroup):
-    """Application runtime and development identity settings."""
+    """Application runtime settings."""
 
     environment: AppEnvironment
     debug: bool
     base_url: AnyHttpUrl
-    dev_auth_enabled: bool
-    dev_user_id: int | None = Field(default=None, ge=1)
     spa_dist_dir: Path
-
-    @model_validator(mode="after")
-    def validate_phase1_identity_mode(self) -> Self:
-        """Reject startup modes for which Phase 1 has no safe identity provider."""
-        if not self.dev_auth_enabled:
-            raise ValueError("Phase 1 requires dev_auth_enabled because no production identity exists")
-        if self.dev_user_id is None:
-            raise ValueError("dev_user_id is required when dev_auth_enabled is true")
-        if self.environment in {AppEnvironment.STAGING, AppEnvironment.PRODUCTION}:
-            raise ValueError("Phase 1 cannot start outside a development or test environment")
-        return self
 
 
 class DatabaseSettings(_SettingsGroup):
@@ -119,6 +106,55 @@ class RedisSettings(_SettingsGroup):
     """Redis connection settings."""
 
     url: RedisDsn
+
+
+class AuthSettings(_SettingsGroup):
+    """Local account authentication and browser-session security settings."""
+
+    session_digest_secret: SecretStr = Field(
+        default=SecretStr("local-only-session-secret-replace-me"),
+        min_length=32,
+    )
+    csrf_derivation_secret: SecretStr = Field(
+        default=SecretStr("local-only-csrf-secret-replace-this"),
+        min_length=32,
+    )
+    session_namespace: str = Field(
+        default="pilot:auth:session:v1:",
+        pattern=r"^[a-z0-9][a-z0-9:_-]*:$",
+    )
+    cookie_name: str = Field(default="pilot_session", min_length=1, max_length=128)
+    cookie_secure: bool = False
+    idle_ttl_seconds: int = Field(default=43_200, ge=60, le=31 * 24 * 60 * 60)
+    absolute_ttl_seconds: int = Field(default=604_800, ge=60, le=90 * 24 * 60 * 60)
+    last_seen_write_interval_seconds: int = Field(default=300, ge=1, le=3_600)
+    redis_operation_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    argon2_memory_cost_kib: int = Field(default=19_456, ge=19_456, le=1_048_576)
+    argon2_time_cost: int = Field(default=2, ge=2, le=20)
+    argon2_parallelism: int = Field(default=1, ge=1, le=16)
+    argon2_hash_length: int = Field(default=32, ge=16, le=128)
+    argon2_salt_length: int = Field(default=16, ge=16, le=64)
+    hash_workers: int = Field(default=2, ge=1, le=8)
+    hash_queue_size: int = Field(default=8, ge=0, le=64)
+    hash_queue_timeout_seconds: float = Field(default=0.25, ge=0.05, le=5)
+    hash_operation_timeout_seconds: float = Field(default=10, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def validate_auth_invariants(self) -> Self:
+        """Keep secrets, expiry, and Cookie scope unambiguous."""
+        secrets = {
+            self.session_digest_secret.get_secret_value(),
+            self.csrf_derivation_secret.get_secret_value(),
+        }
+        if len(secrets) != 2:
+            raise ValueError("authentication secrets must be distinct")
+        if self.absolute_ttl_seconds < self.idle_ttl_seconds:
+            raise ValueError("auth absolute TTL must not be shorter than idle TTL")
+        if self.last_seen_write_interval_seconds > self.idle_ttl_seconds:
+            raise ValueError("auth last-seen interval must not exceed idle TTL")
+        if self.cookie_name.startswith("__Host-") and not self.cookie_secure:
+            raise ValueError("__Host- authentication cookies must be Secure")
+        return self
 
 
 class LoggingFileSettings(_SettingsGroup):
@@ -204,11 +240,35 @@ class Settings(BaseSettings):
     application: ApplicationSettings
     database: DatabaseSettings
     redis: RedisSettings
+    auth: AuthSettings = Field(default_factory=AuthSettings)
     logging: LoggingSettings
     llm: LLMSettings
     agent: AgentSettings
     tool: ToolSettings
     sse: SSESettings
+
+    @model_validator(mode="after")
+    def validate_auth_environment(self) -> Self:
+        """Reject unsafe authentication settings in production-like environments."""
+        production_like = self.application.environment in {
+            AppEnvironment.STAGING,
+            AppEnvironment.PRODUCTION,
+        }
+        if production_like:
+            if str(self.application.base_url).split(":", maxsplit=1)[0] != "https":
+                raise ValueError("staging and production authentication require an HTTPS base URL")
+            if not self.auth.cookie_secure or self.auth.cookie_name != "__Host-pilot_session":
+                raise ValueError(
+                    "staging and production require the Secure __Host-pilot_session cookie"
+                )
+            for secret in (
+                self.auth.session_digest_secret,
+                self.auth.csrf_derivation_secret,
+            ):
+                lowered = secret.get_secret_value().casefold()
+                if any(marker in lowered for marker in ("replace", "example", "development")):
+                    raise ValueError("staging and production require non-example auth secrets")
+        return self
 
     @classmethod
     def settings_customise_sources(
@@ -226,9 +286,7 @@ class Settings(BaseSettings):
     @classmethod
     def load(cls, *, config_file: str | Path | None = None) -> Self:
         """Load and validate YAML, using PILOT_CONFIG_FILE when no path is supplied."""
-        configured_path = config_file or os.environ.get(
-            "PILOT_CONFIG_FILE", "backend/config.yaml"
-        )
+        configured_path = config_file or os.environ.get("PILOT_CONFIG_FILE", "backend/config.yaml")
         path = Path(configured_path)
 
         with path.open(encoding="utf-8") as stream:

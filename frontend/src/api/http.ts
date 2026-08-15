@@ -9,6 +9,8 @@ import {
   type MessageCreate,
   type MessageListResponse,
   type MessageSubmissionResponse,
+  type LoginRequest,
+  type RegisterRequest,
   parseBootstrapResponse,
   parseConversationListResponse,
   parseConversationResponse,
@@ -24,6 +26,7 @@ export type HttpRequest = Readonly<{
   method: HttpMethod;
   url: string;
   body?: string;
+  headers?: Readonly<Record<string, string>>;
   signal?: AbortSignal;
 }>;
 
@@ -41,7 +44,7 @@ export class BrowserHttpTransport extends BaseHttpTransport {
     const response = await fetch(request.url, {
       method: request.method,
       body: request.body,
-      headers: request.body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers: request.headers,
       signal: request.signal,
       credentials: "same-origin",
     });
@@ -81,15 +84,90 @@ type ListQuery = Readonly<{
 
 const API_BASE_PATH = "/api/v1";
 
+type RequestAuthentication = "anonymous" | "bootstrap" | "protected";
+
+export type ApiClientAuthContext = Readonly<{
+  getCsrfToken: () => string | null;
+  onUnauthorized: () => Promise<void>;
+}>;
+
+let browserCsrfToken: (() => string | null) = () => null;
+let browserUnauthorizedHandler: (() => Promise<void>) = async () => undefined;
+
+export function configureBrowserApiAuthentication(context: ApiClientAuthContext): void {
+  browserCsrfToken = context.getCsrfToken;
+  browserUnauthorizedHandler = context.onUnauthorized;
+}
+
 export class ApiClient {
   readonly #transport: BaseHttpTransport;
+  readonly #auth: ApiClientAuthContext;
 
-  public constructor(transport: BaseHttpTransport) {
+  public constructor(
+    transport: BaseHttpTransport,
+    auth: ApiClientAuthContext = {
+      getCsrfToken: () => null,
+      onUnauthorized: async () => undefined,
+    },
+  ) {
     this.#transport = transport;
+    this.#auth = auth;
   }
 
   public async getBootstrap(signal?: AbortSignal): Promise<BootstrapResponse> {
-    return this.#request("GET", "/bootstrap", parseBootstrapResponse, undefined, signal);
+    return this.#request(
+      "GET",
+      "/bootstrap",
+      parseBootstrapResponse,
+      undefined,
+      signal,
+      undefined,
+      "bootstrap",
+    );
+  }
+
+  public async register(
+    input: RegisterRequest,
+    signal?: AbortSignal,
+  ): Promise<BootstrapResponse> {
+    return this.#request(
+      "POST",
+      "/auth/register",
+      parseBootstrapResponse,
+      input,
+      signal,
+      201,
+      "anonymous",
+    );
+  }
+
+  public async login(
+    input: LoginRequest,
+    signal?: AbortSignal,
+  ): Promise<BootstrapResponse> {
+    return this.#request(
+      "POST",
+      "/auth/login",
+      parseBootstrapResponse,
+      input,
+      signal,
+      200,
+      "anonymous",
+    );
+  }
+
+  public async logout(signal?: AbortSignal): Promise<void> {
+    const response = await this.#send(
+      {
+        method: "POST",
+        url: `${API_BASE_PATH}/auth/logout`,
+        signal,
+      },
+      "protected",
+    );
+    if (response.status !== 204) {
+      throw await this.#error(response, "protected");
+    }
   }
 
   public async listConversations(
@@ -149,13 +227,16 @@ export class ApiClient {
     conversationId: EntityId,
     signal?: AbortSignal,
   ): Promise<void> {
-    const response = await this.#transport.request({
-      method: "DELETE",
-      url: `${API_BASE_PATH}/conversations/${encodeEntityId(conversationId)}`,
-      signal,
-    });
+    const response = await this.#send(
+      {
+        method: "DELETE",
+        url: `${API_BASE_PATH}/conversations/${encodeEntityId(conversationId)}`,
+        signal,
+      },
+      "protected",
+    );
     if (response.status < 200 || response.status >= 300) {
-      throw mapHttpError(response);
+      throw await this.#error(response, "protected");
     }
   }
 
@@ -196,18 +277,22 @@ export class ApiClient {
     body: object | undefined,
     signal: AbortSignal | undefined,
     expectedStatus?: number,
+    authentication: RequestAuthentication = "protected",
   ): Promise<Result> {
-    const response = await this.#transport.request({
-      method,
-      url: `${API_BASE_PATH}${path}`,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    });
+    const response = await this.#send(
+      {
+        method,
+        url: `${API_BASE_PATH}${path}`,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+      },
+      authentication,
+    );
     if (
       (expectedStatus !== undefined && response.status !== expectedStatus) ||
       (expectedStatus === undefined && (response.status < 200 || response.status >= 300))
     ) {
-      throw mapHttpError(response);
+      throw await this.#error(response, authentication);
     }
     let value: unknown;
     try {
@@ -235,6 +320,49 @@ export class ApiClient {
       }
       throw error;
     }
+  }
+
+  async #send(
+    request: HttpRequest,
+    authentication: RequestAuthentication,
+  ): Promise<HttpResponse> {
+    const headers: Record<string, string> = {};
+    if (request.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    const csrfToken = this.#auth.getCsrfToken();
+    if (
+      authentication === "protected" &&
+      request.method !== "GET" &&
+      csrfToken !== null
+    ) {
+      headers["X-CSRF-Token"] = csrfToken;
+    }
+    try {
+      return await this.#transport.request({
+        ...request,
+        ...(Object.keys(headers).length === 0 ? {} : { headers }),
+      });
+    } catch (error: unknown) {
+      throw new ApiError(
+        0,
+        "network_error",
+        "The server could not be reached.",
+        null,
+        error,
+      );
+    }
+  }
+
+  async #error(
+    response: HttpResponse,
+    authentication: RequestAuthentication,
+  ): Promise<ApiError> {
+    const error = mapHttpError(response);
+    if (response.status === 401 && authentication === "protected") {
+      await this.#auth.onUnauthorized();
+    }
+    return error;
   }
 }
 
@@ -275,4 +403,7 @@ function mapHttpError(response: HttpResponse): ApiError {
   );
 }
 
-export const apiClient = new ApiClient(new BrowserHttpTransport());
+export const apiClient = new ApiClient(new BrowserHttpTransport(), {
+  getCsrfToken: () => browserCsrfToken(),
+  onUnauthorized: () => browserUnauthorizedHandler(),
+});

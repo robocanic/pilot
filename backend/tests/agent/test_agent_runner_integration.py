@@ -51,6 +51,7 @@ from backend.tests.integration.db.conftest import (
     database_url,
     session_factory,
 )
+from backend.tests.support.users import ensure_test_user
 from pydantic import AnyHttpUrl, SecretStr
 
 _DATABASE_FIXTURES = (
@@ -130,7 +131,7 @@ async def create_running_loop(
     async with session_scope(session_factory) as session:
         users = UserRepository(session)
         conversations = ConversationRepository(session)
-        await users.ensure_dev_user(user_id=user_id, display_name="Runner User")
+        await ensure_test_user(session, user_id=user_id, display_name="Runner User")
         conversation = await conversations.create_for_user(
             user_id,
             CreateConversation(title="Runner integration"),

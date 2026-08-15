@@ -9,13 +9,17 @@ import {
   AppShell,
   AppStatusBanner,
 } from "@/components";
+import { ApiError } from "@/api";
+import { useSessionStore } from "@/stores";
 
 import { useConversationWorkspace } from "./useConversationWorkspace";
 
 const route = useRoute();
 const workspace = useConversationWorkspace();
+const session = useSessionStore();
 const mobileOpen = ref(false);
 const sidebarCollapsed = ref(false);
+const logoutError = ref<string | null>(null);
 
 const title = computed(() => workspace.current.value?.title ?? "新对话");
 const agentStatusLabels = {
@@ -31,6 +35,22 @@ async function initialize(): Promise<void> {
 async function selectConversation(conversationId: string): Promise<void> {
   mobileOpen.value = false;
   await workspace.navigateToConversation(conversationId);
+}
+
+async function logout(): Promise<void> {
+  if (session.loading) {
+    return;
+  }
+  logoutError.value = null;
+  try {
+    await session.logout();
+  } catch (error: unknown) {
+    logoutError.value =
+      error instanceof ApiError &&
+      (error.code === "auth_service_unavailable" || error.code === "network_error")
+        ? "暂时无法退出，请稍后重试。"
+        : "退出登录未能完成，请重试。";
+  }
 }
 
 watch(
@@ -59,6 +79,10 @@ onBeforeUnmount(() => {
   <AppShell
     v-model:mobile-open="mobileOpen"
     v-model:sidebar-collapsed="sidebarCollapsed"
+    :display-name="session.user?.display_name ?? null"
+    :logout-loading="session.loading"
+    :logout-error="logoutError"
+    @logout="logout"
   >
     <template #sidebar>
       <AppConversationSidebar

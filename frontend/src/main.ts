@@ -11,7 +11,8 @@ import App from "./App.vue";
 import { createAppRouter } from "./router";
 
 const app = createApp(App);
-app.use(createPinia());
+const pinia = createPinia();
+app.use(pinia);
 app.use(createAppRouter());
 app.use(ElementPlus);
 app.use(ElementPlusX);

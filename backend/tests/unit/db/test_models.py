@@ -14,7 +14,7 @@ from backend.app.db import (
     User,
 )
 from pydantic import ValidationError
-from sqlalchemy import BigInteger, Identity
+from sqlalchemy import BigInteger, Identity, String
 from sqlalchemy.dialects.postgresql import JSONB
 
 
@@ -43,6 +43,16 @@ def test_message_model_uses_postgresql_jsonb_and_frozen_indexes() -> None:
         "uq_messages_conversation_tool_call",
         "uq_messages_user_conversation_client_message",
     }
+
+
+def test_user_password_hash_is_nullable_and_eagerly_mapped() -> None:
+    column = User.__table__.c.password_hash
+
+    assert isinstance(column.type, String)
+    assert column.type.length == 512
+    assert column.nullable
+    assert not User.password_hash.property.deferred
+    assert not User.password_hash.property.raiseload
 
 
 def test_metadata_registers_only_phase1_business_tables() -> None:

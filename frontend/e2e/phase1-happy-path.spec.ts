@@ -25,9 +25,10 @@ type MessageList = Readonly<{
 
 test("refresh resumes the tool loop once and converges to PostgreSQL facts", async ({
   page,
-  request,
 }) => {
   await page.goto("/");
+  await registerAccount(page);
+  const request = page.context().request;
   await expect(page.getByTestId("desktop-layout")).toBeVisible();
   await page.getByTestId("new-conversation").click();
   await expect(page).toHaveURL(/\/$/u);
@@ -122,6 +123,18 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   await expect(page.getByText("Final answer after refresh.", { exact: false })).toBeVisible();
   expect(await streamSnapshotKeys(page)).toEqual([]);
 });
+
+async function registerAccount(page: Page): Promise<void> {
+  const email = `phase1-${crypto.randomUUID()}@example.com`;
+  const password = `Pilot-${crypto.randomUUID()}-credential`;
+  await expect(page).toHaveURL(/\/login(?:\?|$)/u);
+  await page.getByRole("link", { name: "创建账号" }).click();
+  await page.getByLabel("显示名称").fill("Playwright User");
+  await page.getByLabel("邮箱").fill(email);
+  await page.getByLabel("密码").fill(password);
+  await page.getByRole("button", { name: "创建账号" }).click();
+  await expect(page).toHaveURL(/\/$/u);
+}
 
 function conversationIdFrom(page: Page): string {
   const match = /\/c\/([1-9][0-9]*)$/u.exec(new URL(page.url()).pathname);

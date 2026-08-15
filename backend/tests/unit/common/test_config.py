@@ -16,7 +16,7 @@ from pydantic import ValidationError
 @pytest.mark.plan01
 def test_settings_parse_a_complete_yaml_document(settings: Settings) -> None:
     assert settings.application.environment is AppEnvironment.TEST
-    assert settings.application.dev_user_id == 1
+    assert settings.auth.cookie_name == "pilot_session"
     assert str(settings.database.url).startswith("postgresql+asyncpg://")
     assert settings.llm.provider is ProviderName.OPENAI_CHAT_COMPLETIONS
     assert settings.llm.compatibility_profile is CompatibilityProfile.CUSTOM
@@ -92,14 +92,60 @@ def test_settings_reject_a_synchronous_database_driver(
 
 
 @pytest.mark.plan01
-def test_settings_reject_unsupported_production_identity_mode(
+def test_settings_reject_insecure_production_authentication(
     valid_config: dict[str, object],
 ) -> None:
     application = valid_config["application"]
     assert isinstance(application, dict)
     application["environment"] = "production"
 
-    with pytest.raises(ValidationError, match="cannot start"):
+    with pytest.raises(ValidationError, match="HTTPS"):
+        Settings(**valid_config)
+
+
+def test_settings_accept_secure_password_auth_in_production(
+    valid_config: dict[str, object],
+) -> None:
+    application = valid_config["application"]
+    assert isinstance(application, dict)
+    application.update(
+        environment="production",
+        base_url="https://pilot.example.com",
+    )
+    valid_config["auth"] = {
+        "session_digest_secret": "prod-session-secret-with-at-least-32-bytes",
+        "csrf_derivation_secret": "prod-csrf-secret-with-at-least-32-characters",
+        "cookie_name": "__Host-pilot_session",
+        "cookie_secure": True,
+    }
+
+    settings = Settings(**valid_config)
+
+    assert settings.auth.cookie_name == "__Host-pilot_session"
+
+
+@pytest.mark.parametrize(
+    "auth_values",
+    [
+        {
+            "session_digest_secret": "same-secret-value-that-is-at-least-32-bytes",
+            "csrf_derivation_secret": "same-secret-value-that-is-at-least-32-bytes",
+        },
+        {"idle_ttl_seconds": 43_200, "absolute_ttl_seconds": 3_600},
+    ],
+)
+def test_settings_reject_invalid_auth_invariants(
+    valid_config: dict[str, object],
+    auth_values: dict[str, object],
+) -> None:
+    auth = {
+        "session_digest_secret": "test-session-secret-with-at-least-32-bytes",
+        "csrf_derivation_secret": "test-csrf-secret-with-at-least-32-characters",
+    }
+    auth.update(auth_values)
+    valid_config["auth"] = auth
+
+    with pytest.raises(ValidationError):
         Settings(**valid_config)
 
 

@@ -11,3 +11,6 @@ export * from "./composer";
 export { renderSafeMarkdown } from "./markdown";
 export * from "./message-list-model";
 export * from "./message-list-scroll";
+export { default as AppAuthLayout } from "./AppAuthLayout.vue";
+export { default as AppLoginForm } from "./AppLoginForm.vue";
+export { default as AppRegisterForm } from "./AppRegisterForm.vue";

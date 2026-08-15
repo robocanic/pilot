@@ -1,4 +1,4 @@
-"""Typed HTTP dependency wiring for identity and P04 services."""
+"""Typed HTTP dependency wiring for Session identity and application services."""
 
 from __future__ import annotations
 
@@ -20,6 +20,13 @@ from backend.app.agent import (
     OutboundAgentEvent,
     OutboundStreamEvent,
 )
+from backend.app.api.security import (
+    mark_clear_session_cookie,
+    read_session_token,
+    verify_csrf_header,
+)
+from backend.app.auth import BaseTokenCodec
+from backend.app.auth.models import AuthServiceUnavailable, SessionTokenInvalid
 from backend.app.common.config import Settings
 from backend.app.common.errors import AppError
 from backend.app.db import (
@@ -28,10 +35,14 @@ from backend.app.db import (
     Message,
     RecordStatus,
     UserRecord,
-    UserRepository,
     session_scope,
 )
 from backend.app.schemas import AgentEventType
+from backend.app.services.authentication import (
+    AuthenticatedSession,
+    AuthenticationRequired,
+    AuthenticationService,
+)
 from backend.app.services.conversations import ConversationService
 from backend.app.services.message_submission import MessageSubmissionService
 from backend.app.services.streaming import (
@@ -43,35 +54,52 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 
 CurrentUserIdDependency = Callable[[Request], Awaitable[int]]
+CurrentSessionDependency = Callable[[Request], Awaitable[AuthenticatedSession | int]]
 
 
 class BaseCurrentUserProvider(ABC):
-    """Replaceable runtime identity boundary."""
+    """Replaceable runtime Session identity boundary."""
 
     @abstractmethod
-    async def get_current_user(self) -> UserRecord:
-        """Return the authenticated normal user or fail closed."""
+    async def get_authenticated_session(self, request: Request) -> AuthenticatedSession:
+        """Return the authenticated normal user and opaque Session context."""
 
 
-class DevelopmentCurrentUserProvider(BaseCurrentUserProvider):
-    """Load the configured development identity from PostgreSQL."""
+class SessionCurrentUserProvider(BaseCurrentUserProvider):
+    """Resolve the current user from the server-side authentication Session."""
 
-    def __init__(self, session_factory: AsyncSessionFactory, *, user_id: int) -> None:
-        if user_id <= 0:
-            raise ValueError("development user_id must be positive")
-        self._session_factory = session_factory
-        self._user_id = user_id
+    def __init__(
+        self,
+        authentication_service: AuthenticationService,
+        token_codec: BaseTokenCodec,
+    ) -> None:
+        self._authentication_service = authentication_service
+        self._token_codec = token_codec
 
-    async def get_current_user(self) -> UserRecord:
-        async with session_scope(self._session_factory) as session:
-            user = await UserRepository(session).get_normal_by_id(self._user_id)
-            if user is None:
-                raise AppError(
-                    code="current_user_unavailable",
-                    message="The configured development user is unavailable.",
-                    http_status=HTTPStatus.SERVICE_UNAVAILABLE,
-                )
-            return user
+    async def get_authenticated_session(self, request: Request) -> AuthenticatedSession:
+        cached = getattr(request.state, "authenticated_session", None)
+        if isinstance(cached, AuthenticatedSession):
+            return cached
+        try:
+            token = read_session_token(request, token_codec=self._token_codec)
+            if token is None:
+                raise AuthenticationRequired
+            authenticated = await self._authentication_service.authenticate_active(token)
+        except (AuthenticationRequired, SessionTokenInvalid) as error:
+            mark_clear_session_cookie(request)
+            raise AppError(
+                code="auth_required",
+                message="Authentication is required.",
+                http_status=HTTPStatus.UNAUTHORIZED,
+            ) from error
+        except AuthServiceUnavailable as error:
+            raise AppError(
+                code="auth_service_unavailable",
+                message="Authentication is temporarily unavailable.",
+                http_status=HTTPStatus.SERVICE_UNAVAILABLE,
+            ) from error
+        request.state.authenticated_session = authenticated
+        return authenticated
 
 
 def configure_http_api(
@@ -80,29 +108,51 @@ def configure_http_api(
     session_factory: AsyncSessionFactory,
     redis: Redis,
     launcher: BaseAgentLoopLauncher,
+    authentication_service: AuthenticationService,
+    token_codec: BaseTokenCodec,
 ) -> None:
-    """Install P04 runtime dependencies without performing external I/O."""
-    settings = cast(Settings, app.state.settings)
-    user_id = settings.application.dev_user_id
-    if not settings.application.dev_auth_enabled or user_id is None:
-        raise RuntimeError("Phase 1 has no non-development identity provider")
+    """Install runtime dependencies without performing external I/O."""
     app.state.session_factory = session_factory
     app.state.redis = redis
     app.state.agent_loop_launcher = launcher
-    app.state.current_user_provider = DevelopmentCurrentUserProvider(
-        session_factory,
-        user_id=user_id,
+    app.state.authentication_service = authentication_service
+    app.state.auth_token_codec = token_codec
+    app.state.current_user_provider = SessionCurrentUserProvider(
+        authentication_service,
+        token_codec,
     )
 
 
-async def get_current_user(request: Request) -> UserRecord:
+async def get_authenticated_session(request: Request) -> AuthenticatedSession:
     provider = cast(BaseCurrentUserProvider, request.app.state.current_user_provider)
-    return await provider.get_current_user()
+    return await provider.get_authenticated_session(request)
+
+
+async def get_current_user(request: Request) -> UserRecord:
+    return (await get_authenticated_session(request)).user
 
 
 async def get_current_user_id(request: Request) -> int:
     """Reuse the configured identity boundary for SSE authorization."""
     return (await get_current_user(request)).id
+
+
+async def require_authenticated_write(request: Request) -> None:
+    authenticated = await get_authenticated_session(request)
+    codec = cast(BaseTokenCodec, request.app.state.auth_token_codec)
+    verify_csrf_header(
+        request,
+        token=authenticated.token,
+        token_codec=codec,
+    )
+
+
+def get_authentication_service(request: Request) -> AuthenticationService:
+    return cast(AuthenticationService, request.app.state.authentication_service)
+
+
+def get_token_codec(request: Request) -> BaseTokenCodec:
+    return cast(BaseTokenCodec, request.app.state.auth_token_codec)
 
 
 def get_conversation_service(request: Request) -> ConversationService:
@@ -248,8 +298,5 @@ def _validate_bound_conversation(
     conversation_id: int,
 ) -> None:
     value = event.root
-    if (
-        isinstance(value, OutboundAgentEvent)
-        and int(value.data.conversation_id) != conversation_id
-    ):
+    if isinstance(value, OutboundAgentEvent) and int(value.data.conversation_id) != conversation_id:
         raise RuntimeError("An Agent task cannot write another conversation stream")

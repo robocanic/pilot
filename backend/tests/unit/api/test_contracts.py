@@ -60,6 +60,9 @@ def test_openapi_exposes_only_frozen_public_http_contract(settings: Settings) ->
     paths = schema["paths"]
 
     assert set(paths) == {
+        "/api/v1/auth/register",
+        "/api/v1/auth/login",
+        "/api/v1/auth/logout",
         "/api/v1/bootstrap",
         "/api/v1/health/live",
         "/api/v1/health/ready",
@@ -68,6 +71,11 @@ def test_openapi_exposes_only_frozen_public_http_contract(settings: Settings) ->
         "/api/v1/conversations/{conversation_id}/messages",
     }
     components = schema["components"]["schemas"]
+    bootstrap_properties = components["AuthenticatedBootstrapResponse"]["properties"]
+    assert set(bootstrap_properties) == {"user", "csrf_token", "config"}
+    serialized_schema = str(schema).casefold()
+    assert "password_hash" not in serialized_schema
+    assert "session_token" not in serialized_schema
     message_properties = components["MessageResponse"]["properties"]
     assert message_properties["id"]["type"] == "string"
     assert message_properties["conversation_id"]["type"] == "string"

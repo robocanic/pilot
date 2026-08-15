@@ -144,6 +144,10 @@ export class MemorySnapshotStorage extends BaseSnapshotStorage {
     this.values.delete(key);
     this.removed.push(key);
   }
+
+  public override keys(): readonly string[] {
+    return [...this.values.keys()];
+  }
 }
 
 export class RecordingHttpTransport extends BaseHttpTransport {

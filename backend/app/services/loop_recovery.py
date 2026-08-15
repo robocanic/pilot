@@ -22,7 +22,7 @@ class LoopRecoveryError(RuntimeError):
 
 
 class LoopRecoveryService:
-    """Repair one tenant's stale running Conversations during lifespan startup."""
+    """Repair stale running Conversations during lifespan startup."""
 
     def __init__(
         self,
@@ -35,9 +35,7 @@ class LoopRecoveryService:
     async def recover_user(self, user_id: int) -> int:
         """Fail all stale loops for a user and return the repaired count."""
         async with session_scope(self._session_factory) as session:
-            running = await ConversationRepository(session).list_running_for_recovery(
-                user_id
-            )
+            running = await ConversationRepository(session).list_running_for_recovery(user_id)
         repaired = 0
         for conversation in running:
             request_message_id = await self._latest_request_message_id(
@@ -47,6 +45,28 @@ class LoopRecoveryService:
             await self._persistence.fail_and_repair(
                 AgentExecutionContext(
                     user_id=user_id,
+                    conversation_id=conversation.id,
+                    request_message_id=request_message_id,
+                ),
+                "server_restarted",
+                "The server restarted before the Agent Loop completed.",
+            )
+            repaired += 1
+        return repaired
+
+    async def recover_all_users(self) -> int:
+        """Repair all users without exposing a cross-tenant HTTP operation."""
+        async with session_scope(self._session_factory) as session:
+            running = await ConversationRepository(session).list_all_running_for_recovery()
+        repaired = 0
+        for conversation in running:
+            request_message_id = await self._latest_request_message_id(
+                conversation.user_id,
+                conversation.id,
+            )
+            await self._persistence.fail_and_repair(
+                AgentExecutionContext(
+                    user_id=conversation.user_id,
                     conversation_id=conversation.id,
                     request_message_id=request_message_id,
                 ),

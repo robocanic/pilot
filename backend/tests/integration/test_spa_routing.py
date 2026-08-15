@@ -68,7 +68,8 @@ async def test_api_routes_never_fall_back_to_spa(
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
-        base_url="http://testserver",
+        base_url=str(settings.application.base_url),
+        headers={"Origin": str(settings.application.base_url).rstrip("/")},
     ) as client:
         live_response = await client.get("/api/v1/health/live")
         api_root_response = await client.get("/api")

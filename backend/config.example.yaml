@@ -2,8 +2,6 @@ application:
   environment: development
   debug: true
   base_url: http://127.0.0.1:8000
-  dev_auth_enabled: true
-  dev_user_id: 1
   spa_dist_dir: backend/app/web/static
 
 database:
@@ -11,6 +9,26 @@ database:
 
 redis:
   url: redis://127.0.0.1:6379/0
+
+auth:
+  session_digest_secret: local-only-session-secret-replace-me
+  csrf_derivation_secret: local-only-csrf-secret-replace-this
+  session_namespace: "pilot:auth:session:v1:"
+  cookie_name: pilot_session
+  cookie_secure: false
+  idle_ttl_seconds: 43200
+  absolute_ttl_seconds: 604800
+  last_seen_write_interval_seconds: 300
+  redis_operation_timeout_seconds: 2
+  argon2_memory_cost_kib: 19456
+  argon2_time_cost: 2
+  argon2_parallelism: 1
+  argon2_hash_length: 32
+  argon2_salt_length: 16
+  hash_workers: 2
+  hash_queue_size: 8
+  hash_queue_timeout_seconds: 0.25
+  hash_operation_timeout_seconds: 10
 
 logging:
   level: INFO

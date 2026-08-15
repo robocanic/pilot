@@ -14,13 +14,14 @@ from backend.app.db import (
     MessageRepository,
     UserRepository,
 )
+from backend.tests.support.users import ensure_test_user
 
 pytestmark = pytest.mark.asyncio
 
 
 async def _seed_two_conversations(factory: AsyncSessionFactory) -> tuple[int, int]:
     async with factory() as session, session.begin():
-        await UserRepository(session).ensure_dev_user(user_id=1, display_name="User")
+        await ensure_test_user(session, user_id=1, display_name="User")
         conversations = ConversationRepository(session)
         first = await conversations.create_for_user(1, CreateConversation(title="First"))
         second = await conversations.create_for_user(1, CreateConversation(title="Second"))

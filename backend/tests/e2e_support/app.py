@@ -18,6 +18,7 @@ from backend.app.common.config import (
     AgentSettings,
     AppEnvironment,
     ApplicationSettings,
+    AuthSettings,
     DatabaseSettings,
     LLMSettings,
     LogColor,
@@ -31,11 +32,7 @@ from backend.app.common.config import (
     ToolSettings,
 )
 from backend.app.common.provider import CompatibilityProfile, ProviderName
-from backend.app.db import (
-    AsyncSessionFactory,
-    UserRepository,
-    session_scope,
-)
+from backend.app.db import AsyncSessionFactory, session_scope
 from backend.app.main import AgentRuntimeComponents, create_app
 from backend.tests.fakes.llm import (
     FakeChatModelAdapter,
@@ -46,7 +43,7 @@ from backend.tests.fakes.llm import (
     ScriptedToolResponse,
 )
 from backend.tests.fakes.tools import FakeToolArguments
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Response, status
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatGenerationChunk
@@ -63,9 +60,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
-_DEFAULT_DATABASE_URL = (
-    "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
-)
+_DEFAULT_DATABASE_URL = "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
 _DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/13"
 
 
@@ -219,20 +214,9 @@ async def _reset_test_data(application: FastAPI) -> None:
         AsyncSessionFactory,
         application.state.session_factory,
     )
-    settings = cast(Settings, application.state.settings)
-    user_id = settings.application.dev_user_id
-    if user_id is None:
-        raise RuntimeError("The E2E application requires a development user")
     async with session_scope(session_factory) as session:
         await session.execute(
-            text(
-                "TRUNCATE TABLE messages, conversations, users "
-                "RESTART IDENTITY CASCADE"
-            )
-        )
-        await UserRepository(session).ensure_dev_user(
-            user_id=user_id,
-            display_name="Playwright User",
+            text("TRUNCATE TABLE messages, conversations, users RESTART IDENTITY CASCADE")
         )
     redis = cast(Redis, application.state.redis)
     await redis.flushdb()
@@ -260,6 +244,15 @@ def _install_control_routes(
         scenario.release_final_chunk.set()
         return await get_status()
 
+    @router.post("/revoke-sessions", status_code=status.HTTP_204_NO_CONTENT)
+    async def revoke_sessions() -> Response:
+        settings = cast(Settings, application.state.settings)
+        redis = cast(Redis, application.state.redis)
+        keys = [key async for key in redis.scan_iter(match=f"{settings.auth.session_namespace}*")]
+        if keys:
+            await redis.delete(*keys)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
     # The production app may already end with an SPA fallback. Test routes must
     # be matched before it, while remaining entirely absent from create_app().
     for route in reversed(router.routes):
@@ -283,8 +276,6 @@ def _settings() -> Settings:
                     "http://127.0.0.1:8012",
                 )
             ),
-            dev_auth_enabled=True,
-            dev_user_id=1,
             spa_dist_dir=Path(
                 os.environ.get(
                     "PILOT_E2E_SPA_DIST_DIR",
@@ -307,6 +298,12 @@ def _settings() -> Settings:
                     _DEFAULT_REDIS_URL,
                 )
             )
+        ),
+        auth=AuthSettings(
+            session_digest_secret=SecretStr("e2e-session-digest-secret-at-least-32-characters"),
+            csrf_derivation_secret=SecretStr("e2e-csrf-derivation-secret-at-least-32-characters"),
+            cookie_name="pilot_session",
+            cookie_secure=False,
         ),
         logging=LoggingSettings(
             level=LogLevel.INFO,

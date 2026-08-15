@@ -49,9 +49,7 @@ async def test_single_head_and_expected_native_schema(database_engine: AsyncEngi
                 )
             )
         ).mappings()
-        by_column = {
-            (str(row["table_name"]), str(row["column_name"])): row for row in columns
-        }
+        by_column = {(str(row["table_name"]), str(row["column_name"])): row for row in columns}
         for table_name in ("users", "conversations", "messages"):
             identity = by_column[(table_name, "id")]
             assert identity["data_type"] == "bigint"
@@ -67,6 +65,8 @@ async def test_single_head_and_expected_native_schema(database_engine: AsyncEngi
         assert by_column[("messages", "content")]["data_type"] == "jsonb"
         assert by_column[("messages", "tool_calls")]["data_type"] == "jsonb"
         assert by_column[("messages", "provider_state")]["data_type"] == "jsonb"
+        password_hash = by_column[("users", "password_hash")]
+        assert password_hash["data_type"] == "character varying"
 
 
 async def test_required_indexes_and_constraints_exist(database_engine: AsyncEngine) -> None:
@@ -80,7 +80,7 @@ async def test_required_indexes_and_constraints_exist(database_engine: AsyncEngi
                         SELECT indexname
                         FROM pg_indexes
                         WHERE schemaname = current_schema()
-                            AND tablename IN ('conversations', 'messages')
+                            AND tablename IN ('users', 'conversations', 'messages')
                         """
                     )
                 )
@@ -92,7 +92,24 @@ async def test_required_indexes_and_constraints_exist(database_engine: AsyncEngi
             "ix_messages_user_conversation_request_sequence",
             "uq_messages_user_conversation_client_message",
             "uq_messages_conversation_tool_call",
+            "uq_users_normal_email_ci",
         } <= indexes
+
+        user_email_index = await connection.scalar(
+            text(
+                """
+                SELECT indexdef
+                FROM pg_indexes
+                WHERE schemaname = current_schema()
+                    AND indexname = 'uq_users_normal_email_ci'
+                """
+            )
+        )
+        assert isinstance(user_email_index, str)
+        assert "UNIQUE INDEX" in user_email_index
+        assert "lower((email)::text)" in user_email_index
+        assert "email IS NOT NULL" in user_email_index
+        assert "status = 'normal'" in user_email_index
 
         constraints = {
             str(name)

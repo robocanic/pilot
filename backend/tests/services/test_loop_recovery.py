@@ -108,3 +108,21 @@ async def test_startup_recovery_repairs_only_missing_tool_result_and_is_idempote
     repaired = tool_messages[-1]
     assert repaired.content is not None
     assert "server_restarted" in repaired.content
+
+
+async def test_startup_recovery_repairs_running_loops_for_all_users(
+    session_factory: AsyncSessionFactory,
+) -> None:
+    first = await create_running_loop(session_factory, user_id=1)
+    second = await create_running_loop(session_factory, user_id=2)
+    adapter = FakeChatModelAdapter(ScriptedStreamingChatModel(script=()))
+    recovery = LoopRecoveryService(
+        session_factory,
+        RepositoryMessagePersistence(session_factory, adapter),
+    )
+
+    assert await recovery.recover_all_users() == 2
+    assert await recovery.recover_all_users() == 0
+    first_status, _ = await load_loop_state(session_factory, first)
+    second_status, _ = await load_loop_state(session_factory, second)
+    assert first_status == second_status == "failed"

@@ -57,10 +57,14 @@ async def test_bootstrap_live_and_ready_are_safe(
     assert bootstrap.json() == {
         "user": {
             "id": "1",
-            "display_name": "Development User",
+            "email": "integration@example.com",
+            "display_name": "Integration User",
             "role": "user",
         },
-        "config": {"max_message_length": 32768},
+        "csrf_token": bootstrap.json()["csrf_token"],
+        "config": {
+            "max_message_length": 32768,
+        },
     }
     serialized = bootstrap.text.lower()
     assert "api_key" not in serialized
@@ -72,28 +76,24 @@ async def test_bootstrap_live_and_ready_are_safe(
     assert ready.json() == {"status": "ready"}
 
 
-async def test_deleted_development_identity_fails_closed(
+async def test_deleted_authenticated_identity_fails_closed(
     http_client: AsyncClient,
     http_session_factory: AsyncSessionFactory,
 ) -> None:
     async with http_session_factory.begin() as session:
-        await session.execute(
-            update(User)
-            .where(User.id == 1)
-            .values(status=RecordStatus.DELETED)
-        )
+        await session.execute(update(User).where(User.id == 1).values(status=RecordStatus.DELETED))
 
     response = await http_client.get(
         "/api/v1/bootstrap",
         headers={"X-Request-ID": "req_identity_test"},
     )
 
-    assert response.status_code == 503
+    assert response.status_code == 401
     assert response.headers["X-Request-ID"] == "req_identity_test"
     assert response.json() == {
         "error": {
-            "code": "current_user_unavailable",
-            "message": "The configured development user is unavailable.",
+            "code": "auth_required",
+            "message": "Authentication is required.",
             "request_id": "req_identity_test",
         }
     }

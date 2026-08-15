@@ -8,18 +8,20 @@ from http import HTTPStatus
 from typing import Annotated, cast
 
 from backend.app.api.dependencies import (
-    get_current_user,
+    get_authenticated_session,
     get_redis,
     get_session_factory,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
 from backend.app.common.config import Settings
 from backend.app.common.errors import AppError
-from backend.app.db import AsyncSessionFactory, UserRecord
+from backend.app.db import AsyncSessionFactory
+from backend.app.schemas.auth import (
+    AuthenticatedBootstrapResponse,
+    AuthenticatedFrontendConfigResponse,
+    AuthenticatedUserResponse,
+)
 from backend.app.schemas.system import (
-    BootstrapResponse,
-    CurrentUserResponse,
-    FrontendConfigResponse,
     HealthLiveResponse,
     HealthReadyResponse,
 )
@@ -35,17 +37,18 @@ def build_system_router() -> APIRouter:
 
     @router.get(
         "/bootstrap",
-        response_model=BootstrapResponse,
+        response_model=AuthenticatedBootstrapResponse,
         tags=["system"],
     )
     async def get_bootstrap(
         request: Request,
-        user: Annotated[UserRecord, Depends(get_current_user)],
-    ) -> BootstrapResponse:
+    ) -> AuthenticatedBootstrapResponse:
         settings = cast(Settings, request.app.state.settings)
-        return BootstrapResponse(
-            user=CurrentUserResponse.from_record(user),
-            config=FrontendConfigResponse(
+        authenticated = await get_authenticated_session(request)
+        return AuthenticatedBootstrapResponse(
+            user=AuthenticatedUserResponse.from_record(authenticated.user),
+            csrf_token=authenticated.csrf_token.reveal(),
+            config=AuthenticatedFrontendConfigResponse(
                 max_message_length=settings.agent.max_message_length,
             ),
         )
@@ -82,6 +85,7 @@ def build_system_router() -> APIRouter:
 
     document_error_responses(
         router,
+        HTTPStatus.UNAUTHORIZED,
         HTTPStatus.UNPROCESSABLE_ENTITY,
         HTTPStatus.SERVICE_UNAVAILABLE,
     )

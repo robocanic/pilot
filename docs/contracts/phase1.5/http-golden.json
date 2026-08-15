@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "success_cases": [
+    {
+      "name": "register",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/auth/register",
+        "headers": {
+          "Content-Type": "application/json",
+          "Origin": "https://pilot.example.com",
+          "Sec-Fetch-Site": "same-origin"
+        },
+        "json": {
+          "email": " User@Example.COM ",
+          "display_name": " Pilot User ",
+          "password": "correct horse battery staple"
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "Cache-Control": "no-store"
+        },
+        "json": {
+          "user": {
+            "id": "42",
+            "email": "User@example.com",
+            "display_name": "Pilot User",
+            "role": "user"
+          },
+          "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "config": {
+            "max_message_length": 32768
+          }
+        }
+      }
+    },
+    {
+      "name": "login",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/auth/login",
+        "headers": {
+          "Content-Type": "application/json",
+          "Origin": "https://pilot.example.com"
+        },
+        "json": {
+          "email": "user@example.com",
+          "password": "correct horse battery staple"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Cache-Control": "no-store"
+        }
+      }
+    },
+    {
+      "name": "bootstrap",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/bootstrap",
+        "cookie": "__Host-pilot_session=<opaque>"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Cache-Control": "no-store"
+        },
+        "body_contract": "AuthenticatedBootstrapResponse"
+      }
+    },
+    {
+      "name": "logout_valid_session",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/auth/logout",
+        "headers": {
+          "Origin": "https://pilot.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "X-CSRF-Token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        "cookie": "__Host-pilot_session=<opaque>",
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "body": null,
+        "headers": {
+          "Cache-Control": "no-store"
+        }
+      }
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "invalid_credentials_unknown_or_wrong",
+      "status": 401,
+      "error": {
+        "code": "invalid_credentials",
+        "message": "The email or password is invalid."
+      }
+    },
+    {
+      "name": "auth_required",
+      "status": 401,
+      "error": {
+        "code": "auth_required",
+        "message": "Authentication is required."
+      },
+      "clears_cookie": true
+    },
+    {
+      "name": "csrf_failed",
+      "status": 403,
+      "error": {
+        "code": "csrf_failed",
+        "message": "The request could not be verified."
+      }
+    },
+    {
+      "name": "email_unavailable",
+      "status": 409,
+      "error": {
+        "code": "email_unavailable",
+        "message": "This email address is unavailable."
+      }
+    },
+    {
+      "name": "auth_dependency_failure",
+      "status": 503,
+      "clears_cookie": false,
+      "error": {
+        "code": "auth_service_unavailable",
+        "message": "Authentication is temporarily unavailable."
+      }
+    }
+  ]
+}

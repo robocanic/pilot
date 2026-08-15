@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "configured_origin": "https://pilot.example.com",
+  "cases": [
+    {
+      "name": "anonymous_register_valid",
+      "method": "POST",
+      "has_body": true,
+      "content_type": "application/json; charset=utf-8",
+      "sec_fetch_site": "same-origin",
+      "origin": "https://pilot.example.com",
+      "referer": null,
+      "session": "missing",
+      "csrf": null,
+      "decision": "allow_origin_layer"
+    },
+    {
+      "name": "authenticated_write_valid",
+      "method": "POST",
+      "has_body": true,
+      "content_type": "application/json",
+      "sec_fetch_site": "same-origin",
+      "origin": "https://pilot.example.com",
+      "referer": null,
+      "session": "valid",
+      "csrf": "valid",
+      "decision": "allow"
+    },
+    {
+      "name": "same_site_is_not_same_origin",
+      "method": "POST",
+      "has_body": true,
+      "content_type": "application/json",
+      "sec_fetch_site": "same-site",
+      "origin": "https://pilot.example.com",
+      "referer": null,
+      "session": "valid",
+      "csrf": "valid",
+      "decision": "deny_403"
+    },
+    {
+      "name": "origin_mismatch_not_rescued_by_referer",
+      "method": "POST",
+      "has_body": true,
+      "content_type": "application/json",
+      "sec_fetch_site": null,
+      "origin": "https://evil.example",
+      "referer": "https://pilot.example.com/app",
+      "session": "valid",
+      "csrf": "valid",
+      "decision": "deny_403"
+    },
+    {
+      "name": "referer_fallback_valid",
+      "method": "DELETE",
+      "has_body": false,
+      "content_type": null,
+      "sec_fetch_site": null,
+      "origin": null,
+      "referer": "https://pilot.example.com/conversations/7",
+      "session": "valid",
+      "csrf": "valid",
+      "decision": "allow"
+    },
+    {
+      "name": "no_origin_or_referer",
+      "method": "POST",
+      "has_body": true,
+      "content_type": "application/json",
+      "sec_fetch_site": "same-origin",
+      "origin": null,
+      "referer": null,
+      "session": "valid",
+      "csrf": "valid",
+      "decision": "deny_403"
+    },
+    {
+      "name": "simple_form_rejected",
+      "method": "POST",
+      "has_body": true,
+      "content_type": "application/x-www-form-urlencoded",
+      "sec_fetch_site": "same-origin",
+      "origin": "https://pilot.example.com",
+      "referer": null,
+      "session": "missing",
+      "csrf": null,
+      "decision": "deny_403"
+    },
+    {
+      "name": "valid_session_missing_csrf",
+      "method": "POST",
+      "has_body": false,
+      "content_type": null,
+      "sec_fetch_site": "same-origin",
+      "origin": "https://pilot.example.com",
+      "referer": null,
+      "session": "valid",
+      "csrf": "missing",
+      "decision": "deny_403_without_revoke_or_clear"
+    },
+    {
+      "name": "logout_missing_session",
+      "method": "POST",
+      "has_body": false,
+      "content_type": null,
+      "sec_fetch_site": "same-origin",
+      "origin": "https://pilot.example.com",
+      "referer": null,
+      "session": "missing",
+      "csrf": "missing",
+      "decision": "allow_204_and_clear"
+    },
+    {
+      "name": "safe_get_ignores_origin_and_csrf",
+      "method": "GET",
+      "has_body": false,
+      "content_type": null,
+      "sec_fetch_site": "cross-site",
+      "origin": null,
+      "referer": null,
+      "session": "valid",
+      "csrf": "missing",
+      "decision": "not_in_unsafe_pipeline"
+    }
+  ]
+}

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from backend.app.agent import AgentStatus, MessageRole, PersistedToolCall, ProviderState
 from backend.app.db.base import RecordStatus, UserRole
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, model_validator
 
 
 class DatabaseModel(BaseModel):
@@ -24,6 +24,11 @@ class UserRecord(DatabaseModel):
     status: RecordStatus
     created_at: datetime
     updated_at: datetime
+    password_hash: SecretStr | None = None
+
+
+class EmailUnavailable(Exception):
+    """A normal User already owns the requested email identifier."""
 
 
 class ConversationRecord(DatabaseModel):

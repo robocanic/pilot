@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+from typing import Protocol, runtime_checkable
+
 from backend.app.db.base import RecordStatus, UserRole
-from backend.app.db.entities import UserRecord
+from backend.app.db.entities import EmailUnavailable, UserRecord
 from backend.app.db.models import User
 from backend.app.db.repositories.mappers import to_user_record
-from sqlalchemy import select, text
+from pydantic import SecretStr
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@runtime_checkable
+class _ConstraintNameError(Protocol):
+    constraint_name: str | None
 
 
 class UserRepository:
@@ -34,58 +43,68 @@ class UserRepository:
         model = await self._session.scalar(statement)
         return to_user_record(model) if model is not None else None
 
-    async def ensure_dev_user(
+    async def get_normal_by_normalized_email(
+        self,
+        normalized_email: str,
+    ) -> UserRecord | None:
+        statement = select(User).where(
+            User.status == RecordStatus.NORMAL,
+            User.email.is_not(None),
+            func.lower(User.email) == normalized_email.lower(),
+        )
+        model = await self._session.scalar(statement)
+        return to_user_record(model) if model is not None else None
+
+    async def create_registered_user(
+        self,
+        *,
+        normalized_email: str,
+        display_name: str,
+        password_hash: SecretStr,
+    ) -> UserRecord:
+        model = User(
+            email=normalized_email,
+            display_name=display_name,
+            role=UserRole.USER,
+            status=RecordStatus.NORMAL,
+            password_hash=password_hash.get_secret_value(),
+        )
+        self._session.add(model)
+        try:
+            await self._session.flush()
+        except IntegrityError as error:
+            if self._constraint_name(error) == "uq_users_normal_email_ci":
+                raise EmailUnavailable from error
+            raise
+        return to_user_record(model)
+
+    async def compare_and_swap_password_hash(
         self,
         *,
         user_id: int,
-        display_name: str,
-        role: UserRole = UserRole.USER,
-        email: str | None = None,
-    ) -> UserRecord:
-        """Upsert a fixed development identity using legal ALWAYS-identity syntax."""
-        await self._session.execute(
-            text(
-                """
-                INSERT INTO users (id, email, display_name, role, status)
-                OVERRIDING SYSTEM VALUE
-                VALUES (
-                    :user_id,
-                    :email,
-                    :display_name,
-                    CAST(:role AS user_role),
-                    CAST(:status AS record_status)
-                )
-                ON CONFLICT (id) DO UPDATE
-                SET email = EXCLUDED.email,
-                    display_name = EXCLUDED.display_name,
-                    role = EXCLUDED.role,
-                    status = EXCLUDED.status,
-                    updated_at = clock_timestamp()
-                """
-            ),
-            {
-                "user_id": user_id,
-                "email": email,
-                "display_name": display_name,
-                "role": role.value,
-                "status": RecordStatus.NORMAL.value,
-            },
-        )
-        await self._session.execute(
-            text(
-                """
-                SELECT setval(
-                    'users_id_seq',
-                    GREATEST(
-                        (SELECT COALESCE(MAX(id), 1) FROM users),
-                        (SELECT last_value FROM users_id_seq)
-                    ),
-                    true
-                )
-                """
+        expected_hash: SecretStr,
+        replacement_hash: SecretStr,
+    ) -> bool:
+        statement = (
+            update(User)
+            .where(
+                User.id == user_id,
+                User.status == RecordStatus.NORMAL,
+                User.password_hash == expected_hash.get_secret_value(),
             )
+            .values(
+                password_hash=replacement_hash.get_secret_value(),
+                updated_at=func.clock_timestamp(),
+            )
+            .returning(User.id)
         )
-        record = await self.get_normal_by_id(user_id)
-        if record is None:
-            raise RuntimeError("development user upsert did not produce a normal user")
-        return record
+        return (await self._session.scalar(statement)) is not None
+
+    @staticmethod
+    def _constraint_name(error: IntegrityError) -> str | None:
+        current: BaseException | None = error.orig
+        while current is not None:
+            if isinstance(current, _ConstraintNameError):
+                return current.constraint_name
+            current = current.__cause__
+        return None

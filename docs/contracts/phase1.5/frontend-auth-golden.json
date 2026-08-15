@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "states": [
+    "unknown",
+    "anonymous",
+    "authenticated"
+  ],
+  "transitions": [
+    {
+      "from": "unknown",
+      "event": "bootstrap_200",
+      "to": "authenticated",
+      "effects": [
+        "set_user_config_csrf_atomically",
+        "allow_protected_route"
+      ]
+    },
+    {
+      "from": "unknown",
+      "event": "bootstrap_401",
+      "to": "anonymous",
+      "effects": [
+        "clear_auth_memory",
+        "redirect_login_with_safe_redirect"
+      ]
+    },
+    {
+      "from": "unknown",
+      "event": "bootstrap_503",
+      "to": "unknown",
+      "effects": [
+        "show_retryable_unavailable",
+        "do_not_redirect"
+      ]
+    },
+    {
+      "from": "anonymous",
+      "event": "login_or_register_200_201",
+      "to": "authenticated",
+      "effects": [
+        "set_user_config_csrf_atomically",
+        "navigate_safe_redirect_or_root"
+      ]
+    },
+    {
+      "from": "authenticated",
+      "event": "logout_204",
+      "to": "anonymous",
+      "effects": [
+        "stop_sse",
+        "clear_conversation_message_stream_state",
+        "clear_previous_user_snapshots",
+        "clear_auth_memory",
+        "navigate_login"
+      ]
+    },
+    {
+      "from": "authenticated",
+      "event": "logout_503_or_network_error",
+      "to": "authenticated",
+      "effects": [
+        "retain_user_csrf_and_snapshots",
+        "show_retryable_error"
+      ]
+    },
+    {
+      "from": "authenticated",
+      "event": "any_protected_api_401",
+      "to": "anonymous",
+      "single_flight": true,
+      "effects": [
+        "stop_sse",
+        "clear_conversation_message_stream_state",
+        "clear_previous_user_snapshots",
+        "clear_auth_memory",
+        "navigate_login_with_safe_redirect"
+      ]
+    },
+    {
+      "from": "authenticated",
+      "event": "any_protected_api_503",
+      "to": "authenticated",
+      "effects": [
+        "do_not_clear_or_redirect",
+        "surface_retryable_error"
+      ]
+    }
+  ],
+  "safe_redirect_cases": [
+    {
+      "input": "/conversations/42?view=latest",
+      "output": "/conversations/42?view=latest"
+    },
+    {
+      "input": "/",
+      "output": "/"
+    },
+    {
+      "input": "https://evil.example",
+      "output": "/"
+    },
+    {
+      "input": "//evil.example/path",
+      "output": "/"
+    },
+    {
+      "input": "/\\evil.example",
+      "output": "/"
+    },
+    {
+      "input": "javascript:alert(1)",
+      "output": "/"
+    }
+  ],
+  "request_rules": {
+    "credentials": "same-origin",
+    "csrf_header": "attach X-CSRF-Token to authenticated unsafe requests only",
+    "external_json": "parse unknown with runtime validator before store",
+    "secret_storage": "csrf in memory only; session is HttpOnly cookie; password never retained"
+  }
+}

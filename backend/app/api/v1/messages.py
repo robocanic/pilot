@@ -8,6 +8,7 @@ from typing import Annotated
 from backend.app.api.dependencies import (
     get_current_user,
     get_message_submission_service,
+    require_authenticated_write,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
 from backend.app.db import UserRecord
@@ -39,6 +40,7 @@ def build_messages_router() -> APIRouter:
     async def submit_message(
         conversation_id: ConversationIdPath,
         body: MessageCreate,
+        _: Annotated[None, Depends(require_authenticated_write)],
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[
             MessageSubmissionService,

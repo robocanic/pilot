@@ -97,6 +97,11 @@ export const useMessageStore = defineStore("messages", {
       delete this.byConversation[conversationId];
       delete this.errors[conversationId];
     },
+    reset(): void {
+      this.byConversation = {};
+      this.loadingConversationIds = [];
+      this.errors = {};
+    },
   },
 });
 

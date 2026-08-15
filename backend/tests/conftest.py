@@ -8,8 +8,6 @@ VALID_CONFIG: dict[str, object] = {
         "environment": "test",
         "debug": False,
         "base_url": "http://127.0.0.1:8000",
-        "dev_auth_enabled": True,
-        "dev_user_id": 1,
         "spa_dist_dir": "backend/app/web/static",
     },
     "database": {

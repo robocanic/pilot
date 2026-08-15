@@ -36,10 +36,15 @@ describe("conversation workspace orchestration", () => {
     });
     harness.session.user = {
       id: userId,
+      email: "developer@example.com",
       display_name: "Developer",
       role: "user",
     };
-    harness.session.config = { max_message_length: 16_000 };
+    harness.session.config = {
+      max_message_length: 16_000,
+    };
+    harness.session.csrfToken = "A".repeat(43);
+    harness.session.status = "authenticated";
     const submit = vi.spyOn(harness.stream, "submitMessage").mockResolvedValue();
 
     await workspace.createConversation();
@@ -68,14 +73,17 @@ describe("conversation workspace orchestration", () => {
     );
     const currentUser = {
       id: userId,
+      email: "developer@example.com",
       display_name: "Developer",
       role: "user" as const,
     };
-    const config = { max_message_length: 16_000 };
+    const config = {
+      max_message_length: 16_000,
+    };
     vi.spyOn(harness.session, "load").mockImplementation(async () => {
-      harness.session.user = currentUser;
-      harness.session.config = config;
-      return { user: currentUser, config };
+      const result = { user: currentUser, csrf_token: "A".repeat(43), config };
+      harness.session.acceptAuthenticated(result);
+      return result;
     });
     vi.spyOn(harness.conversations, "loadInitial").mockImplementation(async () => {
       harness.conversations.items = [conversation];
@@ -155,10 +163,15 @@ describe("conversation workspace orchestration", () => {
     );
     harness.session.user = {
       id: userId,
+      email: "developer@example.com",
       display_name: "Developer",
       role: "user",
     };
-    harness.session.config = { max_message_length: 16_000 };
+    harness.session.config = {
+      max_message_length: 16_000,
+    };
+    harness.session.csrfToken = "A".repeat(43);
+    harness.session.status = "authenticated";
     harness.conversations.current = {
       ...accepted.conversation,
       agent_status: "idle",

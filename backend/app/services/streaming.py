@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import cast
 
@@ -139,10 +139,7 @@ class RedisAgentEventSink(BaseAgentEventSink):
     async def append(self, event: OutboundStreamEvent) -> str:
         """Append one event and refresh its bounded temporary retention."""
         value = event.root
-        if (
-            value.kind == "agent_event"
-            and int(value.data.conversation_id) != self._conversation_id
-        ):
+        if value.kind == "agent_event" and int(value.data.conversation_id) != self._conversation_id:
             raise ValueError("event conversation_id does not match the scoped sink")
         event_name, data = _event_fields(event)
         stream_id = cast(
@@ -290,15 +287,21 @@ class ConversationStreamingService:
         *,
         state: ConversationStreamState,
         cursor: RedisStreamId,
+        passive_session_is_valid: Callable[[], Awaitable[bool]] | None = None,
     ) -> AsyncIterator[str]:
         """Create a replay iterator after ownership has already been established."""
-        return self._stream(state=state, cursor=cursor)
+        return self._stream(
+            state=state,
+            cursor=cursor,
+            passive_session_is_valid=passive_session_is_valid,
+        )
 
     async def _stream(
         self,
         *,
         state: ConversationStreamState,
         cursor: RedisStreamId,
+        passive_session_is_valid: Callable[[], Awaitable[bool]] | None,
     ) -> AsyncIterator[str]:
         store = ConversationEventStore(
             self._redis,
@@ -335,6 +338,8 @@ class ConversationStreamingService:
                 reset = self._reset_entry(state, StreamResetReason.CORRUPT_EVENT)
                 if reset is not None:
                     yield serialize_sse_event(reset)
+                return
+            if passive_session_is_valid is not None and not await passive_session_is_valid():
                 return
             if entries:
                 for entry in entries:

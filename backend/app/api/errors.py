@@ -8,6 +8,10 @@ from collections.abc import Callable, Coroutine
 from http import HTTPStatus
 from uuid import uuid4
 
+from backend.app.api.security import (
+    apply_deferred_auth_headers,
+    validate_unsafe_request_metadata,
+)
 from backend.app.common.errors import AppError
 from backend.app.schemas.error import ErrorEnvelope, PublicError
 from fastapi import APIRouter, Request, Response
@@ -31,11 +35,12 @@ class ErrorEnvelopeRoute(APIRoute):
         async def envelope_handler(request: Request) -> Response:
             request_id = _request_id(request)
             try:
+                await validate_unsafe_request_metadata(request)
                 response = await original(request)
             except RequestValidationError:
                 response = _error_response(
                     status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-                    code="request_validation_error",
+                    code="request_validation_failed",
                     message="The request is invalid.",
                     request_id=request_id,
                 )
@@ -59,6 +64,7 @@ class ErrorEnvelopeRoute(APIRoute):
                     request_id=request_id,
                 )
             response.headers[REQUEST_ID_HEADER] = request_id
+            apply_deferred_auth_headers(request, response)
             return response
 
         return envelope_handler

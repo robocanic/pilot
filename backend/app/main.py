@@ -22,9 +22,16 @@ from backend.app.api import (
     UUIDCompletionIdFactory,
     build_api_router,
     configure_http_api,
-    get_current_user_id,
+    get_authenticated_session,
 )
 from backend.app.api.v1 import build_events_router
+from backend.app.auth import (
+    BasePasswordHasher,
+    BoundedArgon2PasswordHasher,
+    EmailNormalizer,
+    PasswordPolicy,
+)
+from backend.app.auth.sessions import HmacTokenCodec, RedisSessionStore
 from backend.app.common.config import Settings
 from backend.app.common.logging import configure_logging, shutdown_logging
 from backend.app.db import create_engine, create_session_factory
@@ -33,6 +40,7 @@ from backend.app.services import (
     LoopRecoveryService,
     TaskRegistry,
 )
+from backend.app.services.authentication import AuthenticationService
 from backend.app.web import configure_spa
 from fastapi import FastAPI
 from redis.asyncio import Redis
@@ -70,13 +78,13 @@ class _ApplicationResources:
         redis: Redis,
         task_registry: TaskRegistry,
         recovery: LoopRecoveryService,
-        recovery_user_id: int,
+        password_hasher: BasePasswordHasher,
     ) -> None:
         self.engine = engine
         self.redis = redis
         self.task_registry = task_registry
         self.recovery = recovery
-        self.recovery_user_id = recovery_user_id
+        self.password_hasher = password_hasher
 
 
 @asynccontextmanager
@@ -85,12 +93,13 @@ async def application_lifespan(app: FastAPI) -> AsyncIterator[None]:
     resources = cast(_ApplicationResources, app.state.resources)
     try:
         app.state.ready = False
-        await resources.recovery.recover_user(resources.recovery_user_id)
+        await resources.recovery.recover_all_users()
         app.state.ready = True
         yield
     finally:
         app.state.ready = False
         await resources.task_registry.shutdown()
+        await resources.password_hasher.aclose()
         await resources.redis.aclose()
         await resources.engine.dispose()
         shutdown_logging(app.state.logging_listener)
@@ -107,6 +116,18 @@ def create_app(
     engine = create_engine(resolved_settings.database)
     session_factory = create_session_factory(engine)
     redis = Redis.from_url(str(resolved_settings.redis.url), decode_responses=True)
+    token_codec = HmacTokenCodec(resolved_settings.auth)
+    password_hasher = BoundedArgon2PasswordHasher(
+        resolved_settings.auth,
+        PasswordPolicy(),
+    )
+    authentication_service = AuthenticationService(
+        session_factory,
+        EmailNormalizer(),
+        password_hasher,
+        RedisSessionStore(redis, resolved_settings.auth, token_codec),
+        token_codec,
+    )
     runtime = agent_runtime or _build_default_agent_runtime(resolved_settings)
     provider_config = _provider_config(resolved_settings)
     persistence = RepositoryMessagePersistence(
@@ -135,10 +156,6 @@ def create_app(
     )
     task_registry = TaskRegistry(runner)
     recovery = LoopRecoveryService(session_factory, persistence)
-    recovery_user_id = resolved_settings.application.dev_user_id
-    if recovery_user_id is None:
-        raise RuntimeError("Phase 1 requires a configured development user")
-
     app = FastAPI(
         title="Pilot",
         debug=resolved_settings.application.debug,
@@ -156,13 +173,15 @@ def create_app(
         redis=redis,
         task_registry=task_registry,
         recovery=recovery,
-        recovery_user_id=recovery_user_id,
+        password_hasher=password_hasher,
     )
     configure_http_api(
         app,
         session_factory=session_factory,
         redis=redis,
         launcher=task_registry,
+        authentication_service=authentication_service,
+        token_codec=token_codec,
     )
     streaming_service = ConversationStreamingService(
         redis,
@@ -172,7 +191,7 @@ def create_app(
     )
     events_router = build_events_router(
         streaming_service,
-        current_user_id_dependency=get_current_user_id,
+        current_session_dependency=get_authenticated_session,
         route_prefix="",
     )
     app.include_router(build_api_router(events_router=events_router))

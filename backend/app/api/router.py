@@ -4,6 +4,7 @@ from http import HTTPStatus
 
 from backend.app.api.errors import ErrorEnvelopeRoute
 from backend.app.api.v1 import (
+    build_auth_router,
     build_conversations_router,
     build_messages_router,
     build_system_router,
@@ -23,15 +24,12 @@ def build_api_router(*, events_router: APIRouter | None = None) -> APIRouter:
         route_class=ErrorEnvelopeRoute,
     )
     base_routers = (
+        build_auth_router(),
         build_system_router(),
         build_conversations_router(),
         build_messages_router(),
     )
-    child_routers = (
-        (*base_routers, events_router)
-        if events_router is not None
-        else base_routers
-    )
+    child_routers = (*base_routers, events_router) if events_router is not None else base_routers
     known_routes = tuple(
         route
         for child_router in child_routers

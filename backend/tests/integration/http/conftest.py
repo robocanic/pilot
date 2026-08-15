@@ -11,6 +11,8 @@ from alembic import command
 from alembic.config import Config
 from backend.app.agent import AgentLoopLaunchRequest, BaseAgentLoopLauncher
 from backend.app.api.dependencies import configure_http_api
+from backend.app.auth import EmailNormalizer
+from backend.app.auth.sessions import HmacTokenCodec, RedisSessionStore
 from backend.app.common.config import Settings
 from backend.app.db import (
     AsyncSessionFactory,
@@ -19,16 +21,17 @@ from backend.app.db import (
     session_scope,
 )
 from backend.app.main import create_app
+from backend.app.services.authentication import AuthenticationService
+from backend.tests.fakes.auth import FakePasswordHasher
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-DEFAULT_TEST_DATABASE_URL = (
-    "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
-)
+DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
 
 
 class RecordingLauncher(BaseAgentLoopLauncher):
@@ -75,11 +78,12 @@ async def clean_http_tables(http_engine: AsyncEngine) -> AsyncIterator[None]:
 
 
 @pytest_asyncio.fixture
-async def development_user(http_session_factory: AsyncSessionFactory) -> AsyncIterator[None]:
+async def registered_user(http_session_factory: AsyncSessionFactory) -> AsyncIterator[None]:
     async with session_scope(http_session_factory) as session:
-        await UserRepository(session).ensure_dev_user(
-            user_id=1,
-            display_name="Development User",
+        await UserRepository(session).create_registered_user(
+            normalized_email="registered@example.com",
+            display_name="Registered User",
+            password_hash=SecretStr("$argon2id$test-registered-user"),
         )
     yield
 
@@ -99,27 +103,49 @@ def recording_launcher(
 @pytest_asyncio.fixture
 async def http_redis(settings: Settings) -> AsyncIterator[Redis]:
     redis = Redis.from_url(str(settings.redis.url), decode_responses=True)
+    await _clear_auth_redis(redis)
     yield redis
+    await _clear_auth_redis(redis)
     await redis.aclose()
+
+
+async def _clear_auth_redis(redis: Redis) -> None:
+    keys = [key async for key in redis.scan_iter(match="pilot:auth:*")]
+    if keys:
+        await redis.delete(*keys)
 
 
 @pytest.fixture
 def http_app(
     settings: Settings,
-    development_user: None,
     http_session_factory: AsyncSessionFactory,
     http_redis: Redis,
     recording_launcher: BaseAgentLoopLauncher,
+    password_hasher: FakePasswordHasher,
 ) -> FastAPI:
-    del development_user
     app = create_app(settings)
+    token_codec = HmacTokenCodec(settings.auth)
+    authentication_service = AuthenticationService(
+        http_session_factory,
+        EmailNormalizer(),
+        password_hasher,
+        RedisSessionStore(http_redis, settings.auth, token_codec),
+        token_codec,
+    )
     configure_http_api(
         app,
         session_factory=http_session_factory,
         redis=http_redis,
         launcher=recording_launcher,
+        authentication_service=authentication_service,
+        token_codec=token_codec,
     )
     return app
+
+
+@pytest.fixture
+def password_hasher() -> FakePasswordHasher:
+    return FakePasswordHasher()
 
 
 @pytest_asyncio.fixture
@@ -127,5 +153,28 @@ async def http_client(http_app: FastAPI) -> AsyncIterator[AsyncClient]:
     async with AsyncClient(
         transport=ASGITransport(app=http_app),
         base_url="http://testserver",
+        headers={"Origin": "http://127.0.0.1:8000"},
+    ) as client:
+        registered = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "integration@example.com",
+                "display_name": "Integration User",
+                "password": "correct horse battery staple",
+            },
+        )
+        assert registered.status_code == 201
+        client.headers["X-CSRF-Token"] = registered.json()["csrf_token"]
+        yield client
+
+
+@pytest_asyncio.fixture
+async def anonymous_http_client(
+    http_app: FastAPI,
+) -> AsyncIterator[AsyncClient]:
+    async with AsyncClient(
+        transport=ASGITransport(app=http_app),
+        base_url="http://testserver",
+        headers={"Origin": "http://127.0.0.1:8000"},
     ) as client:
         yield client

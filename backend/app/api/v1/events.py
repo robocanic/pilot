@@ -1,14 +1,23 @@
 """Independent resumable conversation events router."""
 
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import Annotated, cast
 
-from backend.app.api.dependencies import CurrentUserIdDependency
+from backend.app.api.dependencies import (
+    CurrentSessionDependency,
+    get_authenticated_session,
+)
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
-from backend.app.common.config import Settings
+from backend.app.auth.models import AuthServiceUnavailable
 from backend.app.common.errors import AppError
 from backend.app.schemas.common import EntityId
 from backend.app.services import ConversationStreamingService, select_stream_cursor
+from backend.app.services.authentication import (
+    AuthenticatedSession,
+    AuthenticationRequired,
+    AuthenticationService,
+)
 from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from fastapi.responses import StreamingResponse
 
@@ -21,16 +30,17 @@ ConversationIdPath = Annotated[
 def build_events_router(
     service: ConversationStreamingService,
     *,
-    current_user_id_dependency: CurrentUserIdDependency | None = None,
+    current_session_dependency: CurrentSessionDependency | None = None,
     route_prefix: str = "/api/v1",
 ) -> APIRouter:
     """Build the router for later inclusion by the integration plan."""
-    identity = current_user_id_dependency or _configured_development_user_id
+    identity = current_session_dependency or get_authenticated_session
     router = APIRouter(route_class=ErrorEnvelopeRoute)
 
     async def get_conversation_events(
         conversation_id: ConversationIdPath,
-        user_id: Annotated[int, Depends(identity)],
+        request: Request,
+        authenticated: Annotated[AuthenticatedSession | int, Depends(identity)],
         after: Annotated[str | None, Query()] = None,
         last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
     ) -> StreamingResponse:
@@ -42,6 +52,11 @@ def build_events_router(
                 message="The event stream cursor is invalid.",
                 http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
             ) from exc
+        user_id = (
+            authenticated.user.id
+            if isinstance(authenticated, AuthenticatedSession)
+            else authenticated
+        )
         state = await service.get_state(
             user_id=user_id,
             conversation_id=int(conversation_id),
@@ -52,8 +67,27 @@ def build_events_router(
                 message="The conversation was not found.",
                 http_status=HTTPStatus.NOT_FOUND,
             )
+        validator: Callable[[], Awaitable[bool]] | None = None
+        if isinstance(authenticated, AuthenticatedSession):
+            auth_service = cast(
+                AuthenticationService,
+                request.app.state.authentication_service,
+            )
+
+            async def passive_session_is_valid() -> bool:
+                try:
+                    await auth_service.authenticate_passive(authenticated.token)
+                except (AuthenticationRequired, AuthServiceUnavailable):
+                    return False
+                return True
+
+            validator = passive_session_is_valid
         return StreamingResponse(
-            service.stream(state=state, cursor=cursor),
+            service.stream(
+                state=state,
+                cursor=cursor,
+                passive_session_is_valid=validator,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -76,16 +110,3 @@ def build_events_router(
         HTTPStatus.SERVICE_UNAVAILABLE,
     )
     return router
-
-
-async def _configured_development_user_id(request: Request) -> int:
-    """Keep the P05 standalone builder usable until P11 injects P04 identity."""
-    settings = cast(Settings, request.app.state.settings)
-    user_id = settings.application.dev_user_id
-    if user_id is None:
-        raise AppError(
-            code="current_user_unavailable",
-            message="The configured development user is unavailable.",
-            http_status=HTTPStatus.SERVICE_UNAVAILABLE,
-        )
-    return user_id

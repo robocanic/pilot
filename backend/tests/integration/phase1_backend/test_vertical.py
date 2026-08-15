@@ -31,7 +31,6 @@ from backend.app.db import (
     CreateConversation,
     CreateUserMessage,
     MessageRepository,
-    UserRepository,
     create_session_factory,
     session_scope,
 )
@@ -63,6 +62,7 @@ from backend.tests.fakes.tools import (
     barrier_tool,
     successful_tool,
 )
+from backend.tests.support.users import TEST_USER_PASSWORD, ensure_test_user
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
@@ -129,7 +129,8 @@ async def _ensure_user(
 ) -> None:
     factory = create_session_factory(engine)
     async with session_scope(factory) as session:
-        await UserRepository(session).ensure_dev_user(
+        await ensure_test_user(
+            session,
             user_id=user_id,
             display_name=display_name,
         )
@@ -152,6 +153,23 @@ def _runtime(
 
 
 async def _create_conversation(client: AsyncClient) -> int:
+    client.headers["Origin"] = str(client.base_url).rstrip("/")
+    bootstrap = await client.get("/api/v1/bootstrap")
+    if bootstrap.status_code == 401:
+        bootstrap = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "test-user-1@example.com",
+                "password": TEST_USER_PASSWORD,
+            },
+        )
+    assert bootstrap.status_code == 200
+    client.headers.update(
+        {
+            "Origin": str(client.base_url).rstrip("/"),
+            "X-CSRF-Token": str(bootstrap.json()["csrf_token"]),
+        }
+    )
     response = await client.post("/api/v1/conversations", json={})
     assert response.status_code == 201
     return int(response.json()["id"])
@@ -180,6 +198,7 @@ async def _disconnect_sse_after(
     *,
     path: str,
     event_name: str,
+    headers: tuple[tuple[bytes, bytes], ...] = (),
 ) -> RedisStreamId:
     disconnect = asyncio.Event()
     request_sent = False
@@ -220,7 +239,7 @@ async def _disconnect_sse_after(
         "raw_path": path.encode("ascii"),
         "query_string": b"after=0-0",
         "root_path": "",
-        "headers": (),
+        "headers": headers,
         "client": ("127.0.0.1", 50000),
         "server": ("testserver", 80),
         "state": {},
@@ -322,7 +341,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
     async with app.router.lifespan_context(app):
         async with AsyncClient(
             transport=ASGITransport(app=app),
-            base_url="http://testserver",
+            base_url=str(settings.application.base_url),
         ) as client:
             conversation_id = await _create_conversation(client)
             client_message_id = str(uuid4())
@@ -354,10 +373,18 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert busy.status_code == 409
             assert trace.entries == ["echo:start"]
 
+            session_cookie = client.cookies.get(settings.auth.cookie_name)
+            assert session_cookie is not None
             disconnected_cursor = await _disconnect_sse_after(
                 app,
                 path=f"/api/v1/conversations/{conversation_id}/events",
                 event_name=AgentEventType.TOOL_STARTED.value,
+                headers=(
+                    (
+                        b"cookie",
+                        f"{settings.auth.cookie_name}={session_cookie}".encode("ascii"),
+                    ),
+                ),
             )
             task_registry = cast(TaskRegistry, app.state.agent_loop_launcher)
             assert task_registry.active_count == 1
@@ -373,15 +400,9 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             final_prefix, prefix_cursor = await _read_until(
                 store,
                 cursor=disconnected_cursor,
-                predicate=lambda entry: (
-                    entry.event == ""
-                    and "Final " in entry.data
-                ),
+                predicate=lambda entry: entry.event == "" and "Final " in entry.data,
             )
-            assert any(
-                entry.event == AgentEventType.TOOL_COMPLETED.value
-                for entry in final_prefix
-            )
+            assert any(entry.event == AgentEventType.TOOL_COMPLETED.value for entry in final_prefix)
             release_final_chunk.set()
             completed, _ = await _read_until(
                 store,
@@ -399,9 +420,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert resumed.text.count("data: [DONE]") == 1
             assert "private_continuation" not in resumed.text
 
-            messages = await client.get(
-                f"/api/v1/conversations/{conversation_id}/messages"
-            )
+            messages = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
             assert messages.status_code == 200
             assert [item["role"] for item in messages.json()["items"]] == [
                 "user",
@@ -448,25 +467,16 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert "agent.stream.reset" in reset.text
             assert "terminal_stream_missing" in reset.text
 
-            wrong_method = await client.post(
-                f"/api/v1/conversations/{conversation_id}/events"
-            )
+            wrong_method = await client.post(f"/api/v1/conversations/{conversation_id}/events")
             assert wrong_method.status_code == 405
             assert wrong_method.json()["error"]["code"] == "method_not_allowed"
 
             deleted_id = await _create_conversation(client)
-            deleted = await client.delete(
-                f"/api/v1/conversations/{deleted_id}"
-            )
+            deleted = await client.delete(f"/api/v1/conversations/{deleted_id}")
             assert deleted.status_code == 204
-            missing_deleted = await client.get(
-                f"/api/v1/conversations/{deleted_id}/events"
-            )
+            missing_deleted = await client.get(f"/api/v1/conversations/{deleted_id}/events")
             assert missing_deleted.status_code == 404
-            assert (
-                missing_deleted.json()["error"]["code"]
-                == "conversation_not_found"
-            )
+            assert missing_deleted.json()["error"]["code"] == "conversation_not_found"
 
 
 async def test_real_task_registry_enforces_user_quota_and_validation(
@@ -475,11 +485,7 @@ async def test_real_task_registry_enforces_user_quota_and_validation(
 ) -> None:
     await _ensure_user(plan11_engine, user_id=1, display_name="Quota User")
     settings = plan11_settings.model_copy(
-        update={
-            "agent": plan11_settings.agent.model_copy(
-                update={"max_active_loops_per_user": 2}
-            )
-        }
+        update={"agent": plan11_settings.agent.model_copy(update={"max_active_loops_per_user": 2})}
     )
     both_started = asyncio.Event()
     release = asyncio.Event()
@@ -532,7 +538,7 @@ async def test_real_task_registry_enforces_user_quota_and_validation(
     async with app.router.lifespan_context(app):
         async with AsyncClient(
             transport=ASGITransport(app=app),
-            base_url="http://testserver",
+            base_url=str(settings.application.base_url),
         ) as client:
             conversation_ids = [await _create_conversation(client) for _ in range(3)]
             for index, conversation_id in enumerate(conversation_ids[:2]):
@@ -566,7 +572,7 @@ async def test_real_task_registry_enforces_user_quota_and_validation(
             assert len(trace.entries) == 2
 
 
-async def test_redis_failure_degrades_stream_without_corrupting_postgres(
+async def test_redis_failure_blocks_auth_without_corrupting_postgres(
     plan11_settings: Settings,
     plan11_engine: AsyncEngine,
     plan11_redis: Redis,
@@ -599,41 +605,28 @@ async def test_redis_failure_degrades_stream_without_corrupting_postgres(
     async with app.router.lifespan_context(app):
         async with AsyncClient(
             transport=ASGITransport(app=app),
-            base_url="http://testserver",
+            base_url=str(settings.application.base_url),
         ) as client:
-            conversation_id = await _create_conversation(client)
-            accepted = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
+            client.headers["Origin"] = str(client.base_url).rstrip("/")
+            login = await client.post(
+                "/api/v1/auth/login",
                 json={
-                    "content": "Persist without Redis",
-                    "client_message_id": str(uuid4()),
+                    "email": "test-user-1@example.com",
+                    "password": TEST_USER_PASSWORD,
                 },
             )
-            assert accepted.status_code == 202
-            task_registry = cast(TaskRegistry, app.state.agent_loop_launcher)
-            async with asyncio.timeout(10):
-                while task_registry.active_count:
-                    await client.get(
-                        f"/api/v1/conversations/{conversation_id}"
-                    )
+            assert login.status_code == 503
+            assert login.json()["error"]["code"] == "auth_service_unavailable"
 
-            conversation = await client.get(
-                f"/api/v1/conversations/{conversation_id}"
-            )
-            messages = await client.get(
-                f"/api/v1/conversations/{conversation_id}/messages"
-            )
-            assert conversation.json()["agent_status"] == AgentStatus.IDLE.value
-            assert [item["role"] for item in messages.json()["items"]] == [
-                "user",
-                "assistant",
-            ]
-            assert messages.json()["items"][-1]["content"] == (
-                "Stored despite Redis failure."
-            )
-            assert not await plan11_redis.exists(
-                f"conversation:{conversation_id}:events"
-            )
+            session_factory = cast_session_factory(app)
+            async with session_factory() as session:
+                conversations = await ConversationRepository(session).list_normal_for_user(
+                    1,
+                    cursor=None,
+                    limit=10,
+                )
+            assert conversations == ()
+            assert model.call_count == 0
 
 
 async def test_fatal_model_failure_preserves_completed_history(
@@ -676,7 +669,7 @@ async def test_fatal_model_failure_preserves_completed_history(
     async with app.router.lifespan_context(app):
         async with AsyncClient(
             transport=ASGITransport(app=app),
-            base_url="http://testserver",
+            base_url=str(settings.application.base_url),
         ) as client:
             conversation_id = await _create_conversation(client)
             response = await client.post(
@@ -694,20 +687,13 @@ async def test_fatal_model_failure_preserves_completed_history(
             )
             events, _ = await _read_until(
                 store,
-                predicate=lambda entry: entry.event
-                == AgentEventType.LOOP_FAILED.value,
+                predicate=lambda entry: entry.event == AgentEventType.LOOP_FAILED.value,
             )
             assert all(entry.data != "[DONE]" for entry in events)
-            assert "private model failure" not in "".join(
-                entry.data for entry in events
-            )
+            assert "private model failure" not in "".join(entry.data for entry in events)
 
-            conversation = await client.get(
-                f"/api/v1/conversations/{conversation_id}"
-            )
-            messages = await client.get(
-                f"/api/v1/conversations/{conversation_id}/messages"
-            )
+            conversation = await client.get(f"/api/v1/conversations/{conversation_id}")
+            messages = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
             assert conversation.json()["agent_status"] == AgentStatus.FAILED.value
             assert [item["role"] for item in messages.json()["items"]] == [
                 "user",
@@ -808,13 +794,11 @@ async def test_startup_recovery_precedes_ready_and_shutdown_repairs_task(
                 1,
                 stale.id,
             )
-            recovered_messages = (
-                await MessageRepository(session).list_normal_for_conversation(
-                    1,
-                    stale.id,
-                    sequence_cursor=None,
-                    limit=10,
-                )
+            recovered_messages = await MessageRepository(session).list_normal_for_conversation(
+                1,
+                stale.id,
+                sequence_cursor=None,
+                limit=10,
             )
         assert recovered is not None
         assert recovered.agent_status is AgentStatus.FAILED
@@ -828,7 +812,7 @@ async def test_startup_recovery_precedes_ready_and_shutdown_repairs_task(
 
         async with AsyncClient(
             transport=ASGITransport(app=app),
-            base_url="http://testserver",
+            base_url=str(settings.application.base_url),
         ) as client:
             conversation_id = await _create_conversation(client)
             accepted = await client.post(

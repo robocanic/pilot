@@ -31,6 +31,7 @@ export type ErrorEnvelope = Readonly<{
 
 export type CurrentUser = Readonly<{
   id: EntityId;
+  email: string;
   display_name: string;
   role: UserRole;
 }>;
@@ -41,7 +42,19 @@ export type FrontendConfig = Readonly<{
 
 export type BootstrapResponse = Readonly<{
   user: CurrentUser;
+  csrf_token: string;
   config: FrontendConfig;
+}>;
+
+export type RegisterRequest = Readonly<{
+  email: string;
+  display_name: string;
+  password: string;
+}>;
+
+export type LoginRequest = Readonly<{
+  email: string;
+  password: string;
 }>;
 
 export type ConversationError = Readonly<{
@@ -361,17 +374,23 @@ export function parseMessageSubmissionResponse(value: unknown): MessageSubmissio
 
 export function parseBootstrapResponse(value: unknown): BootstrapResponse {
   const record = readRecord(value, "bootstrap");
-  assertOnlyKeys(record, ["user", "config"], "bootstrap");
+  assertOnlyKeys(record, ["user", "csrf_token", "config"], "bootstrap");
   const user = readRecord(record.user, "bootstrap.user");
-  assertOnlyKeys(user, ["id", "display_name", "role"], "bootstrap.user");
+  assertOnlyKeys(user, ["id", "email", "display_name", "role"], "bootstrap.user");
   const config = readRecord(record.config, "bootstrap.config");
   assertOnlyKeys(config, ["max_message_length"], "bootstrap.config");
+  const csrfToken = readString(record.csrf_token, "bootstrap.csrf_token");
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(csrfToken)) {
+    throw new ValidationError("bootstrap.csrf_token must be canonical base64url");
+  }
   return {
     user: {
       id: parseEntityId(user.id, "bootstrap.user.id"),
+      email: readNonEmptyString(user.email, "bootstrap.user.email"),
       display_name: readNonEmptyString(user.display_name, "bootstrap.user.display_name"),
       role: readLiteral(user.role, ["user", "admin"], "bootstrap.user.role"),
     },
+    csrf_token: csrfToken,
     config: {
       max_message_length: readPositiveInteger(
         config.max_message_length,

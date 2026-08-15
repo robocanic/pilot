@@ -135,9 +135,9 @@ async def test_submit_message_commits_then_launches_and_replays_idempotently(
 
 async def test_launcher_observes_committed_message_and_running_state(
     http_session_factory: AsyncSessionFactory,
-    development_user: None,
+    registered_user: None,
 ) -> None:
-    del development_user
+    del registered_user
     async with session_scope(http_session_factory) as session:
         conversation = await ConversationRepository(session).create_for_user(
             1,
@@ -283,9 +283,9 @@ async def test_concurrent_cross_conversation_submissions_respect_user_quota(
     http_session_factory: AsyncSessionFactory,
     recording_launcher: BaseAgentLoopLauncher,
     launch_requests: list[AgentLoopLaunchRequest],
-    development_user: None,
+    registered_user: None,
 ) -> None:
-    del development_user
+    del registered_user
     async with session_scope(http_session_factory) as session:
         conversations = ConversationRepository(session)
         first = await conversations.create_for_user(
@@ -366,9 +366,9 @@ async def test_launcher_failure_preserves_message_and_marks_failed(
 async def test_old_launch_failure_claim_cannot_fail_a_newer_loop(
     http_session_factory: AsyncSessionFactory,
     recording_launcher: BaseAgentLoopLauncher,
-    development_user: None,
+    registered_user: None,
 ) -> None:
-    del development_user
+    del registered_user
     async with session_scope(http_session_factory) as session:
         conversation = await ConversationRepository(session).create_for_user(
             1,

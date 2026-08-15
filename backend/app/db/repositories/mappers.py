@@ -3,6 +3,7 @@
 from backend.app.agent import PersistedToolCall, ProviderState
 from backend.app.db.entities import ConversationRecord, MessageRecord, UserRecord
 from backend.app.db.models import Conversation, Message, User
+from pydantic import SecretStr
 
 
 def to_user_record(model: User) -> UserRecord:
@@ -14,6 +15,7 @@ def to_user_record(model: User) -> UserRecord:
         status=model.status,
         created_at=model.created_at,
         updated_at=model.updated_at,
+        password_hash=(SecretStr(model.password_hash) if model.password_hash is not None else None),
     )
 
 

@@ -22,6 +22,7 @@ from backend.app.db import (
     UserRepository,
     session_scope,
 )
+from backend.tests.support.users import ensure_test_user
 from httpx import AsyncClient
 from sqlalchemy import select, update
 
@@ -82,7 +83,8 @@ async def test_conversation_crud_pagination_and_cross_user_404(
     assert renamed.json()["title"] == "Renamed"
 
     async with session_scope(http_session_factory) as session:
-        other = await UserRepository(session).ensure_dev_user(
+        other = await ensure_test_user(
+            session,
             user_id=2,
             display_name="Other",
         )

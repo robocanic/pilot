@@ -131,6 +131,13 @@ export const useConversationStore = defineStore("conversations", {
         item.id === this.current?.id ? { ...item, agent_status: status } : item,
       );
     },
+    reset(): void {
+      this.items = [];
+      this.current = null;
+      this.nextCursor = null;
+      this.loading = false;
+      this.error = null;
+    },
   },
 });
 

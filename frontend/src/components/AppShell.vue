@@ -1,4 +1,21 @@
 <script setup lang="ts">
+withDefaults(
+  defineProps<{
+    displayName?: string | null;
+    logoutLoading?: boolean;
+    logoutError?: string | null;
+  }>(),
+  {
+    displayName: null,
+    logoutLoading: false,
+    logoutError: null,
+  },
+);
+
+defineEmits<{
+  logout: [];
+}>();
+
 const mobileOpen = defineModel<boolean>("mobileOpen", { required: true });
 const sidebarCollapsed = defineModel<boolean>("sidebarCollapsed", {
   required: true,
@@ -54,6 +71,22 @@ defineSlots<{
           <span aria-hidden="true">☰</span>
         </button>
         <slot name="header" />
+        <details class="app-shell__account">
+          <summary :aria-label="`账号菜单：${displayName ?? '当前用户'}`">
+            {{ displayName ?? "账号" }}
+          </summary>
+          <div class="app-shell__account-menu">
+            <p v-if="logoutError" role="alert">{{ logoutError }}</p>
+            <button
+              type="button"
+              class="secondary-button"
+              :disabled="logoutLoading"
+              @click="$emit('logout')"
+            >
+              {{ logoutLoading ? "正在退出…" : "退出登录" }}
+            </button>
+          </div>
+        </details>
       </header>
       <div class="app-shell__content">
         <slot />
