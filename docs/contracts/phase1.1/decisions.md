@@ -1,4 +1,4 @@
-# Phase 1.5 认证裁决
+# Phase 1.1 认证裁决
 
 > 状态：Frozen for implementation
 >
@@ -10,7 +10,7 @@
 - 注册用户必须同时具备 email/hash；历史 NULL email/hash User 保留但不可认证。
 - 不定义 `UserAuthRecord` 或 `UserAuthRepository`；`UserRecord` 以 `SecretStr | None` 持有 hash，所有查询和
   注册/CAS 持久化统一由 `UserRepository` 提供。API 必须通过独立 response mapper逐字段构造且不得返回 hash。
-- 不增加 `password_changed_at`。Phase 1.5 没有改密、重置、全会话撤销或“密码修改后失效”需求。
+- 不增加 `password_changed_at`。Phase 1.1 没有改密、重置、全会话撤销或“密码修改后失效”需求。
 
 ## D02：AuthSession 只在 Redis
 
@@ -70,7 +70,7 @@
 
 ## D14：同源部署与 Cookie
 
-- Phase 1.5 只支持 SPA/API 同 Origin；不增加 credentialed CORS。
+- Phase 1.1 只支持 SPA/API 同 Origin；不增加 credentialed CORS。
 - production cookie 固定 `__Host-pilot_session; Path=/; Secure; HttpOnly; SameSite=Strict`，无 Domain、Max-Age、Expires。
 - local HTTP 使用 `pilot_session` 且仅去掉 Secure；清除必须镜像原属性并追加 `Max-Age=0` 与 epoch `Expires`。
 

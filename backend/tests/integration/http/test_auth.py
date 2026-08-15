@@ -1,4 +1,4 @@
-"""Phase 1.5 authentication HTTP contract integration tests."""
+"""Phase 1.1 authentication HTTP contract integration tests."""
 
 from __future__ import annotations
 

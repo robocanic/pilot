@@ -1,4 +1,4 @@
-# Phase 1.5 / Plan 04：AuthenticationService 业务编排
+# Phase 1.1 / Plan 04：AuthenticationService 业务编排
 
 ## 状态与依赖
 

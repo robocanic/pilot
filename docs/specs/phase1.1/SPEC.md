@@ -1,30 +1,30 @@
-# Pilot Phase 1.5 本地账号认证工程规范
+# Pilot Phase 1.1 本地账号认证工程规范
 
 > 状态：Completed（SPEC、contracts、P01–P08 与完整交付门禁均已验收）
-> 规范版本：0.3
-> 适用阶段：Phase 1.5 — 用户注册、登录与退出登录
+> 规范版本：0.4
+> 适用阶段：Phase 1.1 — 用户注册、登录与退出登录
 > 实施前置：Phase 1 已完成代码基线
 > 仓库路线图：`docs/plans/overview.md`
 
 ## 1. 文档目的
 
-本文档定义 Pilot Phase 1.5 的产品范围、现有实体评审结论、认证架构、安全基线、跨层协议
-边界与完成定义。Phase 1.5 在 Phase 1 已完成的 Conversation/Message 和 `user_id` 隔离之上，
+本文档定义 Pilot Phase 1.1 的产品范围、现有实体评审结论、认证架构、安全基线、跨层协议
+边界与完成定义。Phase 1.1 在 Phase 1 已完成的 Conversation/Message 和 `user_id` 隔离之上，
 把开发身份替换为统一的本地邮箱密码认证。
 
 本文档不是可执行 Plan。实现必须同时消费已经冻结的：
 
-1. `docs/contracts/phase1.5/` 中的 HTTP JSON、Cookie、CSRF、数据库、Redis 和错误协议。
-2. `docs/contracts/phase1.5/adr-001-auth-primitives.md` 中的 Spike 结论与锁定版本行为。
-3. `docs/plans/phase1.5/00-overview.md` 与按依赖顺序执行的 Plans。
+1. `docs/contracts/phase1.1/` 中的 HTTP JSON、Cookie、CSRF、数据库、Redis 和错误协议。
+2. `docs/contracts/phase1.1/adr-001-auth-primitives.md` 中的 Spike 结论与锁定版本行为。
+3. `docs/plans/phase1.1/00-overview.md` 与按依赖顺序执行的 Plans。
 
 ## 2. 现状评审
 
 ### 2.1 User 实体
 
-当前 `users` 表的基线字段及 Phase 1.5 变更如下：
+当前 `users` 表的基线字段及 Phase 1.1 变更如下：
 
-| 字段 | 当前语义 | Phase 1.5 结论 |
+| 字段 | 当前语义 | Phase 1.1 结论 |
 | --- | --- | --- |
 | `id` | BIGINT Identity 主键 | 保持不变，仍是所有用户资源的隔离 Key |
 | `email` | nullable，注明“为正式认证预留” | 作为登录标识；注册用户必须非空且规范化后唯一，历史 NULL 行不可认证 |
@@ -34,7 +34,7 @@
 | `status` | `normal` / `deleted` | 保持软删除语义；deleted 用户不得建立或继续使用会话 |
 | 审计时间 | `created_at` / `updated_at` | 保持不变 |
 
-`UserRecord` 当前包含 email，但 `CurrentUserResponse`/bootstrap 不返回 email。Phase 1.5 需要在当前用户
+`UserRecord` 当前包含 email，但 `CurrentUserResponse`/bootstrap 不返回 email。Phase 1.1 需要在当前用户
 响应中增加 `email: string`；所有已认证用户必须具备非空 email 与 password hash。
 密码哈希存在于 User ORM 的敏感列和统一 `UserRecord` 的 `SecretStr | None` 字段中，不得进入 API、日志、
 Agent、Tool 或前端 Store；会话密钥也不得越过认证边界。
@@ -53,11 +53,11 @@ Conversation 1 ── N Message
 - `messages.user_id` 冗余保存所有者，并与 `conversation_id` 一起用于显式隔离和索引。
 - Conversation、Message Repository 和 Service 已要求显式传入 `user_id`；访问其他用户资源统一表现为
   `404`。
-- `admin` 当前也没有跨用户读取权。Phase 1.5 不改变此规则。
+- `admin` 当前也没有跨用户读取权。Phase 1.1 不改变此规则。
 - Redis Conversation Stream 按 Conversation 存储，但在读取 Redis 前先通过 PostgreSQL 校验当前用户所有权。
 - 前端流式快照 Key 包含 `user_id + conversation_id`，退出登录时必须清理前一用户的全部快照。
 
-Phase 1.5 只新增一种认证域关联实体：
+Phase 1.1 只新增一种认证域关联实体：
 
 ```text
 User 1 ── N AuthSession
@@ -70,7 +70,7 @@ User 1 ── N AuthSession
 Phase 1 已提供 `BaseCurrentUserProvider`，业务 Router/Service 只消费当前 `UserRecord` 或 `user_id`。
 这是正确的替换边界，应保留。
 
-当前实现仍有以下 Phase 1.5 必须处理的开发身份假设：
+当前实现仍有以下 Phase 1.1 必须处理的开发身份假设：
 
 - `ApplicationSettings` 强制 `dev_auth_enabled=true` 并禁止 staging/production 启动。
 - `configure_http_api()` 只装配 `DevelopmentCurrentUserProvider`。
@@ -81,7 +81,7 @@ Phase 1 已提供 `BaseCurrentUserProvider`，业务 Router/Service 只消费当
 
 ### 2.4 兼容性裁决
 
-Phase 1.5 必须保持以下 Phase 1 冻结事实：
+Phase 1.1 必须保持以下 Phase 1 冻结事实：
 
 - User 仍是唯一租户边界，不新增 Workspace、Organization 或 Tenant。
 - Conversation/Message 的 `user_id` 字段、Repository 过滤、404 防枚举语义保持不变。
@@ -95,7 +95,7 @@ Phase 1.5 必须保持以下 Phase 1 冻结事实：
 
 ### 3.1 目标
 
-Phase 1.5 交付以下闭环：
+Phase 1.1 交付以下闭环：
 
 ```text
 匿名进入应用
@@ -135,7 +135,7 @@ Phase 1.5 交付以下闭环：
 - 修改邮箱、修改显示名、账号删除或账号恢复。
 - 管理员后台、创建管理员或跨用户访问。
 - CAPTCHA、设备指纹、风险评分和完整安全审计平台。
-- 跨 Origin SPA/API 部署。Phase 1.5 只支持同源浏览器应用。
+- 跨 Origin SPA/API 部署。Phase 1.1 只支持同源浏览器应用。
 
 ## 4. 已确认架构决策
 
@@ -153,7 +153,7 @@ Phase 1.5 交付以下闭环：
 
 ### 4.2 密码列保留在 User，由代码边界隔离
 
-Phase 1.5 只有一种本地密码凭据，不为此创建独立 `password_credentials` 表。`password_hash` 直接作为
+Phase 1.1 只有一种本地密码凭据，不为此创建独立 `password_credentials` 表。`password_hash` 直接作为
 nullable 列加入 `users`；迁移需要兼容历史数据，但只有 email/hash 均非空的注册用户可以认证。
 
 本 Phase 不为密码哈希增加认证专用 Record 或 Repository。ORM 随 User 正常加载该列，统一 `UserRecord` 使用
@@ -190,7 +190,7 @@ Router 不得直接访问 Redis Session Store；Conversation/Message/Agent Servi
 
 ## 5. 数据模型
 
-Phase 1.5 只修改 PostgreSQL `users` 表，不新增 PostgreSQL Session 表。AuthSession 使用 Redis 存储并通过
+Phase 1.1 只修改 PostgreSQL `users` 表，不新增 PostgreSQL Session 表。AuthSession 使用 Redis 存储并通过
 TTL 自动清理。
 
 ### 5.1 users 变更
@@ -228,7 +228,7 @@ pilot:auth:session:v1:<token_digest_hex>
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `schema_version` | 十进制字符串 | Redis Value schema 版本，Phase 1.5 固定为 `1` |
+| `schema_version` | 十进制字符串 | Redis Value schema 版本，Phase 1.1 固定为 `1` |
 | `user_id` | 十进制字符串 | Session 所属 User |
 | `created_at` | UTC timestamp | Session 创建时间 |
 | `last_seen_at` | UTC timestamp | 最近一次受控刷新时间 |
@@ -265,7 +265,7 @@ Conversation
 
 - logout 只删除当前 Redis AuthSession，不修改 User、Conversation 或 Message。
 - User 变为 deleted 后，即使 Redis Session 仍存在也必须鉴权失败，并 best-effort 删除该 Session Key。
-- Phase 1.5 不提供 User 删除入口。
+- Phase 1.1 不提供 User 删除入口。
 - idle-expired Session 由 Redis TTL 自动清理；absolute-expired Session 在原子鉴权操作中删除。
 
 ## 6. 注册与密码规则
@@ -314,7 +314,7 @@ Conversation
 
 ### 7.1 会话生命周期
 
-注册成功和登录成功都创建全新 AuthSession；不得复用请求携带的旧 Cookie token。Phase 1.5 默认：
+注册成功和登录成功都创建全新 AuthSession；不得复用请求携带的旧 Cookie token。Phase 1.1 默认：
 
 - idle TTL：12 小时。
 - absolute TTL：7 天。
@@ -349,7 +349,7 @@ __Host-pilot_session=<opaque token>; Path=/; Secure; HttpOnly; SameSite=Strict
   content types。
 - 校验 `Sec-Fetch-Site`；cross-site 和不受信任的 same-site 写请求拒绝。
 - 使用 `Origin`，缺失时回退 `Referer`，与服务端配置的 `application.base_url` 精确 Origin 比较；两者都缺失时失败关闭。
-- 不启用 wildcard credentialed CORS；Phase 1.5 不允许跨 Origin 写请求。
+- 不启用 wildcard credentialed CORS；Phase 1.1 不允许跨 Origin 写请求。
 
 注册和登录尚无认证 session，使用上述 Fetch Metadata + Origin/Referer + JSON 约束。已认证写请求在此基础上
 还必须使用 synchronizer token：
@@ -373,7 +373,7 @@ Agent 后台任务。
 
 ## 8. 认证隐私
 
-Phase 1.5 不实现登录/注册限流，也不解析客户端 IP 或代理转发链。安全日志允许记录 request ID、事件类型、
+Phase 1.1 不实现登录/注册限流，也不解析客户端 IP 或代理转发链。安全日志允许记录 request ID、事件类型、
 结果和内部 user ID；不得记录密码、
 密码哈希、原始 cookie、CSRF token、完整 email、Authorization 或完整请求体。登录错误响应不得区分邮箱不存在、
 用户 deleted、无密码凭据或密码错误。
@@ -523,7 +523,7 @@ sessionStore 增加明确状态：`unknown`、`anonymous`、`authenticated`，�
 
 ## 13. 安全响应与浏览器基线
 
-除 Phase 1 安全规则外，Phase 1.5 至少要求：
+除 Phase 1 安全规则外，Phase 1.1 至少要求：
 
 - 生产全站 HTTPS；部署文档要求 HSTS。
 - 认证页面和响应使用 `Cache-Control: no-store`。
@@ -608,7 +608,7 @@ pnpm --dir frontend build
 
 ## 15. Contracts/ADR 冻结 Gate
 
-任何实现 Plan 开始前，Phase 1.5 contracts 必须冻结：
+任何实现 Plan 开始前，Phase 1.1 contracts 必须冻结：
 
 1. register/login/bootstrap 的完整 JSON golden、logout 204 和 Error Envelope。
 2. Cookie 名称、属性、清除方式及 local HTTP/production HTTPS 差异。
@@ -625,7 +625,7 @@ pnpm --dir frontend build
 
 ## 16. 完成定义
 
-只有同时满足以下条件，Phase 1.5 才算完成：
+只有同时满足以下条件，Phase 1.1 才算完成：
 
 - 用户可用合法 email、display name 和符合规则的密码注册；公开请求不能创建 admin。
 - 密码仅以满足安全参数的 Argon2id PHC hash 存储；统一 UserRecord 以 SecretStr 持有 password_hash，且该字段
@@ -647,7 +647,7 @@ pnpm --dir frontend build
 
 ## 17. 明确留给后续 Phase 的能力
 
-Phase 1.5 完成后，以下需求仍必须通过新的 SPEC/ADR 扩展，不能在本 Phase 顺手预埋：
+Phase 1.1 完成后，以下需求仍必须通过新的 SPEC/ADR 扩展，不能在本 Phase 顺手预埋：
 
 - 邮箱验证和投递基础设施。
 - 密码修改/重置及“修改密码后撤销其他 session”策略。
@@ -675,3 +675,9 @@ Phase 1.5 完成后，以下需求仍必须通过新的 SPEC/ADR 扩展，不能
 
 - 注册和登录请求的密码统一限制为 8–32 Unicode code points。
 - 前端输入属性、提示文案、后端 schema 与 PasswordPolicy 使用同一边界。
+
+### 2026-08-15：阶段编号调整为 Phase 1.1
+
+- 本地账号认证阶段由 Phase 1.5 重命名为 Phase 1.1，并同步 SPEC、contracts、Plans、路线图及相关项目标识。
+- 本次修订只调整阶段编号和文档命名空间，不改变认证范围、协议、实现或完成状态。
+- 已执行的 Alembic revision `20260809_0002_phase15_auth` 保持不变，避免改写数据库身份；镜像标识统一使用 Phase 1.1 命名。

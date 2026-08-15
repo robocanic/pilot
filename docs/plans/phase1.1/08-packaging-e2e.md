@@ -1,4 +1,4 @@
-# Phase 1.5 / Plan 08：打包、纵向回归与完整 E2E
+# Phase 1.1 / Plan 08：打包、纵向回归与完整 E2E
 
 ## 状态与依赖
 
@@ -13,10 +13,10 @@ compose.yaml
 Dockerfile
 backend/tests/e2e_support/**
 frontend/e2e/**
-docs/plans/phase1.5/08-packaging-e2e.md
-docs/plans/phase1.5/00-overview.md
+docs/plans/phase1.1/08-packaging-e2e.md
+docs/plans/phase1.1/00-overview.md
 docs/plans/overview.md
-docs/specs/phase1.5/SPEC.md
+docs/specs/phase1.1/SPEC.md
 ```
 
 允许只为修复集成缺陷最小修改前置Plan路径；必须在交接中列出并重跑其targeted tests。不得借机扩scope或改contracts；协议缺陷先受控修订。
@@ -69,7 +69,7 @@ pnpm --dir frontend typecheck
 pnpm --dir frontend test
 pnpm --dir frontend build
 pnpm --dir frontend exec playwright test --config=e2e/playwright.config.ts
-docker build -t pilot:phase15 .
+docker build -t pilot:phase1-1 .
 ```
 
 Alembic命令若仓库实际入口为不同cwd形式，以现有唯一合法命令执行并在交接记录，不能复制第二套配置。E2E失败必须保存trace/screenshot但不得包含输入密码/token；必要时在artifact上传前脱敏。
@@ -90,7 +90,7 @@ Alembic命令若仓库实际入口为不同cwd形式，以现有唯一合法命�
   404 隔离和 Origin/CSRF 无副作用拒绝，并保留 Phase 1 流式恢复纵向回归。
 - 集成修复最小更新了 `backend/tests/integration/phase1_backend/test_vertical.py` 和
   `backend/tests/integration/test_spa_routing.py`：旧 Phase 1 写请求现在先注册账号并取得 Session/CSRF；
-  Redis 整体不可用时按 Phase 1.5 冻结协议验证 `503 auth_service_unavailable` 且 PostgreSQL 无副作用。
+  Redis 整体不可用时按 Phase 1.1 冻结协议验证 `503 auth_service_unavailable` 且 PostgreSQL 无副作用。
 - 实际验证结果：
   - `docker compose config --quiet`：通过；另以 password/local 与 production-like HTTPS + `__Host-`
     Secure Cookie 配置验证通过。
@@ -104,7 +104,7 @@ Alembic命令若仓库实际入口为不同cwd形式，以现有唯一合法命�
     `pnpm --dir frontend build`：通过。
   - 使用本机 Chrome 执行 `pnpm --dir frontend exec playwright test --config=e2e/playwright.config.ts`：
     3 passed。
-  - `docker build -t pilot:phase1-5 .`：通过；镜像 runtime import 验证通过。
+  - `docker build -t pilot:phase1-1 .`：通过；镜像 runtime import 验证通过。
 - 验证基础设施版本：PostgreSQL 17.10、Redis 7.4.10。
 - 已知非阻塞限制：Vite 仍报告既有主 bundle 大于 500 kB 的拆包建议；不影响本 Phase 的正确性或安全验收。
 - P01–P08、SPEC、Phase 总览与仓库路线图均已更新为 Completed；无必需遗留工作。
@@ -123,3 +123,6 @@ Alembic命令若仓库实际入口为不同cwd形式，以现有唯一合法命�
 - 按产品裁决将注册/登录密码长度统一调整为 8–32 Unicode code points，并同步前后端输入边界与测试。
 - 长度调整后验证：密码/认证 targeted 22 passed，完整后端 234 passed，前端 69 passed；Ruff、mypy、
   typecheck、production build 均通过，使用本机 Chrome 的 Playwright 3 passed。
+- 本地账号认证阶段由 Phase 1.5 重命名为 Phase 1.1；文档命名空间、路线图、Compose 镜像名和测试说明已同步。
+- 重命名验证：`docker compose config --quiet` 通过，contracts golden JSON 均可解析，旧文档路径无残留；
+  Alembic revision 按数据库历史保持不变，镜像构建与 Compose 标识统一使用 Phase 1.1 命名。

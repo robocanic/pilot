@@ -69,22 +69,22 @@ flowchart TD
 
 建立可运行的对话闭环：Conversation/Message 持久化、LangChain Agent Loop、通用 Tool 基础设施、Redis Streams SSE 续接、开发身份、Vue 对话界面和单镜像交付。Phase 1 不交付右侧待办/产物面板、业务 Tool、对象存储、OpenSandbox 或正式认证。
 
-### Phase 1.5：本地账号认证
+### Phase 1.1：本地账号认证
 
 > 状态：已完成建设，进入维护；SPEC、contracts、P01–P08 与完整交付门禁均已验收
 >
-> SPEC：[Phase 1.5 SPEC](../specs/phase1.5/SPEC.md)
+> SPEC：[Phase 1.1 SPEC](../specs/phase1.1/SPEC.md)
 >
-> contracts：[Phase 1.5 contracts](../contracts/phase1.5/)
+> contracts：[Phase 1.1 contracts](../contracts/phase1.1/)
 >
-> plans：[Phase 1.5 计划总览](phase1.5/00-overview.md)
+> plans：[Phase 1.1 计划总览](phase1.1/00-overview.md)
 
 在 Phase 1 已完成的用户隔离基础上补齐本地账号认证：邮箱注册、邮箱密码登录、服务端会话、
-同源 Cookie、CSRF 防护、退出登录，以及登录/注册页面。Phase 1.5 位于已完成的 Phase 1 与规划中的
+同源 Cookie、CSRF 防护、退出登录，以及登录/注册页面。Phase 1.1 位于已完成的 Phase 1 与规划中的
 Phase 2 之间；实际实施以 Phase 1 代码为前置，并保持 Conversation/Message 已有 `user_id` 隔离协议不变。
 
-Phase 1.5 不包含邮箱验证、找回或修改密码、MFA、OIDC/OAuth、账号删除、管理员后台或复杂
-RBAC。具体数据模型、安全边界、HTTP 协议和完成定义以 Phase 1.5 SPEC 为准。
+Phase 1.1 不包含邮箱验证、找回或修改密码、MFA、OIDC/OAuth、账号删除、管理员后台或复杂
+RBAC。具体数据模型、安全边界、HTTP 协议和完成定义以 Phase 1.1 SPEC 为准。
 
 ### Phase 2：Agent 待办
 
@@ -130,7 +130,7 @@ RBAC。具体数据模型、安全边界、HTTP 协议和完成定义以 Phase 1
 
 > 状态：候选能力池；启动时可以按内聚边界拆成多个 Phase，而不是一次性交付
 
-- MFA、OIDC/OAuth、邮箱验证、密码找回等 Phase 1.5 之外的身份能力。
+- MFA、OIDC/OAuth、邮箱验证、密码找回等 Phase 1.1 之外的身份能力。
 - 管理员能力和可扩展 RBAC。
 - Anthropic-compatible Provider。
 - Gemini-compatible Provider。

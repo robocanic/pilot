@@ -1,4 +1,4 @@
-# Phase 1.5 PostgreSQL 契约
+# Phase 1.1 PostgreSQL 契约
 
 > 状态：Frozen for implementation
 

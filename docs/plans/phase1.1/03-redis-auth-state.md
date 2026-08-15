@@ -1,4 +1,4 @@
-# Phase 1.5 / Plan 03：Redis Session 与 CSRF
+# Phase 1.1 / Plan 03：Redis Session 与 CSRF
 
 ## 状态与依赖
 

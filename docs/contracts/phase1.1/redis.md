@@ -1,8 +1,8 @@
-# Phase 1.5 Redis 契约
+# Phase 1.1 Redis 契约
 
 > 状态：Frozen for implementation
 >
-> 支持基线：单 Redis endpoint；Phase 1.5 不声明 Redis Cluster 支持
+> 支持基线：单 Redis endpoint；Phase 1.1 不声明 Redis Cluster 支持
 
 ## 1. Token 与 Key
 

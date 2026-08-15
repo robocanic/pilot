@@ -1,4 +1,4 @@
-# Phase 1.5 HTTP、Cookie 与 CSRF 契约
+# Phase 1.1 HTTP、Cookie 与 CSRF 契约
 
 > 状态：Frozen for implementation
 >

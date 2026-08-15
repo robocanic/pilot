@@ -1,14 +1,14 @@
-# Phase 1.5 实施计划总览
+# Phase 1.1 实施计划总览
 
 > 状态：Completed
 >
-> SPEC：`docs/specs/phase1.5/SPEC.md` 0.3
+> SPEC：`docs/specs/phase1.1/SPEC.md` 0.4
 >
-> contracts：`docs/contracts/phase1.5/`
+> contracts：`docs/contracts/phase1.1/`
 
 ## 1. 开始任何 Plan 前
 
-实施者必须依次阅读 `AGENTS.md`、仓库 `docs/plans/overview.md`、Phase 1.5 SPEC、全部 Phase 1.5 contracts、本总览、当前 Plan，以及已完成前置 Plan 的交接。SPEC 与 contracts 冲突时停止实施并受控修订；Plan 不得自行发明第二套协议。
+实施者必须依次阅读 `AGENTS.md`、仓库 `docs/plans/overview.md`、Phase 1.1 SPEC、全部 Phase 1.1 contracts、本总览、当前 Plan，以及已完成前置 Plan 的交接。SPEC 与 contracts 冲突时停止实施并受控修订；Plan 不得自行发明第二套协议。
 
 ## 2. Plans
 

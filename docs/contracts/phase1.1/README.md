@@ -1,12 +1,12 @@
-# Phase 1.5 冻结契约索引
+# Phase 1.1 冻结契约索引
 
 > 状态：Frozen for implementation
 >
 > 冻结日期：2026-08-09
 >
-> 输入：`docs/specs/phase1.5/SPEC.md`
+> 输入：`docs/specs/phase1.1/SPEC.md`
 
-本目录把 Phase 1.5 的安全边界和跨层行为冻结为实现输入。SPEC 定义范围和完成定义；本目录定义精确算法、字段、状态与 golden fixtures。发生冲突时必须停止实现并受控修订，不能在代码中形成第二套协议。
+本目录把 Phase 1.1 的安全边界和跨层行为冻结为实现输入。SPEC 定义范围和完成定义；本目录定义精确算法、字段、状态与 golden fixtures。发生冲突时必须停止实现并受控修订，不能在代码中形成第二套协议。
 
 ## 契约文件
 

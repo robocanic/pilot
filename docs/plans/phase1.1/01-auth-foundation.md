@@ -1,4 +1,4 @@
-# Phase 1.5 / Plan 01：认证基础、依赖与密码 primitives
+# Phase 1.1 / Plan 01：认证基础、依赖与密码 primitives
 
 ## 状态与依赖
 

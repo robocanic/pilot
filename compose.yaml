@@ -45,7 +45,7 @@ services:
       args:
         NODE_IMAGE: ${PILOT_NODE_IMAGE:-node:22-alpine}
         PYTHON_IMAGE: ${PILOT_PYTHON_IMAGE:-python:3.12-slim}
-    image: pilot-phase1-5:${PILOT_IMAGE_TAG:-local}
+    image: pilot-phase1-1:${PILOT_IMAGE_TAG:-local}
     environment:
       PILOT_APPLICATION__ENVIRONMENT: ${PILOT_ENVIRONMENT:-development}
       PILOT_APPLICATION__BASE_URL: ${PILOT_BASE_URL:-http://localhost:${PILOT_APP_PORT:-8000}}

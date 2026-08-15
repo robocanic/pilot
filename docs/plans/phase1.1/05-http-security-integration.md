@@ -1,4 +1,4 @@
-# Phase 1.5 / Plan 05：HTTP 安全边界与后端应用装配
+# Phase 1.1 / Plan 05：HTTP 安全边界与后端应用装配
 
 ## 状态与依赖
 

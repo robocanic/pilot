@@ -1,4 +1,4 @@
-# Phase 1.5 / Plan 02：PostgreSQL User 认证持久化
+# Phase 1.1 / Plan 02：PostgreSQL User 认证持久化
 
 ## 状态与依赖
 
