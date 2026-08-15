@@ -26,6 +26,7 @@
   是锁定版本可用的多流 API；迭代项为
   `{"type": <mode>, "ns": <namespace>, "data": <payload>}`，不是旧版
   `(mode, payload)` tuple。`astream_events(version="v2")` 不是 Runner 的主数据源。
-- 锁定版本的默认 ToolNode 并发调度同一 assistant Message 中的多个 Tool Call。Phase 1 必须
-  在 `awrap_tool_call` 外层接入按 index 的 Ordered Coordinator，不能依赖默认调度顺序或
-  Provider 参数。
+- 锁定版本的默认 ToolNode 并发调度同一 assistant Message 中的多个 Tool Call。Phase 1
+  在 `awrap_tool_call` 外层保留应用协调器，但从全链路串行修订为“Tool Handler 并行、结果按
+  `tool_calls[]` index 有序提交”。协调器不依赖默认任务完成顺序或 Provider 参数；它必须在并发前
+  校验完整批次，并保证 tool Message、`message.persisted` 与 terminal Tool 事件的稳定 index 顺序。

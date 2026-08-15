@@ -45,7 +45,7 @@ from backend.app.agent.models import (
 )
 from backend.app.agent.providers.base import ProviderConfigurationError
 from backend.app.agent.tools.base import ToolBatchError
-from backend.app.agent.tools.ordered import OrderedToolCoordinator
+from backend.app.agent.tools.parallel import ParallelToolCoordinator
 from backend.app.schemas import (
     AgentEventEnvelope,
     AgentEventType,
@@ -157,7 +157,7 @@ class AgentRunner:
                 context=context,
                 executor=self._tool_executor,
                 persistence=self._persistence,
-                coordinator=OrderedToolCoordinator(),
+                coordinator=ParallelToolCoordinator(),
             )
             limits = LimitMiddleware(
                 max_model_calls=self._max_model_calls,

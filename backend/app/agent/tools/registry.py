@@ -66,7 +66,7 @@ class ToolRegistry(BaseToolRegistry):
                 name=definition.name,
                 arguments=validated.model_dump_json(),
                 # LangChain injects the call ID but not its assistant-array index.
-                # Plan 08 supplies the real index to OrderedToolBatch before this handler runs.
+                # Tool middleware supplies the real batch index before this handler runs.
                 index=0,
                 context=context,
             )

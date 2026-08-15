@@ -1,7 +1,7 @@
 # Pilot Phase 1 工程规范
 
 > 状态：Implemented（维护中）  
-> 规范版本：0.4  
+> 规范版本：0.5
 > 适用阶段：Phase 1 — 对话脚手架  
 > 仓库路线图：`docs/plans/overview.md`
 
@@ -58,7 +58,7 @@ Phase 1 包含：
 - 中间消息列表和消息输入框。
 - 对话及完整 Message 历史的 PostgreSQL 持久化。
 - 基于 `langchain.agents.create_agent`、由 LangGraph runtime 执行并支持多轮 Tool Call 的标准 Agent Loop。
-- 通用 Tool Registry、Pydantic 参数校验、顺序执行器和测试用 Fake Tool。
+- 通用 Tool Registry、Pydantic 参数校验、并行执行协调器和测试用 Fake Tool。
 - OpenAI-compatible Chat Completions Provider 配置、LangChain Message 归一化和 SSE 转换。
 - 基于 Redis Streams 的 Conversation 临时事件缓冲。
 - 可在页面刷新后续接的 SSE。
@@ -634,7 +634,9 @@ Middleware 不得绕过 Runner 独立调用 `BaseAgentEventSink` 或 Redis。Mid
 
 - `create_agent` 的 Runtime Context 注入 `user_id`、`conversation_id` 和 `request_message_id`；Tool Executor 只从该服务端上下文读取资源归属，不得信任模型参数中的资源归属 ID。
 - 每次调用前必须完成参数 JSON 聚合和 Pydantic 校验，禁止对参数或结果使用 `eval`。
-- Phase 1 即使一个 assistant Message 产生多个 Tool Call，也必须由 Tool Execution Middleware 和顺序执行协调器按照 `tool_calls` 数组顺序进入 Tool Executor，暂不并行执行 Tool 函数。不得仅依赖 Provider 的 `parallel_tool_calls=false`，因为并非所有兼容 Provider 都支持该参数。
+- 一个 assistant Message 产生多个 Tool Call 时，Tool Execution Middleware 必须先从完整 `tool_calls[]` 冻结调用 ID、参数、index 和共享 Execution Context，然后允许各 Tool Handler 并行执行。不得依赖 Provider 的 `parallel_tool_calls` 参数解释应用侧并发语义。
+- 并行只覆盖 Tool Handler 执行阶段；Tool Result 必须按 `tool_calls[]` index 进入有序提交阶段，依次完成 tool Message 持久化、`message.persisted` 和 `tool.completed` / `tool.failed` 终态事件，再返回 Agent State。这保证 PostgreSQL Message 和终态事件仍按原 Tool Call 数组顺序稳定。
+- `tool.started` 表示实际 Handler 已进入执行；多个 started 事件可在任一结果提交前出现。并行 Tool 之间不建立副作用先后关系，依赖顺序副作用的任务必须由模型拆成多轮 Tool Call。
 - Tool 开始前发送 `agent.tool.started`；成功或可恢复失败后持久化一条 tool Message，再发送 `agent.tool.completed` 或 `agent.tool.failed`。
 - 可恢复的 Tool 错误以结构化、脱敏的 Tool Result 返回模型，由模型决定是否重试或换用其他方案；基础设施错误或达到循环上限时终止 Agent Loop。
 - 未来具有外部副作用的 Tool 必须以 `tool_call_id` 作为幂等键；Phase 1 不提前实现具体业务副作用。
@@ -712,12 +714,12 @@ openai_chat_completions
 11. 当前模型调用结束后，Message Persistence Middleware 校验完整 `AIMessage`，提取 `provider_state` 并形成数据库 assistant Message：
     - 如果包含 `tool_calls`，在事务中分配 `sequence_no`、持久化 assistant Message，提交后通过 Runtime Stream Writer 发出内部 `message.persisted` 事件，然后才允许 Tool 执行；Runner 将该事件转换为 `agent.message.persisted` 并交给 `BaseAgentEventSink`。
     - 如果不包含 `tool_calls`，它就是最终 assistant Message；在同一事务中持久化该 Message 并把 Conversation 恢复为 `idle`。
-12. Tool Execution Middleware 对 assistant Message 中的 Tool Call 按数组顺序执行：
-    - 等待顺序执行协调器允许当前 `tool_call_id` 进入 Tool Executor。
-    - 写入 `agent.tool.started`。
-    - 聚合并校验 arguments，调用 Tool Executor。
-    - 无论成功还是可恢复失败，都在事务中持久化一条匹配 `tool_call_id` 的 tool Message。
-    - 提交后通过 Runtime Stream Writer 依次发出内部 `message.persisted` 和 `tool.completed` 或 `tool.failed` 事件，Runner 将其转换为对应 `agent.*` 事件并交给 `BaseAgentEventSink`；最后把对应 LangChain `ToolMessage` 返回 Agent State。
+12. Tool Execution Middleware 对 assistant Message 中的 Tool Call 执行“并行 Handler、有序提交”：
+    - 从完整 `tool_calls[]` 注册隔离的并行批次，校验连续 index、唯一 `tool_call_id` 和共享 Execution Context。
+    - 每个调用在实际进入 Tool Executor 前写入 `agent.tool.started`，随后各 Tool Executor 调用可并行运行。
+    - 完成 arguments 聚合和校验，调用 Tool Executor；可恢复失败也作为该 index 的完整 Tool Result。
+    - 执行完成后按 `tool_calls[]` index 等待提交令牌；无论成功还是可恢复失败，都在事务中持久化一条匹配 `tool_call_id` 的 tool Message。
+    - 提交后通过 Runtime Stream Writer 依次发出内部 `message.persisted` 和 `tool.completed` 或 `tool.failed` 事件，Runner 将其转换为对应 `agent.*` 事件并交给 `BaseAgentEventSink`；释放下一 index 后把对应 LangChain `ToolMessage` 返回 Agent State。
 13. 所有 Tool Message 持久化并进入 Agent State 后，LangChain Agent 自动再次调用模型，重复步骤 10–12，直到产生无 Tool Call 的最终 assistant Message 或达到循环限制。
 14. 步骤 11 中最终 assistant Message 与 Conversation `agent_status=idle` 的事务提交后，Runner 依次写入 `agent.message.persisted`、`agent.loop.completed`、唯一的 `data: [DONE]`，然后让 SSE 在事件消费完毕后关闭。
 15. Agent Loop 遇到致命错误时，Runner 保留此前已经完成的 assistant/tool Message，不持久化当前尚未完成的 assistant delta；对任何已持久化但尚无结果的 Tool Call 补写 `tool_not_executed` 或 `tool_result_unknown` 等脱敏终止 Tool Message，然后把 Conversation 更新为 `failed`，写入 `agent.loop.failed`。
@@ -1057,7 +1059,8 @@ Phase 1：
 - 同一 Conversation 同时最多一个 Agent Loop。
 - 每个用户同时处于 `agent_status=running` 的 Conversation 数量通过配置限制。
 - 每个 Agent Loop 的模型调用次数和 Tool Call 总数都有硬上限。
-- Phase 1 的多个 Tool Call 按 assistant Message 中的顺序执行，不并行执行。
+- 同一 assistant Message 的多个 Tool Handler 并行执行；Tool Message 持久化和终态事件按 `tool_calls[]` index 有序提交。
+- 任一并行调用发生致命异常或取消时，批次进入 aborted 并唤醒等待提交的调用；已进入 Handler 的外部副作用无法由协调器回滚，有副作用 Tool 必须以 `tool_call_id` 实现幂等。
 - 每个 Tool 有执行超时和最大输出大小；超过限制按 Tool 或 Agent Loop 错误处理。
 - 每个 Conversation 的临时 Redis Stream 设 TTL 和 MAXLEN。
 - Agent Runner 可以合并过细的 token delta，再按短时间窗口或大小阈值生成合法 `chat.completion.chunk` 写入 Redis，避免“一 token 一事件”。
@@ -1085,7 +1088,8 @@ Phase 1：
 - Provider 私有 reasoning delta 不污染标准 OpenAI chunk；Tool Call 所必需的 continuation state 能写入并从服务端私有 `provider_state` 恢复。
 - Message API、SSE、日志和前端 Store 均不暴露 `provider_state`。
 - `openai`、`deepseek`、`qwen` 和 `custom` compatibility profile 只发送各自允许的参数，不能仅凭 Base URL 猜测。
-- 一个 assistant Message 中的多个 Tool Call 按顺序执行，并各自产生唯一的 tool Message。
+- 一个 assistant Message 中的多个 Tool Handler 能在 barrier 证明下重叠执行，并各自产生唯一的 tool Message。
+- 即使后一个 Tool 先执行完成，tool Message、`message.persisted` 和 terminal Tool 事件仍按 `tool_calls[]` index 提交。
 - Message Persistence Middleware 总是在 Tool 执行或下一次模型调用前提交完整 assistant Message。
 - Tool Execution Middleware 总是在把 `ToolMessage` 返回 Agent State 前提交对应数据库 tool Message。
 - Middleware 顺序变化会导致集成测试失败，LangChain/LangGraph 升级不得静默改变落库和事件时序。
@@ -1179,7 +1183,7 @@ PostgreSQL Enum、JSONB、约束、行锁和并发必须在真实 PostgreSQL 上
 - 可以创建、切换、改名和软删除对话。
 - 可以通过 OpenAI-compatible `BaseChatModelAdapter` 创建 LangChain `BaseChatModel`，并调用配置的 OpenAI、DeepSeek、Qwen 等兼容模型。
 - compatibility profile 能隔离 Provider 参数差异，并在服务端保存 Tool Call 所必需但不向前端暴露的 continuation state。
-- `langchain.agents.create_agent`、应用 Middleware、通用 Tool Registry、Pydantic 参数校验、顺序 Tool Executor 和 Tool Message 持久化可用；Phase 1 不手写 `StateGraph`。
+- `langchain.agents.create_agent`、应用 Middleware、通用 Tool Registry、Pydantic 参数校验、并行 Tool Handler / 有序结果提交协调器和 Tool Message 持久化可用；Phase 1 不手写 `StateGraph`。
 - 一个 Agent Loop 支持至少两次模型调用和一次 Tool Call。
 - Agent 由 FastAPI 进程内后台协程运行，不存在 Worker。
 - FastAPI 以单实例、单 Uvicorn worker 运行。

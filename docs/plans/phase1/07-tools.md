@@ -1,6 +1,7 @@
 # Phase 1 / Plan 07：Tool Registry、校验与严格顺序执行
 
 > 状态：Completed  
+> 维护说明：本 Plan 记录的“全链路严格串行”历史语义已被 P13 取代；当前契约为 Tool Handler 并行、结果按 index 有序提交。
 > 依赖：Plan 02 已冻结 Tool 数据模型/Base 接口，并实测锁定版本中 `create_agent` 的多 Tool 调度方式
 > 可并行项：可与 Provider/Context、PostgreSQL、Redis/SSE 和前端 Plan 并行；Plan 08 在本 Plan 完成后接入 Tool Middleware  
 > 独占路径：

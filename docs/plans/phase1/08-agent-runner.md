@@ -1,6 +1,7 @@
 # Phase 1 / Plan 08：LangChain Agent Middleware 与 Runner 集成
 
 > 状态：Completed（P08 scoped；全仓 pytest 由主 Agent 在并行 Plan 稳定后串行复验）  
+> 维护说明：本 Plan 记录的“Tool 全生命周期串行”历史语义已被 P13 取代；当前契约为 Tool Handler 并行、结果按 index 有序提交。
 > 依赖：
 > - Plan 02 共享契约、裁决项和 LangChain Spike
 > - PostgreSQL ORM/Repository/Migration Plan 已完成

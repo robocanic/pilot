@@ -1,4 +1,4 @@
-"""Ordered Tool execution, persistence, and internal lifecycle events."""
+"""Parallel Tool execution with ordered persistence and lifecycle events."""
 
 import json
 from collections.abc import Awaitable, Callable
@@ -18,7 +18,7 @@ from backend.app.agent.models import (
     ToolExecutionResult,
     ToolInvocation,
 )
-from backend.app.agent.tools.ordered import OrderedToolBatch, OrderedToolCoordinator
+from backend.app.agent.tools.parallel import ParallelToolBatch, ParallelToolCoordinator
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -30,7 +30,7 @@ _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
-    """Replace ToolNode execution with the application ordered executor."""
+    """Replace ToolNode execution with parallel execution and ordered commits."""
 
     def __init__(
         self,
@@ -38,13 +38,13 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
         context: AgentExecutionContext,
         executor: BaseToolExecutor,
         persistence: BaseMessagePersistence,
-        coordinator: OrderedToolCoordinator,
+        coordinator: ParallelToolCoordinator,
     ) -> None:
         self._context = context
         self._executor = executor
         self._persistence = persistence
         self._coordinator = coordinator
-        self._pending: dict[str, tuple[ToolInvocation, OrderedToolBatch]] = {}
+        self._pending: dict[str, tuple[ToolInvocation, ParallelToolBatch]] = {}
 
     def register_batch(self, message: AIMessage) -> None:
         invocations: list[ToolInvocation] = []
@@ -101,10 +101,9 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
         _validate_request(request, invocation)
         result = await batch.execute(
             invocation,
-            _LifecycleToolExecutor(
-                self._executor,
-                self._persistence,
-            ),
+            self._executor,
+            on_start=_write_tool_started,
+            commit_result=self._commit_result,
         )
         del self._pending[tool_call_id]
         return ToolMessage(
@@ -114,37 +113,11 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
             status="success" if result.success else "error",
         )
 
-
-class ToolExecutionStateError(RuntimeError):
-    """Stable fatal error for graph/application Tool state mismatches."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.safe_message = message
-
-
-class _LifecycleToolExecutor(BaseToolExecutor):
-    """Keep execution, persistence, and terminal events inside the ordered turn."""
-
-    def __init__(
+    async def _commit_result(
         self,
-        delegate: BaseToolExecutor,
-        persistence: BaseMessagePersistence,
+        invocation: ToolInvocation,
+        result: ToolExecutionResult,
     ) -> None:
-        self._delegate = delegate
-        self._persistence = persistence
-
-    @override
-    async def execute(self, invocation: ToolInvocation) -> ToolExecutionResult:
-        _write_internal_event(
-            InternalAgentEvent(
-                root=InternalToolStarted(
-                    invocation=invocation,
-                )
-            )
-        )
-        result = await self._delegate.execute(invocation)
         persisted = await self._persistence.persist_tool_result(invocation, result)
         _write_internal_event(
             InternalAgentEvent(
@@ -170,7 +143,15 @@ class _LifecycleToolExecutor(BaseToolExecutor):
                 )
             )
         _write_internal_event(terminal_event)
-        return result
+
+
+class ToolExecutionStateError(RuntimeError):
+    """Stable fatal error for graph/application Tool state mismatches."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.safe_message = message
 
 
 def _validate_request(
@@ -202,3 +183,13 @@ def _validate_request(
 
 def _write_internal_event(event: InternalAgentEvent) -> None:
     get_stream_writer()(event.model_dump(mode="json"))
+
+
+def _write_tool_started(invocation: ToolInvocation) -> None:
+    _write_internal_event(
+        InternalAgentEvent(
+            root=InternalToolStarted(
+                invocation=invocation,
+            )
+        )
+    )

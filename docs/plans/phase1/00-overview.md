@@ -35,6 +35,7 @@
 | P10 | [Vue 对话 UI](10-frontend-ui.md) | 对话列表、消息流、输入框、Tool 卡片 | P09 |
 | P11 | [后端纵向集成](11-backend-integration.md) | HTTP → Agent → PostgreSQL/Redis → SSE 真实接线 | P04、P05、P08 |
 | P12 | [打包与完整 E2E](12-packaging-e2e.md) | SPA 嵌入、单镜像、Playwright 验收 | P09、P10、P11 |
+| P13 | [并行 Tool 执行维护](13-parallel-tool-execution.md) | 并行 Handler、有序结果提交、回归测试 | P07、P08 |
 
 ## 3. 依赖关系
 
@@ -61,6 +62,8 @@ flowchart TD
     P09 --> P12["P12 打包与完整 E2E"]
     P10 --> P12
     P11 --> P12
+    P07 --> P13["P13 并行 Tool 执行维护"]
+    P08 --> P13
 ```
 
 推荐执行波次：
@@ -87,6 +90,7 @@ flowchart TD
 - P10 独占前端 Components、Views 和 Router；它只通过 Store 接口使用状态。
 - P11 只修改依赖注入、应用装配和后端纵向集成测试，不重写前置 Plan 的业务实现。
 - P12 独占 SPA 生产装配、Docker/Compose 最终配置和 Playwright E2E，不新增业务功能。
+- P13 只修订 Phase 1 Tool 执行协调、Middleware 接入、相关测试与必要文档，不改变 HTTP/SSE wire format、数据库 schema 或 Tool 安全边界。
 
 公共 `__init__.py`、`main.py`、依赖文件或契约需要变化时，subagent 必须停下并报告，由对应所有者 Plan 或后续集成 Plan统一处理。
 

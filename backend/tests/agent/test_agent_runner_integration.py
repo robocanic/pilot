@@ -85,7 +85,7 @@ class FixedClock(BaseClock):
 
 
 class BarrierRepositoryPersistence(RepositoryMessagePersistence):
-    """Pause the first Tool persistence to prove ordering covers the full lifecycle."""
+    """Pause the first Tool result commit to prove persistence remains ordered."""
 
     def __init__(
         self,
@@ -294,7 +294,7 @@ async def test_runner_persists_complete_tool_loop_in_order(
     assert streamed_text == ["All ", "done."]
 
 
-async def test_multiple_tools_wait_for_previous_index_to_finish(
+async def test_multiple_tools_execute_in_parallel_and_commit_in_index_order(
     session_factory: AsyncSessionFactory,
 ) -> None:
     context = await create_running_loop(session_factory)
@@ -366,19 +366,16 @@ async def test_multiple_tools_wait_for_previous_index_to_finish(
     async with asyncio.TaskGroup() as tasks:
         run_task = tasks.create_task(runner.run(context))
         await slow_started.wait()
-        assert not fast_started.is_set()
+        await fast_started.wait()
+        assert "fast:end" in trace.entries
+        assert "slow:end" not in trace.entries
+        assert not slow_persist_started.is_set()
         release_slow.set()
         await slow_persist_started.wait()
-        assert not fast_started.is_set()
         release_slow_persist.set()
     await run_task
 
-    assert trace.entries == [
-        "slow:start",
-        "slow:end",
-        "fast:start",
-        "fast:end",
-    ]
+    assert trace.entries.index("fast:end") < trace.entries.index("slow:end")
     _, messages = await load_loop_state(session_factory, context)
     assert [message.tool_call_id for message in messages if message.role.value == "tool"] == [
         "call-slow",
@@ -394,9 +391,15 @@ async def test_multiple_tools_wait_for_previous_index_to_finish(
             AgentEventType.TOOL_COMPLETED,
         }
     ]
-    assert tool_lifecycle == [
-        (AgentEventType.TOOL_STARTED, "call-slow"),
+    assert {tool_call_id for event_type, tool_call_id in tool_lifecycle[:2]} == {
+        "call-slow",
+        "call-fast",
+    }
+    assert all(
+        event_type is AgentEventType.TOOL_STARTED
+        for event_type, _ in tool_lifecycle[:2]
+    )
+    assert tool_lifecycle[2:] == [
         (AgentEventType.TOOL_COMPLETED, "call-slow"),
-        (AgentEventType.TOOL_STARTED, "call-fast"),
         (AgentEventType.TOOL_COMPLETED, "call-fast"),
     ]
