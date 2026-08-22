@@ -100,3 +100,8 @@ Spike 观察：`User@Example.COM → User@example.com`；Unicode domain 会转�
 - 按产品裁决删除常见/泄露密码 denylist，不再 vendor、加载或匹配密码列表。
 - 保留长度、NUL、Argon2id 和有界执行器规则。
 - 按产品裁决将注册和登录密码长度从 15–128 调整为 8–32 Unicode code points。
+
+### 2026-08-17
+
+- 认证配置按 `auth.secrets`、`auth.cookie`、`auth.session`、`auth.password.argon2` 和
+  `auth.password.executor` 聚合；参数默认值、安全下限和运行时行为不变。

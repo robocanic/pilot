@@ -30,3 +30,13 @@
   在 `awrap_tool_call` 外层保留应用协调器，但从全链路串行修订为“Tool Handler 并行、结果按
   `tool_calls[]` index 有序提交”。协调器不依赖默认任务完成顺序或 Provider 参数；它必须在并发前
   校验完整批次，并保证 tool Message、`message.persisted` 与 terminal Tool 事件的稳定 index 顺序。
+- 前端以已有 `request_message_id` 作为 Agent Loop 展示分组键，将本轮 assistant/tool
+  轨迹收敛为一个 Pilot 回复组。这只是派生视图模型，不新增 Run 资源，不修改 HTTP/SSE
+  wire format。运行中的临时项使用 Stream State 已校验的 `requestMessageId` 加入同一组。
+- 锁定的 `vue-element-plus-x@2.0.3` 已移除 v1 内置 Typewriter；Phase 1 按 Element-Plus-X v2
+  官方迁移方案，在 `Bubble` 内使用独立 `x-markdown-vue` 的 `MarkdownRenderer` 与
+  `enable-animate`。该适配只存在于 UI wrapper，不接管应用的 SSE 请求、聚合或快照。
+- 2026-08-17 受控修订配置层级：根节点收敛为 `application`、`database`、`redis`、`auth`、
+  `logging`、`llm`、`agent`、`events`。Tool executor 默认值和具体 Tool 统一位于
+  `agent.tools`；SSE heartbeat 与 Redis Stream retention 分别位于 `events.sse` 和
+  `events.redis_stream`。本次不保留旧 YAML key 或旧环境变量别名，未知旧 key 继续启动失败。

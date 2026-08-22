@@ -148,9 +148,10 @@ function applyChunk(
   let toolCalls = base.toolCalls;
   for (const delta of choice.delta.tool_calls ?? []) {
     const current = toolCalls.find((toolCall) => toolCall.index === delta.index);
+    const incomingId = delta.id === null || delta.id.length === 0 ? null : delta.id;
     const updated: StreamingToolCall = {
       index: delta.index,
-      id: delta.id ?? current?.id ?? null,
+      id: incomingId ?? current?.id ?? null,
       name: `${current?.name ?? ""}${delta.function?.name ?? ""}`,
       arguments: `${current?.arguments ?? ""}${delta.function?.arguments ?? ""}`,
     };
@@ -169,9 +170,9 @@ function applyChunk(
     ...state.streamingMessages.filter((message) => message.completionId !== chunk.id),
     next,
   ];
-  let tools = state.tools;
+  let tools = state.tools.filter((tool) => tool.toolCallId.length > 0);
   for (const toolCall of toolCalls) {
-    if (toolCall.id === null) {
+    if (toolCall.id === null || toolCall.id.length === 0) {
       continue;
     }
     const existingTool = tools.find((tool) => tool.toolCallId === toolCall.id);

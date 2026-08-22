@@ -11,8 +11,11 @@ _SPA_MARKER = "pilot-spa-routing-marker"
 
 
 def _settings_with_spa_directory(settings: Settings, directory: Path) -> Settings:
-    application = settings.application.model_copy(
+    web = settings.application.web.model_copy(
         update={"spa_dist_dir": directory},
+    )
+    application = settings.application.model_copy(
+        update={"web": web},
     )
     return settings.model_copy(update={"application": application})
 

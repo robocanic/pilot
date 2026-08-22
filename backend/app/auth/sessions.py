@@ -36,8 +36,12 @@ class HmacTokenCodec(BaseTokenCodec):
     """Generate and derive separated session/CSRF values."""
 
     def __init__(self, settings: AuthSettings) -> None:
-        self._session_secret = settings.session_digest_secret.get_secret_value().encode()
-        self._csrf_secret = settings.csrf_derivation_secret.get_secret_value().encode()
+        self._session_secret = (
+            settings.secrets.session_digest_secret.get_secret_value().encode()
+        )
+        self._csrf_secret = (
+            settings.secrets.csrf_derivation_secret.get_secret_value().encode()
+        )
 
     def generate(self) -> SessionToken:
         return SessionToken(self._encode(secrets.token_bytes(32)))
@@ -95,11 +99,12 @@ class RedisSessionStore(BaseSessionStore):
     ) -> None:
         self._redis = redis
         self._codec = token_codec
-        self._namespace = settings.session_namespace
-        self._idle_ms = settings.idle_ttl_seconds * 1_000
-        self._absolute_ms = settings.absolute_ttl_seconds * 1_000
-        self._write_interval_ms = settings.last_seen_write_interval_seconds * 1_000
-        self._timeout = settings.redis_operation_timeout_seconds
+        session = settings.session
+        self._namespace = session.namespace
+        self._idle_ms = session.idle_ttl_seconds * 1_000
+        self._absolute_ms = session.absolute_ttl_seconds * 1_000
+        self._write_interval_ms = session.last_seen_write_interval_seconds * 1_000
+        self._timeout = session.redis_operation_timeout_seconds
         self._create_script = redis.register_script(
             (_LUA_DIRECTORY / "create_or_rotate.lua").read_text()
         )

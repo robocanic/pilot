@@ -91,9 +91,10 @@ Phase 1 基线不得加入：
 
 ### 配置契约
 
-使用 Pydantic Settings 读取 YAML，按 Application、Database、Redis、Logging、LLM、Agent、
-Tool、SSE 分组。默认文件为 `config.yaml`，`PILOT_CONFIG_FILE` 可选择其他文件，
-`PILOT_<分组>__<字段>` 可覆盖单个配置值。
+使用 Pydantic Settings 读取 YAML。2026-08-17 P15 受控修订后，根级按 Application、Database、
+Redis、Auth、Logging、LLM、Agent、Events 分组，并在领域内部继续嵌套。默认文件为
+`config.yaml`，`PILOT_CONFIG_FILE` 可选择其他文件，
+`PILOT_<分组>__<子分组>__<字段>` 可覆盖单个配置值。
 
 冻结规则：
 
@@ -261,8 +262,8 @@ uv run pytest -q
 
 - 根级唯一 Python 工程：`pyproject.toml`、`uv.lock`。
 - 安全配置示例：`config.example.yaml`；本地 `config.yaml` 由 `.gitignore` 排除。
-- 分组 Settings：`backend.app.common.config.Settings`，包含 Application、Database、Redis、
-  Logging、LLM、Agent、Tool、SSE 八组配置。
+- 分组 Settings：`backend.app.common.config.Settings`；2026-08-17 P15 修订后包含 Application、
+  Database、Redis、Auth、Logging、LLM、Agent、Events 八个根级领域配置。
 - FastAPI 工厂：`backend.app.main.create_app`；启动方式为
   `uv run uvicorn backend.app.main:create_app --factory --workers 1`。
 - lifespan 接缝：`backend.app.main.application_lifespan`；导入模块不会读取 Settings、连接数据库、Redis 或 Provider。

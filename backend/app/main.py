@@ -15,7 +15,7 @@ from backend.app.agent.factory import AgentFactory
 from backend.app.agent.middleware import RepositoryMessagePersistence
 from backend.app.agent.providers import create_provider_registry
 from backend.app.agent.runner import AgentRunner, BaseClock, SystemClock
-from backend.app.agent.tools import ToolRegistry
+from backend.app.agent.tools import ToolRegistry, create_web_fetch_tool
 from backend.app.api import (
     RepositoryConversationStreamAccess,
     TaskScopedRedisAgentEventSink,
@@ -136,8 +136,8 @@ def create_app(
     )
     event_sink = TaskScopedRedisAgentEventSink(
         redis,
-        event_ttl_seconds=resolved_settings.sse.event_ttl_seconds,
-        stream_maxlen=resolved_settings.sse.stream_maxlen,
+        event_ttl_seconds=resolved_settings.events.redis_stream.ttl_seconds,
+        stream_maxlen=resolved_settings.events.redis_stream.maxlen,
     )
     runner = AgentRunner(
         provider_adapter=runtime.provider_adapter,
@@ -150,9 +150,9 @@ def create_app(
         clock=runtime.clock,
         agent_factory=runtime.agent_factory,
         system_prompt=_PHASE1_SYSTEM_PROMPT,
-        context_message_limit=resolved_settings.agent.context_message_limit,
-        max_model_calls=resolved_settings.agent.max_model_calls_per_loop,
-        max_tool_calls=resolved_settings.agent.max_tool_calls_per_loop,
+        context_message_limit=resolved_settings.agent.messages.context_message_limit,
+        max_model_calls=resolved_settings.agent.loop.max_model_calls_per_loop,
+        max_tool_calls=resolved_settings.agent.loop.max_tool_calls_per_loop,
     )
     task_registry = TaskRegistry(runner)
     recovery = LoopRecoveryService(session_factory, persistence)
@@ -186,8 +186,8 @@ def create_app(
     streaming_service = ConversationStreamingService(
         redis,
         RepositoryConversationStreamAccess(session_factory),
-        heartbeat_seconds=resolved_settings.sse.heartbeat_seconds,
-        event_ttl_seconds=resolved_settings.sse.event_ttl_seconds,
+        heartbeat_seconds=resolved_settings.events.sse.heartbeat_seconds,
+        event_ttl_seconds=resolved_settings.events.redis_stream.ttl_seconds,
     )
     events_router = build_events_router(
         streaming_service,
@@ -197,7 +197,7 @@ def create_app(
     app.include_router(build_api_router(events_router=events_router))
     configure_spa(
         app,
-        distribution_directory=resolved_settings.application.spa_dist_dir,
+        distribution_directory=resolved_settings.application.web.spa_dist_dir,
     )
     return app
 
@@ -208,10 +208,20 @@ def _build_default_agent_runtime(settings: Settings) -> AgentRuntimeComponents:
         settings.llm.provider.value,
         settings.llm.compatibility_profile.value,
     )
+    tool_settings = settings.agent.tools
     tools = ToolRegistry(
-        default_timeout_seconds=settings.tool.timeout_seconds,
-        default_max_output_bytes=settings.tool.max_output_bytes,
+        default_timeout_seconds=tool_settings.defaults.timeout_seconds,
+        default_max_output_bytes=tool_settings.defaults.max_output_bytes,
     )
+    if tool_settings.web_fetch.enabled:
+        tools.register(
+            create_web_fetch_tool(
+                allowed_hosts=tool_settings.web_fetch.allowed_hosts,
+                allow_all_public_hosts=tool_settings.web_fetch.allow_all_public_hosts,
+                request_timeout_seconds=tool_settings.web_fetch.request_timeout_seconds,
+                max_response_bytes=tool_settings.web_fetch.max_response_bytes,
+            )
+        )
     return AgentRuntimeComponents(
         provider_adapter=provider_adapter,
         tool_registry=tools,
@@ -223,12 +233,13 @@ def _build_default_agent_runtime(settings: Settings) -> AgentRuntimeComponents:
 
 
 def _provider_config(settings: Settings) -> ProviderConfig:
+    connection = settings.llm.connection
     return ProviderConfig(
         provider=settings.llm.provider,
         compatibility_profile=settings.llm.compatibility_profile,
         model=settings.llm.model,
-        base_url=settings.llm.base_url,
-        api_key=settings.llm.api_key,
-        request_timeout_seconds=settings.llm.request_timeout_seconds,
-        max_retries=settings.llm.max_retries,
+        base_url=connection.base_url,
+        api_key=connection.api_key,
+        request_timeout_seconds=connection.request_timeout_seconds,
+        max_retries=connection.max_retries,
     )

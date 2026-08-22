@@ -373,7 +373,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert busy.status_code == 409
             assert trace.entries == ["echo:start"]
 
-            session_cookie = client.cookies.get(settings.auth.cookie_name)
+            session_cookie = client.cookies.get(settings.auth.cookie.name)
             assert session_cookie is not None
             disconnected_cursor = await _disconnect_sse_after(
                 app,
@@ -382,7 +382,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
                 headers=(
                     (
                         b"cookie",
-                        f"{settings.auth.cookie_name}={session_cookie}".encode("ascii"),
+                        f"{settings.auth.cookie.name}={session_cookie}".encode("ascii"),
                     ),
                 ),
             )
@@ -393,7 +393,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             store = ConversationEventStore(
                 plan11_redis,
                 conversation_id=conversation_id,
-                event_ttl_seconds=settings.sse.event_ttl_seconds,
+                event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
             )
             release_tool.set()
             await final_chunk_started.wait()
@@ -484,9 +484,11 @@ async def test_real_task_registry_enforces_user_quota_and_validation(
     plan11_engine: AsyncEngine,
 ) -> None:
     await _ensure_user(plan11_engine, user_id=1, display_name="Quota User")
-    settings = plan11_settings.model_copy(
-        update={"agent": plan11_settings.agent.model_copy(update={"max_active_loops_per_user": 2})}
+    limited_loop = plan11_settings.agent.loop.model_copy(
+        update={"max_active_loops_per_user": 2}
     )
+    limited_agent = plan11_settings.agent.model_copy(update={"loop": limited_loop})
+    settings = plan11_settings.model_copy(update={"agent": limited_agent})
     both_started = asyncio.Event()
     release = asyncio.Event()
     trace = ToolTrace()
@@ -683,7 +685,7 @@ async def test_fatal_model_failure_preserves_completed_history(
             store = ConversationEventStore(
                 plan11_redis,
                 conversation_id=conversation_id,
-                event_ttl_seconds=settings.sse.event_ttl_seconds,
+                event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
             )
             events, _ = await _read_until(
                 store,
@@ -844,8 +846,8 @@ async def test_task_scoped_redis_sink_never_crosses_conversations(
     settings = plan11_settings
     sink = TaskScopedRedisAgentEventSink(
         plan11_redis,
-        event_ttl_seconds=settings.sse.event_ttl_seconds,
-        stream_maxlen=settings.sse.stream_maxlen,
+        event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
+        stream_maxlen=settings.events.redis_stream.maxlen,
     )
     await plan11_redis.xadd(
         "conversation:101:events",
@@ -885,7 +887,7 @@ async def test_task_scoped_redis_sink_never_crosses_conversations(
         store = ConversationEventStore(
             plan11_redis,
             conversation_id=conversation_id,
-            event_ttl_seconds=settings.sse.event_ttl_seconds,
+            event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
         )
         entries = await store.read_after(
             RedisStreamId.parse("0-0"),

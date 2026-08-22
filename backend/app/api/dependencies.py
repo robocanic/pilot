@@ -167,8 +167,8 @@ def get_message_submission_service(request: Request) -> MessageSubmissionService
     return MessageSubmissionService(
         factory,
         launcher,
-        max_active_loops_per_user=settings.agent.max_active_loops_per_user,
-        max_message_length=settings.agent.max_message_length,
+        max_active_loops_per_user=settings.agent.loop.max_active_loops_per_user,
+        max_message_length=settings.agent.messages.max_message_length,
     )
 
 

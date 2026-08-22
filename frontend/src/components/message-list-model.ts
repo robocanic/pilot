@@ -4,14 +4,20 @@ import type {
   ToolDisplay,
   ToolDisplayStatus,
 } from "@/stores";
-import type { PublicToolCall } from "@/types";
+import type { EntityId, PublicToolCall } from "@/types";
 
-export type MessageListBubbleEntry = Readonly<{
-  kind: "message";
+export type MessageListUserEntry = Readonly<{
+  kind: "user";
   key: string;
   messageId: string;
-  role: "user" | "assistant";
   content: string | null;
+}>;
+
+export type MessageListAssistantItem = Readonly<{
+  kind: "assistant";
+  key: string;
+  messageId: string;
+  content: string;
   streaming: boolean;
 }>;
 
@@ -26,7 +32,21 @@ export type MessageListToolEntry = Readonly<{
   errorMessage: string | null;
 }>;
 
-export type MessageListEntry = MessageListBubbleEntry | MessageListToolEntry;
+export type MessageListAgentLoopItem =
+  | MessageListAssistantItem
+  | MessageListToolEntry;
+
+export type MessageListAgentLoopEntry = Readonly<{
+  kind: "agent-loop";
+  key: string;
+  requestMessageId: string;
+  items: readonly MessageListAgentLoopItem[];
+  streaming: boolean;
+}>;
+
+export type MessageListEntry =
+  | MessageListUserEntry
+  | MessageListAgentLoopEntry;
 
 export type PersistedToolError = Readonly<{
   code: string;
@@ -37,6 +57,7 @@ export function buildMessageListEntries(
   messages: readonly DisplayMessage[],
   streamingMessages: readonly StreamingAssistant[],
   liveTools: readonly ToolDisplay[],
+  activeRequestMessageId: EntityId | null = null,
 ): readonly MessageListEntry[] {
   const persistedResults = new Map<string, DisplayMessage>();
   for (const message of messages) {
@@ -47,12 +68,41 @@ export function buildMessageListEntries(
   const liveById = new Map(liveTools.map((tool) => [tool.toolCallId, tool]));
   const displayedToolIds = new Set<string>();
   const entries: MessageListEntry[] = [];
+  const loopsByRequestId = new Map<string, MutableAgentLoopEntry>();
+
+  function loopFor(requestMessageId: string): MutableAgentLoopEntry {
+    const existing = loopsByRequestId.get(requestMessageId);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const loop: MutableAgentLoopEntry = {
+      kind: "agent-loop",
+      key: `loop:${requestMessageId}`,
+      requestMessageId,
+      items: [],
+      streaming: false,
+    };
+    loopsByRequestId.set(requestMessageId, loop);
+    entries.push(loop);
+    return loop;
+  }
 
   for (const message of messages) {
+    if (message.role === "user") {
+      entries.push({
+        kind: "user",
+        key: `message:${message.id}`,
+        messageId: message.id,
+        content: message.content,
+      });
+      continue;
+    }
+
+    const loop = loopFor(message.request_message_id ?? message.id);
     if (message.role === "tool") {
       const toolCallId = message.tool_call_id;
       if (toolCallId !== null && !displayedToolIds.has(toolCallId)) {
-        entries.push(
+        loop.items.push(
           createToolEntry(
             toolCallId,
             null,
@@ -65,17 +115,11 @@ export function buildMessageListEntries(
       continue;
     }
 
-    const isToolCallOnlyAssistant =
-      message.role === "assistant" &&
-      message.content === null &&
-      message.tool_calls !== null &&
-      message.tool_calls.length > 0;
-    if (!isToolCallOnlyAssistant) {
-      entries.push({
-        kind: "message",
+    if (message.content !== null) {
+      loop.items.push({
+        kind: "assistant",
         key: `message:${message.id}`,
         messageId: message.id,
-        role: message.role,
         content: message.content,
         streaming: false,
       });
@@ -84,7 +128,7 @@ export function buildMessageListEntries(
       if (displayedToolIds.has(toolCall.id)) {
         continue;
       }
-      entries.push(
+      loop.items.push(
         createToolEntry(
           toolCall.id,
           toolCall,
@@ -96,12 +140,24 @@ export function buildMessageListEntries(
     }
   }
 
+  const fallbackRequestMessageId =
+    activeRequestMessageId ??
+    [...messages].reverse().find((message) => message.role === "user")?.id ??
+    null;
+  let liveLoop =
+    streamingMessages.length > 0
+      ? loopFor(fallbackRequestMessageId ?? "active")
+      : null;
+
   for (const message of streamingMessages) {
-    entries.push({
-      kind: "message",
+    if (liveLoop === null) {
+      continue;
+    }
+    liveLoop.streaming = true;
+    liveLoop.items.push({
+      kind: "assistant",
       key: `completion:${message.completionId}`,
       messageId: message.completionId,
-      role: "assistant",
       content: message.content,
       streaming: true,
     });
@@ -111,7 +167,7 @@ export function buildMessageListEntries(
       }
       const toolCallId =
         toolCall.id ?? `pending:${message.completionId}:${toolCall.index}`;
-      entries.push(
+      liveLoop.items.push(
         createToolEntry(
           toolCallId,
           {
@@ -136,7 +192,14 @@ export function buildMessageListEntries(
     if (displayedToolIds.has(liveTool.toolCallId)) {
       continue;
     }
-    entries.push(
+    if (liveLoop === null) {
+      liveLoop = loopFor(fallbackRequestMessageId ?? "active");
+    }
+    liveLoop.streaming =
+      liveLoop.streaming ||
+      liveTool.status === "pending" ||
+      liveTool.status === "started";
+    liveLoop.items.push(
       createToolEntry(
         liveTool.toolCallId,
         null,
@@ -149,6 +212,14 @@ export function buildMessageListEntries(
 
   return entries;
 }
+
+type MutableAgentLoopEntry = {
+  kind: "agent-loop";
+  key: string;
+  requestMessageId: string;
+  items: MessageListAgentLoopItem[];
+  streaming: boolean;
+};
 
 export function parsePersistedToolError(
   content: string | null,

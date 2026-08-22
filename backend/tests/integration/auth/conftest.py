@@ -9,7 +9,7 @@ import pytest
 import pytest_asyncio
 from alembic import command
 from alembic.config import Config
-from backend.app.common.config import AuthSettings
+from backend.app.common.config import AuthSecretsSettings, AuthSettings
 from backend.app.db import AsyncSessionFactory, create_session_factory
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -60,8 +60,10 @@ async def auth_redis() -> AsyncIterator[Redis]:
 @pytest.fixture
 def auth_settings() -> AuthSettings:
     return AuthSettings(
-        session_digest_secret="integration-session-secret-at-least-32-bytes",
-        csrf_derivation_secret="integration-csrf-secret-at-least-32-characters",
+        secrets=AuthSecretsSettings(
+            session_digest_secret="integration-session-secret-at-least-32-bytes",
+            csrf_derivation_secret="integration-csrf-secret-at-least-32-characters",
+        )
     )
 
 

@@ -45,21 +45,23 @@ class BoundedArgon2PasswordHasher(BasePasswordHasher):
 
     def __init__(self, settings: AuthSettings, policy: PasswordPolicy) -> None:
         self._policy = policy
+        argon2 = settings.password.argon2
+        executor = settings.password.executor
         self._hasher = PasswordHasher(
-            time_cost=settings.argon2_time_cost,
-            memory_cost=settings.argon2_memory_cost_kib,
-            parallelism=settings.argon2_parallelism,
-            hash_len=settings.argon2_hash_length,
-            salt_len=settings.argon2_salt_length,
+            time_cost=argon2.time_cost,
+            memory_cost=argon2.memory_cost_kib,
+            parallelism=argon2.parallelism,
+            hash_len=argon2.hash_length,
+            salt_len=argon2.salt_length,
             type=Type.ID,
         )
         self._executor = ThreadPoolExecutor(
-            max_workers=settings.hash_workers,
+            max_workers=executor.workers,
             thread_name_prefix="pilot-auth-password",
         )
-        self._capacity = asyncio.Semaphore(settings.hash_workers + settings.hash_queue_size)
-        self._queue_timeout = settings.hash_queue_timeout_seconds
-        self._operation_timeout = settings.hash_operation_timeout_seconds
+        self._capacity = asyncio.Semaphore(executor.workers + executor.queue_size)
+        self._queue_timeout = executor.queue_timeout_seconds
+        self._operation_timeout = executor.operation_timeout_seconds
         self._jobs: set[asyncio.Future[object]] = set()
         self._closed = False
 

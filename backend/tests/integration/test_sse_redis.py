@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from _pytest.monkeypatch import MonkeyPatch
 from backend.app.agent import (
     AgentStatus,
     BaseConversationStreamAccess,
@@ -27,6 +28,7 @@ from backend.app.services import (
     ConversationEventStore,
     ConversationStreamingService,
     RedisAgentEventSink,
+    RedisStreamEntry,
     RedisStreamId,
 )
 from backend.tests.support.streaming import FixtureEventProducer
@@ -445,7 +447,10 @@ async def test_terminal_conversation_with_only_prefix_emits_reset(
 
 
 @pytest.mark.asyncio
-async def test_legal_success_terminal_closes_without_reset(redis_client: Redis) -> None:
+async def test_legal_success_terminal_closes_without_an_extra_blocking_read(
+    redis_client: Redis,
+    monkeypatch: MonkeyPatch,
+) -> None:
     conversation_id = TEST_CONVERSATION_ID
     store = ConversationEventStore(
         redis_client,
@@ -460,6 +465,28 @@ async def test_legal_success_terminal_closes_without_reset(redis_client: Redis) 
         stream_maxlen=100,
     )
     await FixtureEventProducer(sink, _events()).produce()
+    original_read_after = ConversationEventStore.read_after
+    read_calls = 0
+
+    async def read_after_once(
+        current_store: ConversationEventStore,
+        cursor: RedisStreamId,
+        *,
+        block_milliseconds: int,
+        count: int = 100,
+    ) -> tuple[RedisStreamEntry, ...]:
+        nonlocal read_calls
+        read_calls += 1
+        if read_calls > 1:
+            pytest.fail("terminal [DONE] triggered another blocking Redis read")
+        return await original_read_after(
+            current_store,
+            cursor,
+            block_milliseconds=block_milliseconds,
+            count=count,
+        )
+
+    monkeypatch.setattr(ConversationEventStore, "read_after", read_after_once)
     state = ConversationStreamState(
         user_id=91,
         conversation_id=conversation_id,
@@ -469,7 +496,7 @@ async def test_legal_success_terminal_closes_without_reset(redis_client: Redis) 
     service = ConversationStreamingService(
         redis_client,
         FakeConversationStreamAccess(state),
-        heartbeat_seconds=0.01,
+        heartbeat_seconds=15,
         event_ttl_seconds=120,
     )
 
@@ -483,6 +510,7 @@ async def test_legal_success_terminal_closes_without_reset(redis_client: Redis) 
 
     assert sum("data: [DONE]" in frame for frame in frames) == 1
     assert not any("agent.stream.reset" in frame for frame in frames)
+    assert read_calls == 1
     await store.clear()
 
 

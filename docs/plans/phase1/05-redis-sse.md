@@ -301,3 +301,26 @@ uv run ruff check backend/app/services/streaming.py \
 uv run mypy backend/app/services/streaming.py
 # Success: no issues found in 1 source file
 ```
+
+## 终态发送延迟修复交接（2026-08-16）
+
+- 原实现读取到 `[DONE]` 后先暂存并无条件进入下一次阻塞 `XREAD`，只有该读取超时后才校验 PostgreSQL 终态和 Redis 尾部。默认 `heartbeat_seconds=15` 时额外等待约 12 秒。
+- 现实现一旦当前 Redis 批次包含 `[DONE]`，立即执行原有 PostgreSQL `idle` 与 Redis `agent.loop.completed → [DONE]` 尾部校验；校验成功后发送 `[DONE]`，不再发起无意义的第二次阻塞读取。
+- 冻结 SSE 协议、终态完整性校验、reset 语义和失败路径均未改变。
+- 真实 Redis 回归测试使用生产 heartbeat 值并断言成功终态只调用一次 `read_after`；旧实现会稳定失败，修复后通过。
+
+实际验证：
+
+```text
+uv run pytest backend/tests/unit/test_streaming.py backend/tests/integration/test_sse_redis.py -q
+27 passed
+
+uv run ruff check backend
+All checks passed!
+
+uv run mypy backend/app
+Success: no issues found in 82 source files
+
+env -u ALL_PROXY -u HTTPS_PROXY -u HTTP_PROXY -u all_proxy -u http_proxy -u https_proxy uv run pytest
+257 passed
+```

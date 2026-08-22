@@ -1,7 +1,7 @@
 # Pilot Phase 1.1 本地账号认证工程规范
 
 > 状态：Completed（SPEC、contracts、P01–P08 与完整交付门禁均已验收）
-> 规范版本：0.4
+> 规范版本：0.5
 > 适用阶段：Phase 1.1 — 用户注册、登录与退出登录
 > 实施前置：Phase 1 已完成代码基线
 > 仓库路线图：`docs/plans/overview.md`
@@ -469,13 +469,13 @@ backend/app/
 
 ## 11. 配置与启动
 
-新增 `auth` 配置组，至少包含：
+`auth` 配置组按职责嵌套，至少包含：
 
-- session digest secret 与 CSRF derivation secret（两个 SecretStr，必须相互分离）。
-- Redis Session namespace 与 TTL refresh 参数。
-- Cookie secure/name policy。
-- idle/absolute TTL 与 last-seen 写入间隔。
-- Argon2id 参数、哈希并发/排队/超时上限。
+- `auth.secrets`：session digest secret 与 CSRF derivation secret（两个 SecretStr，必须相互分离）。
+- `auth.cookie`：Cookie name/secure policy。
+- `auth.session`：Redis Session namespace、idle/absolute TTL、last-seen 写入间隔与 operation timeout。
+- `auth.password.argon2`：Argon2id 参数。
+- `auth.password.executor`：哈希并发、排队和超时上限。
 
 配置校验要求：
 

@@ -25,7 +25,7 @@ const props = withDefaults(
     <Bubble
       :placement="props.role === 'user' ? 'end' : 'start'"
       :variant="props.role === 'user' ? 'filled' : 'borderless'"
-      max-width="min(46rem, 92%)"
+      max-width="min(50rem, 100%)"
       no-style
     >
       <template #content>

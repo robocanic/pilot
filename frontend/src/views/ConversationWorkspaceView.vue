@@ -113,6 +113,7 @@ onBeforeUnmount(() => {
     />
     <AppMessageList
       :messages="workspace.messages.value"
+      :active-request-message-id="workspace.activeRequestMessageId.value"
       :streaming-messages="workspace.streamingMessages.value"
       :tools="workspace.tools.value"
       :loading="workspace.loadingMessages.value"

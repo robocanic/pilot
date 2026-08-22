@@ -1,5 +1,7 @@
 """Shared test fixtures for backend plans."""
 
+from copy import deepcopy
+
 import pytest
 from backend.app.common.config import Settings
 
@@ -8,7 +10,7 @@ VALID_CONFIG: dict[str, object] = {
         "environment": "test",
         "debug": False,
         "base_url": "http://127.0.0.1:8000",
-        "spa_dist_dir": "backend/app/web/static",
+        "web": {"spa_dist_dir": "backend/app/web/static"},
     },
     "database": {
         "url": "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
@@ -36,26 +38,33 @@ VALID_CONFIG: dict[str, object] = {
         "provider": "openai_chat_completions",
         "compatibility_profile": "custom",
         "model": "test-model",
-        "base_url": "https://example.invalid/v1",
-        "api_key": "unit-test-placeholder",
-        "request_timeout_seconds": 60,
-        "max_retries": 2,
+        "connection": {
+            "base_url": "https://example.invalid/v1",
+            "api_key": "unit-test-placeholder",
+            "request_timeout_seconds": 60,
+            "max_retries": 2,
+        },
     },
     "agent": {
-        "max_active_loops_per_user": 4,
-        "max_model_calls_per_loop": 12,
-        "max_tool_calls_per_loop": 24,
-        "max_message_length": 32768,
-        "context_message_limit": 200,
+        "loop": {
+            "max_active_loops_per_user": 4,
+            "max_model_calls_per_loop": 12,
+            "max_tool_calls_per_loop": 24,
+        },
+        "messages": {
+            "max_message_length": 32768,
+            "context_message_limit": 200,
+        },
+        "tools": {
+            "defaults": {
+                "timeout_seconds": 60,
+                "max_output_bytes": 1048576,
+            },
+        },
     },
-    "tool": {
-        "timeout_seconds": 60,
-        "max_output_bytes": 1048576,
-    },
-    "sse": {
-        "heartbeat_seconds": 15,
-        "event_ttl_seconds": 86400,
-        "stream_maxlen": 10000,
+    "events": {
+        "sse": {"heartbeat_seconds": 15},
+        "redis_stream": {"ttl_seconds": 86400, "maxlen": 10000},
     },
 }
 
@@ -63,10 +72,7 @@ VALID_CONFIG: dict[str, object] = {
 @pytest.fixture
 def valid_config() -> dict[str, object]:
     """Return an isolated complete settings document."""
-    return {
-        section: dict(values) if isinstance(values, dict) else values
-        for section, values in VALID_CONFIG.items()
-    }
+    return deepcopy(VALID_CONFIG)
 
 
 @pytest.fixture

@@ -15,11 +15,21 @@ from backend.app.agent.runner import SystemClock
 from backend.app.agent.tools import ToolDefinition, ToolOutput, ToolRegistry
 from backend.app.api import UUIDCompletionIdFactory
 from backend.app.common.config import (
+    AgentLoopSettings,
+    AgentMessageSettings,
     AgentSettings,
+    AgentToolSettings,
     AppEnvironment,
     ApplicationSettings,
+    ApplicationWebSettings,
+    AuthCookieSettings,
+    AuthSecretsSettings,
     AuthSettings,
     DatabaseSettings,
+    EventRedisStreamSettings,
+    EventSettings,
+    EventSSESettings,
+    LLMConnectionSettings,
     LLMSettings,
     LogColor,
     LoggingFileSettings,
@@ -28,8 +38,7 @@ from backend.app.common.config import (
     LogOutput,
     RedisSettings,
     Settings,
-    SSESettings,
-    ToolSettings,
+    ToolDefaultsSettings,
 )
 from backend.app.common.provider import CompatibilityProfile, ProviderName
 from backend.app.db import AsyncSessionFactory, session_scope
@@ -135,8 +144,8 @@ def create_e2e_app() -> FastAPI:
     _require_test_database(str(settings.database.url))
     scenario = E2EScenarioState()
     registry = ToolRegistry(
-        default_timeout_seconds=settings.tool.timeout_seconds,
-        default_max_output_bytes=settings.tool.max_output_bytes,
+        default_timeout_seconds=settings.agent.tools.defaults.timeout_seconds,
+        default_max_output_bytes=settings.agent.tools.defaults.max_output_bytes,
     )
     registry.register(_scenario_tool(scenario))
     model = BarrierStreamingChatModel(
@@ -183,7 +192,7 @@ def _scenario_tool(scenario: E2EScenarioState) -> ToolDefinition:
         parsed = FakeToolArguments.model_validate(arguments)
         scenario.tool_call_count += 1
         scenario.tool_completed.set()
-        return ToolOutput(root={"echo": parsed.value})
+        return ToolOutput(root={"echo": f"{parsed.value}-{'x' * 2_048}"})
 
     return ToolDefinition(
         name="echo",
@@ -248,7 +257,10 @@ def _install_control_routes(
     async def revoke_sessions() -> Response:
         settings = cast(Settings, application.state.settings)
         redis = cast(Redis, application.state.redis)
-        keys = [key async for key in redis.scan_iter(match=f"{settings.auth.session_namespace}*")]
+        keys = [
+            key
+            async for key in redis.scan_iter(match=f"{settings.auth.session.namespace}*")
+        ]
         if keys:
             await redis.delete(*keys)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -276,10 +288,12 @@ def _settings() -> Settings:
                     "http://127.0.0.1:8012",
                 )
             ),
-            spa_dist_dir=Path(
-                os.environ.get(
-                    "PILOT_E2E_SPA_DIST_DIR",
-                    "backend/app/web/static",
+            web=ApplicationWebSettings(
+                spa_dist_dir=Path(
+                    os.environ.get(
+                        "PILOT_E2E_SPA_DIST_DIR",
+                        "backend/app/web/static",
+                    )
                 )
             ),
         ),
@@ -300,10 +314,15 @@ def _settings() -> Settings:
             )
         ),
         auth=AuthSettings(
-            session_digest_secret=SecretStr("e2e-session-digest-secret-at-least-32-characters"),
-            csrf_derivation_secret=SecretStr("e2e-csrf-derivation-secret-at-least-32-characters"),
-            cookie_name="pilot_session",
-            cookie_secure=False,
+            secrets=AuthSecretsSettings(
+                session_digest_secret=SecretStr(
+                    "e2e-session-digest-secret-at-least-32-characters"
+                ),
+                csrf_derivation_secret=SecretStr(
+                    "e2e-csrf-derivation-secret-at-least-32-characters"
+                ),
+            ),
+            cookie=AuthCookieSettings(name="pilot_session", secure=False),
         ),
         logging=LoggingSettings(
             level=LogLevel.INFO,
@@ -327,25 +346,35 @@ def _settings() -> Settings:
             provider=ProviderName.OPENAI_CHAT_COMPLETIONS,
             compatibility_profile=CompatibilityProfile.CUSTOM,
             model="e2e-fake-model",
-            base_url=AnyHttpUrl("https://example.invalid/v1"),
-            api_key=SecretStr("e2e-test-placeholder"),
-            request_timeout_seconds=10,
-            max_retries=0,
+            connection=LLMConnectionSettings(
+                base_url=AnyHttpUrl("https://example.invalid/v1"),
+                api_key=SecretStr("e2e-test-placeholder"),
+                request_timeout_seconds=10,
+                max_retries=0,
+            ),
         ),
         agent=AgentSettings(
-            max_active_loops_per_user=1,
-            max_model_calls_per_loop=4,
-            max_tool_calls_per_loop=2,
-            max_message_length=32_768,
-            context_message_limit=200,
+            loop=AgentLoopSettings(
+                max_active_loops_per_user=1,
+                max_model_calls_per_loop=4,
+                max_tool_calls_per_loop=2,
+            ),
+            messages=AgentMessageSettings(
+                max_message_length=32_768,
+                context_message_limit=200,
+            ),
+            tools=AgentToolSettings(
+                defaults=ToolDefaultsSettings(
+                    timeout_seconds=10,
+                    max_output_bytes=1_048_576,
+                )
+            ),
         ),
-        tool=ToolSettings(
-            timeout_seconds=10,
-            max_output_bytes=1_048_576,
-        ),
-        sse=SSESettings(
-            heartbeat_seconds=1,
-            event_ttl_seconds=3_600,
-            stream_maxlen=1_000,
+        events=EventSettings(
+            sse=EventSSESettings(heartbeat_seconds=1),
+            redis_stream=EventRedisStreamSettings(
+                ttl_seconds=3_600,
+                maxlen=1_000,
+            ),
         ),
     )

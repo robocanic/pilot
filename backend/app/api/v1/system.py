@@ -49,7 +49,7 @@ def build_system_router() -> APIRouter:
             user=AuthenticatedUserResponse.from_record(authenticated.user),
             csrf_token=authenticated.csrf_token.reveal(),
             config=AuthenticatedFrontendConfigResponse(
-                max_message_length=settings.agent.max_message_length,
+                max_message_length=settings.agent.messages.max_message_length,
             ),
         )
 

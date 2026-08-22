@@ -14,6 +14,11 @@ from backend.app.agent.tools.executor import ToolExecutor
 from backend.app.agent.tools.ordered import OrderedToolBatch, OrderedToolCoordinator
 from backend.app.agent.tools.parallel import ParallelToolBatch, ParallelToolCoordinator
 from backend.app.agent.tools.registry import ToolRegistry
+from backend.app.agent.tools.web_fetch import (
+    WebFetchArguments,
+    create_web_fetch_tool,
+    resolve_host_addresses,
+)
 
 __all__ = [
     "OrderedToolBatch",
@@ -30,4 +35,7 @@ __all__ = [
     "ToolOutput",
     "ToolRegistrationError",
     "ToolRegistry",
+    "WebFetchArguments",
+    "create_web_fetch_tool",
+    "resolve_host_addresses",
 ]

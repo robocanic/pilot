@@ -342,13 +342,16 @@ class ConversationStreamingService:
             if passive_session_is_valid is not None and not await passive_session_is_valid():
                 return
             if entries:
+                saw_done = False
                 for entry in entries:
                     current = entry.id
                     if entry.data == "[DONE]":
                         pending_done = entry
+                        saw_done = True
                     else:
                         yield serialize_sse_event(entry)
-                continue
+                if not saw_done:
+                    continue
 
             latest = await self._access.get_stream_state(state.user_id, state.conversation_id)
             if latest is None:

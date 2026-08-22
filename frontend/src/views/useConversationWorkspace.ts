@@ -27,6 +27,7 @@ export type ConversationWorkspace = Readonly<{
   conversations: ComputedRef<readonly ConversationSummary[]>;
   current: ComputedRef<ConversationResponse | null>;
   messages: ComputedRef<readonly DisplayMessage[]>;
+  activeRequestMessageId: ComputedRef<EntityId | null>;
   streamingMessages: ComputedRef<readonly StreamingAssistant[]>;
   tools: ComputedRef<readonly ToolDisplay[]>;
   loadingConversations: ComputedRef<boolean>;
@@ -252,6 +253,9 @@ export function useConversationWorkspace(
     conversations: computed(() => conversations.items),
     current: computed(() => conversations.current),
     messages: streaming.messages,
+    activeRequestMessageId: computed(
+      () => stream.stream?.requestMessageId ?? null,
+    ),
     streamingMessages,
     tools,
     loadingConversations: computed(() => conversations.loading),

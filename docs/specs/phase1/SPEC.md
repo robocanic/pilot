@@ -1,7 +1,7 @@
 # Pilot Phase 1 工程规范
 
 > 状态：Implemented（维护中）  
-> 规范版本：0.5
+> 规范版本：0.7
 > 适用阶段：Phase 1 — 对话脚手架  
 > 仓库路线图：`docs/plans/overview.md`
 
@@ -265,6 +265,15 @@ Pinia 至少包含：
 - 每消费一个事件，把 `request_message_id`、最后事件 ID、已聚合的 `streamingMessages` 和 Tool 展示状态一起写入 `sessionStorage`，Key 至少包含当前 `user_id` 和 `conversation_id`。
 - 页面刷新后先恢复临时消息和 Tool 状态，再从保存的事件 ID 之后续接；如果本地快照不存在或不属于当前 user Message，则从 `0-0` 回放当前 Redis Stream。
 - 用户发送新消息前清理该 Conversation 的旧快照；Agent Loop 结束并完成消息同步后，也清理对应快照。
+
+前端消息流的展示单元按 Agent Loop 组织：
+
+- user Message 仍作为独立的用户气泡。
+- 同一 `request_message_id` 下的全部 assistant Message、Tool Call 和 Tool Message 必须收敛到同一个 Pilot 回复组，组内保持 `sequence_no`、Completion 和 Tool Call 的原有顺序。
+- 当前运行中 Loop 的临时 assistant 和 Tool 状态使用 Stream State 中的 `requestMessageId` 加入同一回复组；不为展示新增 Run/Execution 业务实体。
+- 同一回复组内连续的 Tool Call 以可折叠步骤组展示，每个 Tool 仍保留 pending/started/completed/failed 状态和参数、结果详情。
+- 实时 assistant 正文使用 Element-Plus-X v2 推荐的 `MarkdownRenderer` `enable-animate` 增量动画；已持久化的历史消息不重放打字效果。
+- Element-Plus-X v2 的打字渲染适配局限在 `App*` 组件层，Store 与 SSE 协议不得依赖组件库渲染 API。
 
 ## 6. 后端技术方案
 
@@ -991,12 +1000,13 @@ Phase 1 启动命令必须保持单进程，例如 Uvicorn `workers=1`；不得�
 ## 13. 配置
 
 应用使用 YAML 配置文件，并由 Pydantic Settings 在启动时完成强类型解析和校验。根节点固定为
-`application`、`database`、`redis`、`logging`、`llm`、`agent`、`tool`、`sse` 八个分组；
-字段采用 snake_case。默认从仓库工作目录读取 `backend/config.yaml`，可通过 `PILOT_CONFIG_FILE`
-指定其他文件。
+`application`、`database`、`redis`、`auth`、`logging`、`llm`、`agent`、`events` 八个领域分组；
+字段采用 snake_case。`application.web` 保存 SPA 装配配置，`agent` 下按 `loop`、`messages`、`tools`
+聚合 Agent Runtime 配置，`events` 下按 `sse` 与 `redis_stream` 区分传输和留存配置。默认从仓库工作
+目录读取 `backend/config.yaml`，可通过 `PILOT_CONFIG_FILE` 指定其他文件。
 
-部署环境可以使用 `PILOT_<分组>__<字段>` 覆盖单个 YAML 值，例如
-`PILOT_LLM__API_KEY`，环境变量优先级高于 YAML。
+部署环境可以使用 `PILOT_<分组>__<子分组>__<字段>` 覆盖单个 YAML 值，例如
+`PILOT_LLM__CONNECTION__API_KEY`，环境变量优先级高于 YAML。
 
 要求：
 
@@ -1007,7 +1017,8 @@ Phase 1 启动命令必须保持单进程，例如 Uvicorn `workers=1`；不得�
 - compatibility profile 决定可发送的可选参数、Tool Call/reasoning 字段映射和 `provider_state` 处理；`custom` 默认只使用 Chat Completions 的公共子集。
 - `logging` 配置日志级别、格式、日期格式、按级别的控制台颜色，以及 `console` / `file`
   输出目标；文件输出必须支持大小轮转，且不得在 Agent/HTTP 协程中直接执行文件 I/O。
-- 配置类按 Application、Database、Redis、Logging、LLM、Agent、Tool、SSE 分组。
+- 配置类按 Application、Database、Redis、Auth、Logging、LLM、Agent、Events 分组；具体 Tool
+  配置必须位于 `agent.tools`，不得继续增加平铺的根级 Tool 配置。
 - Phase 1 的配置文件不出现 S3 或 OpenSandbox 配置项。
 
 ## 14. 错误处理

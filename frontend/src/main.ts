@@ -5,6 +5,7 @@ import ElementPlusX from "vue-element-plus-x";
 
 import "element-plus/dist/index.css";
 import "vue-element-plus-x/styles/index.css";
+import "x-markdown-vue/style";
 import "@/styles/global.css";
 
 import App from "./App.vue";

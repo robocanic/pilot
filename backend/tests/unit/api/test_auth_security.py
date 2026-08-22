@@ -36,9 +36,10 @@ def test_cookie_headers_match_local_and_secure_golden(settings: Settings) -> Non
         "Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict"
     )
 
-    secure_auth = settings.auth.model_copy(
-        update={"cookie_name": "__Host-pilot_session", "cookie_secure": True}
+    secure_cookie = settings.auth.cookie.model_copy(
+        update={"name": "__Host-pilot_session", "secure": True}
     )
+    secure_auth = settings.auth.model_copy(update={"cookie": secure_cookie})
     secure_settings = settings.model_copy(update={"auth": secure_auth})
     secure_set = Response()
     secure_clear = Response()

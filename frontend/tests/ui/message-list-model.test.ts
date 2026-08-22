@@ -42,20 +42,22 @@ describe("message list tool trace model", () => {
 
     const entries = buildMessageListEntries(messages, [], liveTools);
 
-    expect(entries.map((entry) => entry.key)).toEqual([
+    expect(entries.map((entry) => entry.key)).toEqual(["loop:456"]);
+    const loop = expectAgentLoop(entries[0]);
+    expect(loop.items.map((entry) => entry.key)).toEqual([
       "tool:call-first",
       "tool:call-second",
       "message:460",
     ]);
-    expect(entries.filter((entry) => entry.kind === "tool")).toHaveLength(2);
-    expect(entries[0]).toMatchObject({
+    expect(loop.items.filter((entry) => entry.kind === "tool")).toHaveLength(2);
+    expect(loop.items[0]).toMatchObject({
       kind: "tool",
       toolCallId: "call-first",
       name: "first",
       status: "completed",
       result: '{"ok":true}',
     });
-    expect(entries[1]).toMatchObject({
+    expect(loop.items[1]).toMatchObject({
       kind: "tool",
       toolCallId: "call-second",
       name: "second",
@@ -88,7 +90,8 @@ describe("message list tool trace model", () => {
       [],
     );
 
-    expect(entries.map((entry) => entry.key)).toEqual([
+    const loop = expectAgentLoop(entries[0]);
+    expect(loop.items.map((entry) => entry.key)).toEqual([
       "tool:call-only",
       "message:459",
       "tool:call-with-content",
@@ -131,13 +134,13 @@ describe("message list tool trace model", () => {
       [],
     );
 
-    expect(failed[0]).toMatchObject({
+    expect(expectAgentLoop(failed[0]).items[0]).toMatchObject({
       kind: "tool",
       status: "failed",
       errorMessage: "Safe failure.",
       result: null,
     });
-    expect(ordinary[0]).toMatchObject({
+    expect(expectAgentLoop(ordinary[0]).items[0]).toMatchObject({
       kind: "tool",
       status: "completed",
       errorMessage: null,
@@ -166,17 +169,62 @@ describe("message list tool trace model", () => {
       [],
       streaming,
       [liveTool("call-live", "started")],
+      requestMessageId,
     );
 
-    expect(entries.map((entry) => entry.key)).toEqual([
+    expect(entries.map((entry) => entry.key)).toEqual(["loop:456"]);
+    const loop = expectAgentLoop(entries[0]);
+    expect(loop.streaming).toBe(true);
+    expect(loop.items.map((entry) => entry.key)).toEqual([
       "completion:completion-one",
       "tool:call-live",
     ]);
-    expect(entries[1]).toMatchObject({
+    expect(loop.items[1]).toMatchObject({
       kind: "tool",
       name: "lookup",
       status: "started",
     });
+  });
+
+  it("groups every assistant and Tool item by the user message that started its loop", () => {
+    const secondRequestId = parseEntityId("500", "second request message");
+    const entries = buildMessageListEntries(
+      [
+        message("456", "1", "user", "First request", null),
+        message("457", "2", "assistant", "Checking", [
+          toolCall("call-first", "lookup", "{}"),
+        ]),
+        message("458", "3", "tool", "result", null, "call-first"),
+        message("459", "4", "assistant", "First answer", null),
+        message("500", "5", "user", "Second request", null),
+        message(
+          "501",
+          "6",
+          "assistant",
+          "Second answer",
+          null,
+          null,
+          secondRequestId,
+        ),
+      ],
+      [],
+      [],
+    );
+
+    expect(entries.map((entry) => entry.key)).toEqual([
+      "message:456",
+      "loop:456",
+      "message:500",
+      "loop:500",
+    ]);
+    expect(expectAgentLoop(entries[1]).items.map((item) => item.key)).toEqual([
+      "message:457",
+      "tool:call-first",
+      "message:459",
+    ]);
+    expect(expectAgentLoop(entries[3]).items.map((item) => item.key)).toEqual([
+      "message:501",
+    ]);
   });
 });
 
@@ -213,6 +261,7 @@ function message(
   content: string | null,
   toolCalls: DisplayMessage["tool_calls"],
   toolCallId: string | null = null,
+  messageRequestId = requestMessageId,
 ): DisplayMessage {
   return {
     id: parseEntityId(id, "message"),
@@ -222,9 +271,19 @@ function message(
     content,
     tool_calls: toolCalls,
     tool_call_id: toolCallId,
-    request_message_id: role === "user" ? null : requestMessageId,
+    request_message_id: role === "user" ? null : messageRequestId,
     created_at: "2026-07-26T00:00:00Z",
   };
+}
+
+function expectAgentLoop(
+  entry: ReturnType<typeof buildMessageListEntries>[number] | undefined,
+): Extract<ReturnType<typeof buildMessageListEntries>[number], { kind: "agent-loop" }> {
+  expect(entry?.kind).toBe("agent-loop");
+  if (entry === undefined || entry.kind !== "agent-loop") {
+    throw new Error("Expected an Agent Loop entry.");
+  }
+  return entry;
 }
 
 function toolCall(

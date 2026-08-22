@@ -35,10 +35,10 @@ const statusLabels: Readonly<Record<ToolDisplayStatus, string>> = {
   >
     <header class="tool-card__header">
       <span class="tool-card__icon" aria-hidden="true">⌘</span>
-      <strong class="tool-card__name">{{ props.name || "工具调用" }}</strong>
       <span class="tool-card__status" role="status">
         {{ statusLabels[props.status] }}
       </span>
+      <strong class="tool-card__name">{{ props.name || "工具调用" }}</strong>
     </header>
     <details
       v-if="props.argumentsText || props.result || props.errorMessage"

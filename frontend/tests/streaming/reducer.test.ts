@@ -60,6 +60,7 @@ describe("conversation stream reducer", () => {
         arguments: "{\"value\":",
       }),
       derivedToolChunkEvent("2-0", "completion-tool", 0, {
+        id: "",
         name: "tool",
         arguments: "1}",
       }),
@@ -68,6 +69,15 @@ describe("conversation stream reducer", () => {
     for (const frame of frames) {
       state = reduceStreamEvent(state, parseIncomingSseEvent(frame)).state;
     }
+    state = reduceStreamEvent(
+      state,
+      parseIncomingSseEvent(
+        derivedAgentEvent("4-0", "agent.tool.started", {
+          tool_call_id: "call_slow",
+          name: "slow_tool",
+        }),
+      ),
+    ).state;
 
     const toolCall = state.streamingMessages[0]?.toolCalls[0];
     expect(toolCall).toMatchObject({
@@ -76,6 +86,9 @@ describe("conversation stream reducer", () => {
       arguments: "{\"value\":1}",
     });
     expect(state.streamingMessages[0]?.finishReason).toBe("tool_calls");
+    expect(state.tools).toHaveLength(1);
+    expect(state.tools[0]?.toolCallId).toBe("call_slow");
+    expect(state.tools[0]?.status).toBe("started");
     expect(state.phase).toBe("running");
   });
 

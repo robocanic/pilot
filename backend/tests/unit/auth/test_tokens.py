@@ -7,13 +7,15 @@ import hmac
 import pytest
 from backend.app.auth import SessionToken, SessionTokenInvalid
 from backend.app.auth.sessions import HmacTokenCodec
-from backend.app.common.config import AuthSettings
+from backend.app.common.config import AuthSecretsSettings, AuthSettings
 
 
 def _settings() -> AuthSettings:
     return AuthSettings(
-        session_digest_secret="unit-session-secret-with-at-least-32-bytes",
-        csrf_derivation_secret="unit-csrf-secret-with-at-least-32-characters",
+        secrets=AuthSecretsSettings(
+            session_digest_secret="unit-session-secret-with-at-least-32-bytes",
+            csrf_derivation_secret="unit-csrf-secret-with-at-least-32-characters",
+        )
     )
 
 
@@ -26,7 +28,7 @@ def test_token_codec_matches_frozen_base64url_and_hmac_domains() -> None:
 
     assert token.reveal() == encoded
     expected_digest = hmac.new(
-        settings.session_digest_secret.get_secret_value().encode(),
+        settings.secrets.session_digest_secret.get_secret_value().encode(),
         b"pilot-session-v1\0" + raw,
         hashlib.sha256,
     ).hexdigest()
@@ -34,7 +36,7 @@ def test_token_codec_matches_frozen_base64url_and_hmac_domains() -> None:
     expected_csrf = (
         base64.urlsafe_b64encode(
             hmac.new(
-                settings.csrf_derivation_secret.get_secret_value().encode(),
+                settings.secrets.csrf_derivation_secret.get_secret_value().encode(),
                 b"pilot-csrf-v1\0" + raw,
                 hashlib.sha256,
             ).digest()

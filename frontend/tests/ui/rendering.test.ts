@@ -3,6 +3,7 @@ import { renderToString, type SSRContext } from "vue/server-renderer";
 import { describe, expect, it } from "vitest";
 
 import {
+  AppMessageBubble,
   AppMessageList,
   AppShell,
   AppToolCallCard,
@@ -38,8 +39,19 @@ const eventsUrl = "/api/v1/conversations/123/events";
 
 const BubbleStub = defineComponent({
   name: "Bubble",
-  setup(_props, { slots }) {
-    return () => h("div", { class: "bubble-stub" }, slots.content?.());
+  props: {
+    maxWidth: {
+      type: String,
+      default: "",
+    },
+  },
+  setup(props, { slots }) {
+    return () =>
+      h(
+        "div",
+        { class: "bubble-stub", "data-max-width": props.maxWidth },
+        slots.content?.(),
+      );
   },
 });
 
@@ -58,6 +70,23 @@ function registerUiStubs(app: VueApp): VueApp {
 }
 
 describe("conversation UI rendering", () => {
+  it("lets the human message use the full conversation content width", async () => {
+    const html = await renderToString(
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(AppMessageBubble, {
+              messageId: "456",
+              role: "user",
+              content: "A longer human message",
+            }),
+        }),
+      ),
+    );
+
+    expect(html).toContain('data-max-width="min(50rem, 100%)"');
+  });
+
   it("replaces a temporary assistant with the persisted message", async () => {
     const harness = createFakeStoreHarness();
     const factory = new FakeEventSourceFactory();
@@ -222,6 +251,7 @@ describe("conversation UI rendering", () => {
         null,
         "call-two",
       ),
+      displayMessage("460", "5", "assistant", "Finished after tools.", null),
     ];
     const tools: readonly ToolDisplay[] = [
       toolDisplay("call-one", "completed"),
@@ -241,12 +271,18 @@ describe("conversation UI rendering", () => {
       ),
     );
 
+    expect(countOccurrences(html, 'data-testid="agent-loop"')).toBe(1);
     expect(countOccurrences(html, 'data-testid="tool-card"')).toBe(2);
     expect(html).not.toContain('data-message-id="457"');
+    expect(html).toContain('data-message-id="460"');
+    expect(html).toContain("已执行 2 个步骤");
     expect(countOccurrences(html, 'data-tool-call-id="call-one"')).toBe(1);
     expect(countOccurrences(html, 'data-tool-call-id="call-two"')).toBe(1);
     expect(html.indexOf('data-tool-call-id="call-one"')).toBeLessThan(
       html.indexOf('data-tool-call-id="call-two"'),
+    );
+    expect(html.indexOf('data-tool-call-id="call-two"')).toBeLessThan(
+      html.indexOf('data-message-id="460"'),
     );
     expect(html).toContain("Recovered safely.");
     expect(html).not.toContain("tool_failed");

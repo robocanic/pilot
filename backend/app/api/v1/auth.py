@@ -169,7 +169,7 @@ def _response(
         user=AuthenticatedUserResponse.from_record(result.user),
         csrf_token=result.csrf_token.reveal(),
         config=AuthenticatedFrontendConfigResponse(
-            max_message_length=settings.agent.max_message_length,
+            max_message_length=settings.agent.messages.max_message_length,
         ),
     )
 

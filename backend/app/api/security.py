@@ -70,7 +70,7 @@ def read_session_token(
     token_codec: BaseTokenCodec,
 ) -> SessionToken | None:
     """Read exactly one configured opaque session Cookie."""
-    cookie_name = _settings(request).auth.cookie_name
+    cookie_name = _settings(request).auth.cookie.name
     values: list[str] = []
     for header in request.headers.getlist("cookie"):
         occurrences = sum(
@@ -106,10 +106,10 @@ def verify_csrf_header(
 
 def set_session_cookie(response: Response, token: SessionToken, settings: Settings) -> None:
     attributes = [
-        f"{settings.auth.cookie_name}={token.reveal()}",
+        f"{settings.auth.cookie.name}={token.reveal()}",
         "Path=/",
     ]
-    if settings.auth.cookie_secure:
+    if settings.auth.cookie.secure:
         attributes.append("Secure")
     attributes.extend(("HttpOnly", "SameSite=Strict"))
     response.headers.append(
@@ -120,12 +120,12 @@ def set_session_cookie(response: Response, token: SessionToken, settings: Settin
 
 def clear_session_cookie(response: Response, settings: Settings) -> None:
     attributes = [
-        f"{settings.auth.cookie_name}=",
+        f"{settings.auth.cookie.name}=",
         "Path=/",
         "Max-Age=0",
         "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
     ]
-    if settings.auth.cookie_secure:
+    if settings.auth.cookie.secure:
         attributes.append("Secure")
     attributes.extend(("HttpOnly", "SameSite=Strict"))
     response.headers.append(

@@ -52,4 +52,4 @@ EXPOSE 8000
 
 USER app
 
-CMD ["sh", "-ec", "alembic -c backend/alembic.ini upgrade head && if [ \"${PILOT_AUTH__MODE:-development}\" = \"development\" ]; then python -m backend.app.web.initialize; fi && exec uvicorn backend.app.main:create_app --factory --host 0.0.0.0 --port 8000 --workers 1"]
+CMD ["sh", "-ec", "alembic -c backend/alembic.ini upgrade head && exec uvicorn backend.app.main:create_app --factory --host 0.0.0.0 --port 8000 --workers 1"]

@@ -309,3 +309,24 @@ pnpm --dir frontend build
 未修改后端或 `docs/contracts/phase1/**`。Vite `/api` 开发代理、真实应用 Router/UI、
 Element-Plus-X wrapper、Markdown 渲染和 Playwright E2E 仍按 P10/P12 接线；当前无上游
 契约 blocker。
+
+## Tool Call 空 ID 聚合修复交接（2026-08-16）
+
+- 部分 OpenAI-compatible Provider 只在首个 `delta.tool_calls[index]` 分片返回真实 ID，后续分片返回 `id: ""`。
+- reducer 现将空 ID 视为“本分片未提供 ID”，按相同 index 保留此前获得的真实 `tool_call_id`；名称和参数仍继续聚合。
+- Tool 展示状态继续由 `agent.tool.started/completed/failed` 驱动，并与 chunk 聚合结果按真实 ID 合并为一张卡片。
+- reducer 同时清理并拒绝创建空 `toolCallId` 的临时 ToolDisplay，避免历史无效状态进入展示层。
+- 回归测试覆盖“首片真实 ID、续片空 ID、随后 started”序列；旧实现稳定产生真实 ID 与空 ID 两个 Tool 状态，修复后只保留一个 `started` 状态。
+
+实际验证：
+
+```text
+pnpm --dir frontend test
+18 test files passed; 69 tests passed
+
+pnpm --dir frontend typecheck
+vue-tsc app + tsc tests + tsc node configs passed
+
+pnpm --dir frontend build
+Vite production build passed; 1748 modules transformed
+```

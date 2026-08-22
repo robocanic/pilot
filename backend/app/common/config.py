@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Self
@@ -17,6 +18,7 @@ from pydantic import (
     PostgresDsn,
     RedisDsn,
     SecretStr,
+    field_validator,
     model_validator,
 )
 from pydantic_settings import (
@@ -80,13 +82,19 @@ class _SettingsGroup(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class ApplicationWebSettings(_SettingsGroup):
+    """SPA distribution settings owned by the web application."""
+
+    spa_dist_dir: Path
+
+
 class ApplicationSettings(_SettingsGroup):
     """Application runtime settings."""
 
     environment: AppEnvironment
     debug: bool
     base_url: AnyHttpUrl
-    spa_dist_dir: Path
+    web: ApplicationWebSettings
 
 
 class DatabaseSettings(_SettingsGroup):
@@ -108,8 +116,8 @@ class RedisSettings(_SettingsGroup):
     url: RedisDsn
 
 
-class AuthSettings(_SettingsGroup):
-    """Local account authentication and browser-session security settings."""
+class AuthSecretsSettings(_SettingsGroup):
+    """Secrets used to digest sessions and derive CSRF tokens."""
 
     session_digest_secret: SecretStr = Field(
         default=SecretStr("local-only-session-secret-replace-me"),
@@ -119,42 +127,86 @@ class AuthSettings(_SettingsGroup):
         default=SecretStr("local-only-csrf-secret-replace-this"),
         min_length=32,
     )
-    session_namespace: str = Field(
+
+    @model_validator(mode="after")
+    def require_distinct_secrets(self) -> Self:
+        if (
+            self.session_digest_secret.get_secret_value()
+            == self.csrf_derivation_secret.get_secret_value()
+        ):
+            raise ValueError("authentication secrets must be distinct")
+        return self
+
+
+class AuthCookieSettings(_SettingsGroup):
+    """Browser Session Cookie settings."""
+
+    name: str = Field(default="pilot_session", min_length=1, max_length=128)
+    secure: bool = False
+
+    @model_validator(mode="after")
+    def require_secure_host_cookie(self) -> Self:
+        if self.name.startswith("__Host-") and not self.secure:
+            raise ValueError("__Host- authentication cookies must be Secure")
+        return self
+
+
+class AuthSessionSettings(_SettingsGroup):
+    """Redis-backed browser Session lifecycle settings."""
+
+    namespace: str = Field(
         default="pilot:auth:session:v1:",
         pattern=r"^[a-z0-9][a-z0-9:_-]*:$",
     )
-    cookie_name: str = Field(default="pilot_session", min_length=1, max_length=128)
-    cookie_secure: bool = False
     idle_ttl_seconds: int = Field(default=43_200, ge=60, le=31 * 24 * 60 * 60)
     absolute_ttl_seconds: int = Field(default=604_800, ge=60, le=90 * 24 * 60 * 60)
     last_seen_write_interval_seconds: int = Field(default=300, ge=1, le=3_600)
     redis_operation_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
-    argon2_memory_cost_kib: int = Field(default=19_456, ge=19_456, le=1_048_576)
-    argon2_time_cost: int = Field(default=2, ge=2, le=20)
-    argon2_parallelism: int = Field(default=1, ge=1, le=16)
-    argon2_hash_length: int = Field(default=32, ge=16, le=128)
-    argon2_salt_length: int = Field(default=16, ge=16, le=64)
-    hash_workers: int = Field(default=2, ge=1, le=8)
-    hash_queue_size: int = Field(default=8, ge=0, le=64)
-    hash_queue_timeout_seconds: float = Field(default=0.25, ge=0.05, le=5)
-    hash_operation_timeout_seconds: float = Field(default=10, ge=1, le=30)
 
     @model_validator(mode="after")
-    def validate_auth_invariants(self) -> Self:
-        """Keep secrets, expiry, and Cookie scope unambiguous."""
-        secrets = {
-            self.session_digest_secret.get_secret_value(),
-            self.csrf_derivation_secret.get_secret_value(),
-        }
-        if len(secrets) != 2:
-            raise ValueError("authentication secrets must be distinct")
+    def validate_expiry_invariants(self) -> Self:
         if self.absolute_ttl_seconds < self.idle_ttl_seconds:
             raise ValueError("auth absolute TTL must not be shorter than idle TTL")
         if self.last_seen_write_interval_seconds > self.idle_ttl_seconds:
             raise ValueError("auth last-seen interval must not exceed idle TTL")
-        if self.cookie_name.startswith("__Host-") and not self.cookie_secure:
-            raise ValueError("__Host- authentication cookies must be Secure")
         return self
+
+
+class AuthArgon2Settings(_SettingsGroup):
+    """Argon2id cost and output settings."""
+
+    memory_cost_kib: int = Field(default=19_456, ge=19_456, le=1_048_576)
+    time_cost: int = Field(default=2, ge=2, le=20)
+    parallelism: int = Field(default=1, ge=1, le=16)
+    hash_length: int = Field(default=32, ge=16, le=128)
+    salt_length: int = Field(default=16, ge=16, le=64)
+
+
+class AuthPasswordExecutorSettings(_SettingsGroup):
+    """Bounded password hashing executor settings."""
+
+    workers: int = Field(default=2, ge=1, le=8)
+    queue_size: int = Field(default=8, ge=0, le=64)
+    queue_timeout_seconds: float = Field(default=0.25, ge=0.05, le=5)
+    operation_timeout_seconds: float = Field(default=10, ge=1, le=30)
+
+
+class AuthPasswordSettings(_SettingsGroup):
+    """Password hashing algorithm and executor settings."""
+
+    argon2: AuthArgon2Settings = Field(default_factory=AuthArgon2Settings)
+    executor: AuthPasswordExecutorSettings = Field(
+        default_factory=AuthPasswordExecutorSettings
+    )
+
+
+class AuthSettings(_SettingsGroup):
+    """Local account authentication and browser-session security settings."""
+
+    secrets: AuthSecretsSettings = Field(default_factory=AuthSecretsSettings)
+    cookie: AuthCookieSettings = Field(default_factory=AuthCookieSettings)
+    session: AuthSessionSettings = Field(default_factory=AuthSessionSettings)
+    password: AuthPasswordSettings = Field(default_factory=AuthPasswordSettings)
 
 
 class LoggingFileSettings(_SettingsGroup):
@@ -183,47 +235,131 @@ class LoggingSettings(_SettingsGroup):
         return self
 
 
-class LLMSettings(_SettingsGroup):
-    """OpenAI-compatible Chat Completions settings."""
+class LLMConnectionSettings(_SettingsGroup):
+    """Provider endpoint, credential, timeout, and retry settings."""
 
-    provider: Literal[ProviderName.OPENAI_CHAT_COMPLETIONS]
-    compatibility_profile: CompatibilityProfile
-    model: str = Field(min_length=1, max_length=200)
     base_url: AnyHttpUrl
     api_key: SecretStr = Field(min_length=1)
     request_timeout_seconds: float = Field(gt=0, le=300)
     max_retries: int = Field(ge=0, le=10)
 
 
-class AgentSettings(_SettingsGroup):
-    """Agent loop and context limits."""
+class LLMSettings(_SettingsGroup):
+    """OpenAI-compatible Chat Completions model settings."""
+
+    provider: Literal[ProviderName.OPENAI_CHAT_COMPLETIONS]
+    compatibility_profile: CompatibilityProfile
+    model: str = Field(min_length=1, max_length=200)
+    connection: LLMConnectionSettings
+
+
+class AgentLoopSettings(_SettingsGroup):
+    """Agent loop concurrency and call limits."""
 
     max_active_loops_per_user: int = Field(ge=1, le=100)
     max_model_calls_per_loop: int = Field(ge=1, le=100)
     max_tool_calls_per_loop: int = Field(ge=1, le=1000)
+
+
+class AgentMessageSettings(_SettingsGroup):
+    """User input and model context limits."""
+
     max_message_length: int = Field(ge=1, le=1_000_000)
     context_message_limit: int = Field(ge=1, le=10_000)
 
 
-class ToolSettings(_SettingsGroup):
-    """Tool execution limits."""
+class ToolDefaultsSettings(_SettingsGroup):
+    """Default execution limits shared by registered tools."""
 
     timeout_seconds: float = Field(gt=0, le=600)
     max_output_bytes: int = Field(ge=1, le=100 * 1024 * 1024)
 
 
-class SSESettings(_SettingsGroup):
-    """SSE heartbeat and Redis Stream retention limits."""
+_WEB_FETCH_DOMAIN = re.compile(
+    r"^(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*"
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z"
+)
+
+
+class WebFetchSettings(_SettingsGroup):
+    """Outbound HTTP GET Tool settings."""
+
+    enabled: bool = False
+    allow_all_public_hosts: bool = False
+    allowed_hosts: frozenset[str] = Field(default_factory=frozenset, max_length=100)
+    request_timeout_seconds: float = Field(default=10, gt=0, le=60)
+    max_response_bytes: int = Field(default=262_144, ge=1, le=10 * 1024 * 1024)
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def normalize_allowed_hosts(cls, value: object) -> object:
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            return value
+        normalized: set[str] = set()
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError("web_fetch allowed hosts must be strings")
+            host = item.strip().rstrip(".").casefold()
+            try:
+                ascii_host = host.encode("idna").decode("ascii")
+            except UnicodeError as exc:
+                raise ValueError("web_fetch allowed host is invalid") from exc
+            if not _WEB_FETCH_DOMAIN.fullmatch(ascii_host):
+                raise ValueError("web_fetch allowed host is invalid")
+            normalized.add(ascii_host)
+        return frozenset(normalized)
+
+    @model_validator(mode="after")
+    def require_hosts_when_enabled(self) -> Self:
+        if self.enabled and not self.allow_all_public_hosts and not self.allowed_hosts:
+            raise ValueError(
+                "web_fetch requires allowed_hosts unless allow_all_public_hosts is enabled"
+            )
+        return self
+
+
+class AgentToolSettings(_SettingsGroup):
+    """Tool executor defaults and concrete Tool settings."""
+
+    defaults: ToolDefaultsSettings
+    web_fetch: WebFetchSettings = Field(default_factory=WebFetchSettings)
+
+
+class AgentSettings(_SettingsGroup):
+    """Agent loop, message, and Tool settings."""
+
+    loop: AgentLoopSettings
+    messages: AgentMessageSettings
+    tools: AgentToolSettings
+
+
+class EventSSESettings(_SettingsGroup):
+    """SSE transport heartbeat settings."""
 
     heartbeat_seconds: float = Field(gt=0, le=60)
-    event_ttl_seconds: int = Field(ge=60, le=7 * 24 * 60 * 60)
-    stream_maxlen: int = Field(ge=100, le=1_000_000)
+
+
+class EventRedisStreamSettings(_SettingsGroup):
+    """Redis Stream retention settings for Agent events."""
+
+    ttl_seconds: int = Field(ge=60, le=7 * 24 * 60 * 60)
+    maxlen: int = Field(ge=100, le=1_000_000)
+
+
+class EventSettings(_SettingsGroup):
+    """Agent event transport and retention settings."""
+
+    sse: EventSSESettings
+    redis_stream: EventRedisStreamSettings
 
     @model_validator(mode="after")
     def require_ttl_longer_than_heartbeat(self) -> Self:
         """Ensure an active stream cannot expire between heartbeats."""
-        if self.event_ttl_seconds <= self.heartbeat_seconds:
-            raise ValueError("sse.event_ttl_seconds must be greater than sse.heartbeat_seconds")
+        if self.redis_stream.ttl_seconds <= self.sse.heartbeat_seconds:
+            raise ValueError(
+                "events.redis_stream.ttl_seconds must be greater than "
+                "events.sse.heartbeat_seconds"
+            )
         return self
 
 
@@ -244,8 +380,7 @@ class Settings(BaseSettings):
     logging: LoggingSettings
     llm: LLMSettings
     agent: AgentSettings
-    tool: ToolSettings
-    sse: SSESettings
+    events: EventSettings
 
     @model_validator(mode="after")
     def validate_auth_environment(self) -> Self:
@@ -257,17 +392,23 @@ class Settings(BaseSettings):
         if production_like:
             if str(self.application.base_url).split(":", maxsplit=1)[0] != "https":
                 raise ValueError("staging and production authentication require an HTTPS base URL")
-            if not self.auth.cookie_secure or self.auth.cookie_name != "__Host-pilot_session":
+            if not self.auth.cookie.secure or self.auth.cookie.name != "__Host-pilot_session":
                 raise ValueError(
                     "staging and production require the Secure __Host-pilot_session cookie"
                 )
             for secret in (
-                self.auth.session_digest_secret,
-                self.auth.csrf_derivation_secret,
+                self.auth.secrets.session_digest_secret,
+                self.auth.secrets.csrf_derivation_secret,
             ):
                 lowered = secret.get_secret_value().casefold()
                 if any(marker in lowered for marker in ("replace", "example", "development")):
                     raise ValueError("staging and production require non-example auth secrets")
+            web_fetch = self.agent.tools.web_fetch
+            if web_fetch.enabled and web_fetch.allow_all_public_hosts:
+                raise ValueError(
+                    "staging and production forbid "
+                    "agent.tools.web_fetch.allow_all_public_hosts"
+                )
         return self
 
     @classmethod

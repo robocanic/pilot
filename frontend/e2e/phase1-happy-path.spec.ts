@@ -48,7 +48,38 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   const toolCard = page.getByTestId("tool-card");
   await expect(toolCard).toBeVisible();
   await expect(toolCard).toContainText("已完成");
+  await expect(page.getByTestId("agent-loop")).toHaveCount(1);
+  await expect(page.getByText("已执行 1 个步骤", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await toolCard.getByText("查看详情", { exact: true }).click();
+  const layout = await page.evaluate(() => {
+    const messageList = document.querySelector<HTMLElement>(".message-list");
+    const card = document.querySelector<HTMLElement>(".tool-card");
+    const result = document.querySelector<HTMLElement>(
+      ".tool-card__section:last-of-type pre",
+    );
+    if (messageList === null || card === null || result === null) {
+      throw new Error("Expected the expanded Tool card layout");
+    }
+    return {
+      messageListClientWidth: messageList.clientWidth,
+      messageListScrollWidth: messageList.scrollWidth,
+      cardClientWidth: card.clientWidth,
+      cardScrollWidth: card.scrollWidth,
+      resultClientWidth: result.clientWidth,
+      resultScrollWidth: result.scrollWidth,
+    };
+  });
+  expect(layout.messageListScrollWidth).toBeLessThanOrEqual(
+    layout.messageListClientWidth,
+  );
+  expect(layout.cardScrollWidth).toBeLessThanOrEqual(layout.cardClientWidth);
+  expect(layout.resultScrollWidth).toBeLessThanOrEqual(layout.resultClientWidth);
   await expect(page.getByText("Final answer", { exact: false })).toBeVisible();
+  await expect(
+    page.locator(".app-markdown--streaming > .x-md-renderer"),
+  ).toBeVisible();
+  await expect(page.locator(".x-md-animated-word").first()).toBeVisible();
   await expect
     .poll(async () => readScenarioStatus(request))
     .toMatchObject({
@@ -76,6 +107,7 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   await page.reload();
   await resumedRequest;
   await expect(page.getByText("Final answer", { exact: false })).toBeVisible();
+  await expect(page.getByTestId("agent-loop")).toHaveCount(1);
   await expect(page.getByTestId("tool-card")).toHaveCount(1);
 
   const released = await request.post("/_test/e2e/release");
@@ -118,7 +150,8 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   expect(replayBody).not.toContain("provider_state");
 
   await page.reload();
-  await expect(page.getByTestId("message")).toHaveCount(2);
+  await expect(page.getByTestId("message")).toHaveCount(1);
+  await expect(page.getByTestId("agent-loop")).toHaveCount(1);
   await expect(page.getByTestId("tool-card")).toHaveCount(1);
   await expect(page.getByText("Final answer after refresh.", { exact: false })).toBeVisible();
   expect(await streamSnapshotKeys(page)).toEqual([]);

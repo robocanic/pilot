@@ -6,9 +6,10 @@ import type {
   StreamingAssistant,
   ToolDisplay,
 } from "@/stores";
+import type { EntityId } from "@/types";
 
+import AppAgentLoop from "./AppAgentLoop.vue";
 import AppMessageBubble from "./AppMessageBubble.vue";
-import AppToolCallCard from "./AppToolCallCard.vue";
 import { buildMessageListEntries } from "./message-list-model";
 import { shouldFollowLatest } from "./message-list-scroll";
 
@@ -16,6 +17,7 @@ const props = defineProps<{
   messages: readonly DisplayMessage[];
   streamingMessages: readonly StreamingAssistant[];
   tools: readonly ToolDisplay[];
+  activeRequestMessageId?: EntityId | null;
   loading: boolean;
 }>();
 
@@ -27,6 +29,7 @@ const entries = computed(() =>
     props.messages,
     props.streamingMessages,
     props.tools,
+    props.activeRequestMessageId ?? null,
   ),
 );
 
@@ -59,9 +62,15 @@ watch(
     entries.value.length,
     entries.value
       .map((entry) =>
-        entry.kind === "message"
+        entry.kind === "user"
           ? `${entry.key}:${entry.content ?? ""}`
-          : `${entry.key}:${entry.status}`,
+          : `${entry.key}:${entry.streaming}:${entry.items
+              .map((item) =>
+                item.kind === "assistant"
+                  ? `${item.key}:${item.content}`
+                  : `${item.key}:${item.status}`,
+              )
+              .join(",")}`,
       )
       .join("|"),
   ],
@@ -101,20 +110,16 @@ onMounted(() => {
     <div v-else class="message-list__content">
       <template v-for="entry in entries" :key="entry.key">
         <AppMessageBubble
-          v-if="entry.kind === 'message'"
+          v-if="entry.kind === 'user'"
           :message-id="entry.messageId"
-          :role="entry.role"
+          role="user"
           :content="entry.content"
-          :streaming="entry.streaming"
         />
-        <AppToolCallCard
+        <AppAgentLoop
           v-else
-          :tool-call-id="entry.toolCallId"
-          :name="entry.name"
-          :arguments-text="entry.argumentsText"
-          :result="entry.result"
-          :status="entry.status"
-          :error-message="entry.errorMessage"
+          :request-message-id="entry.requestMessageId"
+          :items="entry.items"
+          :streaming="entry.streaming"
         />
       </template>
     </div>

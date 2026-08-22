@@ -116,7 +116,7 @@ async def test_duplicate_wrong_password_and_deleted_user_paths(
         with pytest.raises(AuthenticationRequired):
             await service.authenticate_active(registered.token)
         assert not await auth_redis.exists(
-            f"{auth_settings.session_namespace}{registered.key_digest.reveal()}"
+            f"{auth_settings.session.namespace}{registered.key_digest.reveal()}"
         )
         async with auth_session_factory() as session:
             count = await session.scalar(select(func.count()).select_from(User))
@@ -150,7 +150,7 @@ async def test_legacy_incomplete_user_session_is_revoked(
         with pytest.raises(AuthenticationRequired):
             await service.authenticate_active(registered.token)
         assert not await auth_redis.exists(
-            f"{auth_settings.session_namespace}{registered.key_digest.reveal()}"
+            f"{auth_settings.session.namespace}{registered.key_digest.reveal()}"
         )
     finally:
         await hasher.aclose()

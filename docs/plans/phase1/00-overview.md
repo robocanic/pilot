@@ -36,6 +36,8 @@
 | P11 | [后端纵向集成](11-backend-integration.md) | HTTP → Agent → PostgreSQL/Redis → SSE 真实接线 | P04、P05、P08 |
 | P12 | [打包与完整 E2E](12-packaging-e2e.md) | SPA 嵌入、单镜像、Playwright 验收 | P09、P10、P11 |
 | P13 | [并行 Tool 执行维护](13-parallel-tool-execution.md) | 并行 Handler、有序结果提交、回归测试 | P07、P08 |
+| P14 | [Agent Loop 分组与打字渲染](14-loop-grouped-typewriter-ui.md) | 按 Loop 分组的回复流、Tool 步骤组、实时 Markdown 动画 | P09、P10 |
+| P15 | [配置层级重构](15-nested-settings.md) | 领域化 YAML、Settings、环境变量与装配迁移 | P01、P05、P07、P11、Phase 1.1、Phase 1.2 |
 
 ## 3. 依赖关系
 
@@ -64,6 +66,12 @@ flowchart TD
     P11 --> P12
     P07 --> P13["P13 并行 Tool 执行维护"]
     P08 --> P13
+    P09 --> P14["P14 Loop 分组 / 打字渲染"]
+    P10 --> P14
+    P01 --> P15["P15 配置层级重构"]
+    P05 --> P15
+    P07 --> P15
+    P11 --> P15
 ```
 
 推荐执行波次：
@@ -91,6 +99,8 @@ flowchart TD
 - P11 只修改依赖注入、应用装配和后端纵向集成测试，不重写前置 Plan 的业务实现。
 - P12 独占 SPA 生产装配、Docker/Compose 最终配置和 Playwright E2E，不新增业务功能。
 - P13 只修订 Phase 1 Tool 执行协调、Middleware 接入、相关测试与必要文档，不改变 HTTP/SSE wire format、数据库 schema 或 Tool 安全边界。
+- P14 只修订 Phase 1 前端展示模型、组件、样式、相关测试与打字渲染依赖，不改变 HTTP/SSE wire format、数据库 schema 或 Store 传输状态机。
+- P15 只修订配置文档、Settings/YAML、部署环境变量、应用装配和依赖配置访问路径，不改变 HTTP/SSE wire format、数据库 schema 或业务行为。
 
 公共 `__init__.py`、`main.py`、依赖文件或契约需要变化时，subagent 必须停下并报告，由对应所有者 Plan 或后续集成 Plan统一处理。
 

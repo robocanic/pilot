@@ -2,7 +2,8 @@ application:
   environment: development
   debug: true
   base_url: http://127.0.0.1:8000
-  spa_dist_dir: backend/app/web/static
+  web:
+    spa_dist_dir: backend/app/web/static
 
 database:
   url: postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot
@@ -11,24 +12,30 @@ redis:
   url: redis://127.0.0.1:6379/0
 
 auth:
-  session_digest_secret: local-only-session-secret-replace-me
-  csrf_derivation_secret: local-only-csrf-secret-replace-this
-  session_namespace: "pilot:auth:session:v1:"
-  cookie_name: pilot_session
-  cookie_secure: false
-  idle_ttl_seconds: 43200
-  absolute_ttl_seconds: 604800
-  last_seen_write_interval_seconds: 300
-  redis_operation_timeout_seconds: 2
-  argon2_memory_cost_kib: 19456
-  argon2_time_cost: 2
-  argon2_parallelism: 1
-  argon2_hash_length: 32
-  argon2_salt_length: 16
-  hash_workers: 2
-  hash_queue_size: 8
-  hash_queue_timeout_seconds: 0.25
-  hash_operation_timeout_seconds: 10
+  secrets:
+    session_digest_secret: local-only-session-secret-replace-me
+    csrf_derivation_secret: local-only-csrf-secret-replace-this
+  cookie:
+    name: pilot_session
+    secure: false
+  session:
+    namespace: "pilot:auth:session:v1:"
+    idle_ttl_seconds: 43200
+    absolute_ttl_seconds: 604800
+    last_seen_write_interval_seconds: 300
+    redis_operation_timeout_seconds: 2
+  password:
+    argon2:
+      memory_cost_kib: 19456
+      time_cost: 2
+      parallelism: 1
+      hash_length: 32
+      salt_length: 16
+    executor:
+      workers: 2
+      queue_size: 8
+      queue_timeout_seconds: 0.25
+      operation_timeout_seconds: 10
 
 logging:
   level: INFO
@@ -51,23 +58,35 @@ llm:
   provider: openai_chat_completions
   compatibility_profile: custom
   model: replace-with-model-name
-  base_url: https://example.invalid/v1
-  api_key: replace-with-provider-api-key
-  request_timeout_seconds: 60
-  max_retries: 2
+  connection:
+    base_url: https://example.invalid/v1
+    api_key: replace-with-provider-api-key
+    request_timeout_seconds: 60
+    max_retries: 2
 
 agent:
-  max_active_loops_per_user: 4
-  max_model_calls_per_loop: 12
-  max_tool_calls_per_loop: 24
-  max_message_length: 32768
-  context_message_limit: 200
+  loop:
+    max_active_loops_per_user: 4
+    max_model_calls_per_loop: 12
+    max_tool_calls_per_loop: 24
+  messages:
+    max_message_length: 32768
+    context_message_limit: 200
+  tools:
+    defaults:
+      timeout_seconds: 60
+      max_output_bytes: 1048576
+    web_fetch:
+      enabled: false
+      allow_all_public_hosts: false
+      allowed_hosts:
+        - example.com
+      request_timeout_seconds: 10
+      max_response_bytes: 262144
 
-tool:
-  timeout_seconds: 60
-  max_output_bytes: 1048576
-
-sse:
-  heartbeat_seconds: 15
-  event_ttl_seconds: 86400
-  stream_maxlen: 10000
+events:
+  sse:
+    heartbeat_seconds: 15
+  redis_stream:
+    ttl_seconds: 86400
+    maxlen: 10000

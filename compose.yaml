@@ -49,12 +49,12 @@ services:
     environment:
       PILOT_APPLICATION__ENVIRONMENT: ${PILOT_ENVIRONMENT:-development}
       PILOT_APPLICATION__BASE_URL: ${PILOT_BASE_URL:-http://localhost:${PILOT_APP_PORT:-8000}}
-      PILOT_AUTH__SESSION_DIGEST_SECRET: ${PILOT_SESSION_DIGEST_SECRET:-local-only-session-secret-replace-me}
-      PILOT_AUTH__CSRF_DERIVATION_SECRET: ${PILOT_CSRF_DERIVATION_SECRET:-local-only-csrf-secret-replace-this}
-      PILOT_AUTH__COOKIE_NAME: ${PILOT_AUTH_COOKIE_NAME:-pilot_session}
-      PILOT_AUTH__COOKIE_SECURE: ${PILOT_AUTH_COOKIE_SECURE:-false}
+      PILOT_AUTH__SECRETS__SESSION_DIGEST_SECRET: ${PILOT_SESSION_DIGEST_SECRET:-local-only-session-secret-replace-me}
+      PILOT_AUTH__SECRETS__CSRF_DERIVATION_SECRET: ${PILOT_CSRF_DERIVATION_SECRET:-local-only-csrf-secret-replace-this}
+      PILOT_AUTH__COOKIE__NAME: ${PILOT_AUTH_COOKIE_NAME:-pilot_session}
+      PILOT_AUTH__COOKIE__SECURE: ${PILOT_AUTH_COOKIE_SECURE:-false}
       PILOT_DATABASE__URL: postgresql+asyncpg://${POSTGRES_USER:-pilot}:${POSTGRES_PASSWORD:-pilot}@postgres:5432/${POSTGRES_DB:-pilot}
-      PILOT_LLM__API_KEY: ${PILOT_LLM__API_KEY:-replace-with-provider-api-key}
+      PILOT_LLM__CONNECTION__API_KEY: ${PILOT_LLM__CONNECTION__API_KEY:-replace-with-provider-api-key}
       PILOT_REDIS__URL: redis://redis:6379/0
     command:
       - sh

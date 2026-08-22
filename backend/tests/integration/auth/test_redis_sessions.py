@@ -16,7 +16,7 @@ async def test_issue_hash_schema_active_passive_rotate_and_revoke(
     codec = HmacTokenCodec(auth_settings)
     store = RedisSessionStore(auth_redis, auth_settings, codec)
     issued = await store.issue(user_id=42)
-    key = f"{auth_settings.session_namespace}{issued.key_digest.reveal()}"
+    key = f"{auth_settings.session.namespace}{issued.key_digest.reveal()}"
 
     assert issued.token.reveal() not in key
     assert issued.csrf_token.reveal() not in key
@@ -65,13 +65,13 @@ async def test_corrupt_and_absolute_expired_sessions_are_deleted(
     codec = HmacTokenCodec(auth_settings)
     store = RedisSessionStore(auth_redis, auth_settings, codec)
     corrupt = await store.issue(user_id=5)
-    corrupt_key = f"{auth_settings.session_namespace}{corrupt.key_digest.reveal()}"
+    corrupt_key = f"{auth_settings.session.namespace}{corrupt.key_digest.reveal()}"
     await auth_redis.hset(corrupt_key, "unexpected", "value")
     assert (await store.passive_check(corrupt.token)).status is SessionCheckStatus.CORRUPT
     assert not await auth_redis.exists(corrupt_key)
 
     expired = await store.issue(user_id=6)
-    expired_key = f"{auth_settings.session_namespace}{expired.key_digest.reveal()}"
+    expired_key = f"{auth_settings.session.namespace}{expired.key_digest.reveal()}"
     await auth_redis.hset(
         expired_key,
         mapping={
@@ -87,7 +87,10 @@ async def test_corrupt_and_absolute_expired_sessions_are_deleted(
 async def test_closed_real_redis_is_unavailable_not_missing(
     auth_settings: AuthSettings,
 ) -> None:
-    unavailable_settings = auth_settings.model_copy(update={"redis_operation_timeout_seconds": 0.1})
+    unavailable_session = auth_settings.session.model_copy(
+        update={"redis_operation_timeout_seconds": 0.1}
+    )
+    unavailable_settings = auth_settings.model_copy(update={"session": unavailable_session})
     unavailable_redis = Redis.from_url(
         "redis://127.0.0.1:1/0",
         decode_responses=True,

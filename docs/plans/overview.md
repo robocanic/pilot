@@ -86,6 +86,20 @@ Phase 2 之间；实际实施以 Phase 1 代码为前置，并保持 Conversatio
 Phase 1.1 不包含邮箱验证、找回或修改密码、MFA、OIDC/OAuth、账号删除、管理员后台或复杂
 RBAC。具体数据模型、安全边界、HTTP 协议和完成定义以 Phase 1.1 SPEC 为准。
 
+### Phase 1.2：Web Fetch Tool
+
+> 状态：已完成（2026-08-15）
+>
+> SPEC：[Phase 1.2 SPEC](../specs/phase1.2/SPEC.md)
+>
+> contracts：[Phase 1.2 contracts](../contracts/phase1.2/)
+>
+> plans：[Phase 1.2 计划总览](phase1.2/00-overview.md)
+
+在 Phase 1 通用 Tool Registry/Executor 和 Phase 1.1 身份基线上，新增显式配置的
+`web_fetch` Tool，供 Agent 以 HTTP GET 读取小型公开文本资源并验证同批 Tool 并行执行。
+Phase 1.2 不提供通用浏览器、JavaScript 执行、认证请求、任意重定向、二进制下载或绕过出站安全策略。
+
 ### Phase 2：Agent 待办
 
 > 状态：规划中；启动前必须创建 `docs/specs/phase2/SPEC.md`
