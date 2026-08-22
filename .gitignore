@@ -5,6 +5,9 @@ backend/config.*.yaml
 .env
 .env.*
 
+# Local learning documents
+/docs/learn/
+
 # Python
 .venv/
 __pycache__/
