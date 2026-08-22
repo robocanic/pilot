@@ -3,6 +3,7 @@ import { renderToString, type SSRContext } from "vue/server-renderer";
 import { describe, expect, it } from "vitest";
 
 import {
+  AppConversationItem,
   AppMessageBubble,
   AppMessageList,
   AppShell,
@@ -63,13 +64,70 @@ const DrawerStub = defineComponent({
   },
 });
 
+const DropdownStub = defineComponent({
+  name: "ElDropdown",
+  setup(_props, { slots }) {
+    return () =>
+      h("div", { class: "dropdown-stub" }, [
+        slots.default?.(),
+        slots.dropdown?.(),
+      ]);
+  },
+});
+
+const DropdownMenuStub = defineComponent({
+  name: "ElDropdownMenu",
+  setup(_props, { slots }) {
+    return () => h("ul", { class: "dropdown-menu-stub" }, slots.default?.());
+  },
+});
+
+const DropdownItemStub = defineComponent({
+  name: "ElDropdownItem",
+  setup(_props, { slots }) {
+    return () => h("li", { class: "dropdown-item-stub" }, slots.default?.());
+  },
+});
+
 function registerUiStubs(app: VueApp): VueApp {
   app.component("Bubble", BubbleStub);
   app.component("ElDrawer", DrawerStub);
+  app.component("ElDropdown", DropdownStub);
+  app.component("ElDropdownMenu", DropdownMenuStub);
+  app.component("ElDropdownItem", DropdownItemStub);
   return app;
 }
 
 describe("conversation UI rendering", () => {
+  it("renders conversation actions behind one three-dot menu", async () => {
+    const html = await renderToString(
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(AppConversationItem, {
+              conversation: {
+                id: conversationId,
+                title: "新建 Markdown 文件",
+                status: "normal",
+                agent_status: "idle",
+                created_at: "2026-08-22T00:00:00Z",
+                updated_at: "2026-08-22T00:00:00Z",
+              },
+              active: true,
+            }),
+        }),
+      ),
+    );
+
+    expect(html).toContain('aria-label="新建 Markdown 文件 的更多操作"');
+    expect(html).toContain("conversation-item__more-icon");
+    expect(html).toContain(">重命名</span>");
+    expect(html).toContain(">删除对话</span>");
+    expect(html).toContain("conversation-item-menu__danger");
+    expect(html).not.toContain("✎");
+    expect(html).not.toContain(">×<");
+  });
+
   it("lets the human message use the full conversation content width", async () => {
     const html = await renderToString(
       registerUiStubs(

@@ -138,20 +138,22 @@ const InteractiveConversationItem = defineComponent({
         });
       }
       return h("conversation-actions", [
-        h("rename-button", {
-          onClick: (): unknown => invokeBinding(bindings, "beginRename"),
+        h("more-actions-button"),
+        h("rename-menu-item", {
+          onClick: (): unknown =>
+            invokeBinding(bindings, "handleMenuCommand", "rename"),
           onKeydown: (key: unknown): unknown =>
             key === "Enter"
-              ? invokeBinding(bindings, "beginRename")
+              ? invokeBinding(bindings, "handleMenuCommand", "rename")
               : undefined,
         }),
-        h("delete-button", {
-          onClick: (): void => context.emit("remove", props.conversation.id),
-          onKeydown: (key: unknown): void => {
-            if (key === "Enter") {
-              context.emit("remove", props.conversation.id);
-            }
-          },
+        h("delete-menu-item", {
+          onClick: (): unknown =>
+            invokeBinding(bindings, "handleMenuCommand", "remove"),
+          onKeydown: (key: unknown): unknown =>
+            key === "Enter"
+              ? invokeBinding(bindings, "handleMenuCommand", "remove")
+              : undefined,
         }),
       ]);
     };
@@ -277,7 +279,7 @@ describe("real script-setup component interactions", () => {
     mounted.app.unmount();
   });
 
-  it("drives ConversationItem keyboard rename and delete activation", async () => {
+  it("drives ConversationItem rename and delete commands from its actions menu", async () => {
     const conversation = parseConversationResponse(
       loadHttpGolden().conversation_detail,
     );
@@ -290,7 +292,8 @@ describe("real script-setup component interactions", () => {
       onRemove: removed,
     });
 
-    await trigger(findTestNode(mounted.root, "rename-button"), "onKeydown", "Enter");
+    expect(findTestNode(mounted.root, "more-actions-button")).toBeDefined();
+    await trigger(findTestNode(mounted.root, "rename-menu-item"), "onKeydown", "Enter");
     await nextTick();
     const input = findTestNode(mounted.root, "conversation-title-input");
     expect(input.focusCount).toBe(1);
@@ -303,7 +306,7 @@ describe("real script-setup component interactions", () => {
       "Renamed with keyboard",
     );
 
-    await trigger(findTestNode(mounted.root, "delete-button"), "onKeydown", "Enter");
+    await trigger(findTestNode(mounted.root, "delete-menu-item"), "onKeydown", "Enter");
     expect(removed).toHaveBeenCalledWith(conversation.id);
     mounted.app.unmount();
   });
