@@ -78,6 +78,11 @@ def _group_messages(
                     "tool_request_mismatch",
                     "A tool message does not belong to the assistant request.",
                 )
+            if tool_message.turn_id != message.turn_id:
+                raise ContextBuildError(
+                    "tool_turn_mismatch",
+                    "A tool message does not belong to the assistant turn.",
+                )
             observed_ids.append(tool_call_id)
             group.append(tool_message)
             index += 1

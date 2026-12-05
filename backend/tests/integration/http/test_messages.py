@@ -11,15 +11,18 @@ from backend.app.agent import (
     AgentLoopLaunchRequest,
     AgentStatus,
     BaseAgentLoopLauncher,
+    TurnStatus,
 )
 from backend.app.common.errors import AppError
 from backend.app.db import (
     AsyncSessionFactory,
     Conversation,
     ConversationRepository,
+    CreateAssistantMessage,
     CreateConversation,
     CreateUserMessage,
     MessageRepository,
+    TurnRepository,
     session_scope,
 )
 from backend.app.services.message_submission import (
@@ -48,12 +51,12 @@ class CommitObservingLauncher(BaseAgentLoopLauncher):
         self._session_factory = session_factory
         self._task: asyncio.Task[None] | None = None
         self._observed = asyncio.Event()
-        self.observation: tuple[bool, bool] | None = None
+        self.observation: tuple[bool, bool, bool] | None = None
 
     def start(self, request: AgentLoopLaunchRequest) -> None:
         self._task = asyncio.create_task(self._observe(request))
 
-    async def wait(self) -> tuple[bool, bool]:
+    async def wait(self) -> tuple[bool, bool, bool]:
         await self._observed.wait()
         if self._task is None:
             raise AssertionError("launcher did not create its observation task")
@@ -77,10 +80,16 @@ class CommitObservingLauncher(BaseAgentLoopLauncher):
                     context.user_id,
                     context.conversation_id,
                 )
+                turn = await TurnRepository(session).get_normal_for_user(
+                    context.user_id,
+                    context.conversation_id,
+                    context.turn_id,
+                )
             self.observation = (
                 message is not None,
                 conversation is not None
                 and conversation.agent_status is AgentStatus.RUNNING,
+                turn is not None and turn.turn_status is TurnStatus.RUNNING,
             )
         finally:
             self._observed.set()
@@ -115,6 +124,8 @@ async def test_submit_message_commits_then_launches_and_replays_idempotently(
 
     assert accepted.status_code == replay.status_code == 202
     assert accepted.json()["user_message"]["id"] == replay.json()["user_message"]["id"]
+    assert accepted.json()["user_message"]["turn_id"] is None
+    assert accepted.json()["turn"]["id"] == replay.json()["turn"]["id"]
     assert accepted.json()["conversation"]["agent_status"] == "running"
     assert accepted.json()["conversation"]["title"] == "First user message"
     assert len(launch_requests) == 1
@@ -122,6 +133,7 @@ async def test_submit_message_commits_then_launches_and_replays_idempotently(
     assert context.user_id == 1
     assert context.conversation_id == conversation_id
     assert str(context.request_message_id) == accepted.json()["user_message"]["id"]
+    assert str(context.turn_id) == accepted.json()["turn"]["id"]
 
     async with http_session_factory() as session:
         stored = await MessageRepository(session).find_user_by_client_message_id(
@@ -149,6 +161,8 @@ async def test_launcher_observes_committed_message_and_running_state(
         launcher,
         max_active_loops_per_user=4,
         max_message_length=32768,
+        provider_name="openai_chat_completions",
+        model_name="test-model",
     )
 
     await service.submit(
@@ -158,7 +172,7 @@ async def test_launcher_observes_committed_message_and_running_state(
         client_message_id=uuid4(),
     )
 
-    assert await launcher.wait() == (True, True)
+    assert await launcher.wait() == (True, True, True)
 
 
 async def test_message_history_paginates_by_sequence(
@@ -301,6 +315,8 @@ async def test_concurrent_cross_conversation_submissions_respect_user_quota(
         recording_launcher,
         max_active_loops_per_user=1,
         max_message_length=32768,
+        provider_name="openai_chat_completions",
+        model_name="test-model",
     )
     barrier = asyncio.Barrier(2)
 
@@ -356,11 +372,20 @@ async def test_launcher_failure_preserves_message_and_marks_failed(
             sequence_cursor=None,
             limit=10,
         )
+        turns = await TurnRepository(session).list_active_for_conversation(
+            1,
+            conversation_id,
+        )
     assert conversation is not None
     assert conversation.agent_status is AgentStatus.FAILED
     assert conversation.last_error_code == "agent_launcher_unavailable"
     assert len(messages) == 1
     assert messages[0].content == "persist me"
+    assert len(turns) == 1
+    assert turns[0].turn_status is TurnStatus.FAILED
+    assert turns[0].error_code == "agent_launcher_unavailable"
+    assert turns[0].error_message == "The agent loop could not be started."
+    assert turns[0].finished_at is not None
 
 
 async def test_old_launch_failure_claim_cannot_fail_a_newer_loop(
@@ -379,6 +404,8 @@ async def test_old_launch_failure_claim_cannot_fail_a_newer_loop(
         recording_launcher,
         max_active_loops_per_user=4,
         max_message_length=32768,
+        provider_name="openai_chat_completions",
+        model_name="test-model",
     )
     result = await service.submit(
         user_id=1,
@@ -413,6 +440,7 @@ async def test_old_launch_failure_claim_cannot_fail_a_newer_loop(
         user_id=1,
         conversation_id=conversation.id,
         request_message_id=result.user_message.id,
+        turn_id=result.turn.id,
         claimed_started_at=old_started_at,
     )
 
@@ -421,6 +449,92 @@ async def test_old_launch_failure_claim_cannot_fail_a_newer_loop(
             1,
             conversation.id,
         )
+        stored_turn = await TurnRepository(session).get_normal_for_user(
+            1,
+            conversation.id,
+            result.turn.id,
+        )
     assert current is not None
     assert current.agent_status is AgentStatus.RUNNING
     assert current.agent_started_at == newer.agent_started_at
+    assert stored_turn is not None
+    assert stored_turn.turn_status is TurnStatus.RUNNING
+
+
+async def test_submit_message_creates_chained_turns_and_idempotent_replay_returns_same_turn(
+    http_client: AsyncClient,
+    launch_requests: list[AgentLoopLaunchRequest],
+    http_session_factory: AsyncSessionFactory,
+) -> None:
+    conversation_id = await _create_conversation(http_client)
+    client_id_1 = str(uuid4())
+    client_id_2 = str(uuid4())
+
+    first = await http_client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        json={"content": "first", "client_message_id": client_id_1},
+    )
+    assert first.status_code == 202
+    first_body = first.json()
+    t1 = first_body["turn"]
+    assert t1["turn_no"] == "1"
+    assert t1["parent_turn_id"] is None
+    assert t1["request_message_id"] == first_body["user_message"]["id"]
+    assert t1["attempt_no"] == 1
+    assert t1["is_active"] is True
+    assert t1["turn_status"] == "running"
+    assert t1["final_message_id"] is None
+    assert t1["provider"] == "openai_chat_completions"
+    assert t1["model"] == "test-model"
+    assert t1["model_calls"] == 0
+    assert t1["tool_calls"] == 0
+    assert t1["usage"] is None
+    assert t1["error"] is None
+    assert first_body["user_message"]["turn_id"] is None
+
+    replay = await http_client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        json={"content": "first", "client_message_id": client_id_1},
+    )
+    assert replay.status_code == 202
+    assert replay.json()["turn"]["id"] == t1["id"]
+    assert len(launch_requests) == 1
+
+    async with session_scope(http_session_factory) as session:
+        assistant = await MessageRepository(session).create_assistant(
+            1,
+            conversation_id,
+            CreateAssistantMessage(
+                sequence_no=2,
+                request_message_id=int(first_body["user_message"]["id"]),
+                turn_id=int(t1["id"]),
+                content="first reply",
+            ),
+        )
+        await TurnRepository(session).mark_completed(
+            1,
+            conversation_id,
+            int(t1["id"]),
+            final_message_id=assistant.id,
+            first_token_at=None,
+        )
+        await ConversationRepository(session).mark_idle(1, conversation_id)
+
+    second = await http_client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        json={"content": "second", "client_message_id": client_id_2},
+    )
+    assert second.status_code == 202
+    t2 = second.json()["turn"]
+    assert t2["turn_no"] == "2"
+    assert t2["parent_turn_id"] == t1["id"]
+    assert t2["request_message_id"] == second.json()["user_message"]["id"]
+    assert t2["attempt_no"] == 1
+    assert t2["is_active"] is True
+    assert len(launch_requests) == 2
+    assert str(launch_requests[1].context.turn_id) == t2["id"]
+
+    history = await http_client.get(f"/api/v1/conversations/{conversation_id}/messages")
+    assert history.status_code == 200
+    items = history.json()["items"]
+    assert [item["turn_id"] for item in items] == [None, t1["id"], None]

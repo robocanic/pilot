@@ -329,10 +329,14 @@ summary:focus-visible,
 }
 
 .workspace-header h2 {
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .conversation-sidebar__product,
@@ -517,6 +521,25 @@ summary:focus-visible,
   gap: 1rem;
 }
 
+.workspace-header__meta {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.workspace-header__usage {
+  padding: 0.25rem 0.6rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .workspace-header__status {
   padding: 0.25rem 0.55rem;
   color: var(--color-text-secondary);
@@ -525,6 +548,7 @@ summary:focus-visible,
   border-radius: 999px;
   font-size: var(--font-size-xs);
   text-transform: capitalize;
+  white-space: nowrap;
 }
 
 .status-banner {
@@ -546,8 +570,16 @@ summary:focus-visible,
   border-radius: 999px;
 }
 
-.status-banner--reconnecting .status-banner__indicator {
+.status-banner--reconnecting .status-banner__indicator,
+.status-banner--recovery .status-banner__indicator {
   background: var(--color-warning);
+}
+
+.status-banner__action {
+  margin-left: auto;
+  padding: 0.25rem 0.75rem;
+  flex: 0 0 auto;
+  font-size: var(--font-size-xs);
 }
 
 .status-banner--failed,
@@ -688,6 +720,13 @@ summary:focus-visible,
 .agent-loop__pending {
   margin: 0;
   color: var(--color-text-secondary);
+}
+
+.agent-loop__usage {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--line-height-tight);
 }
 
 .message-bubble__tools,
@@ -1011,6 +1050,16 @@ summary:focus-visible,
   .app-shell__header {
     min-height: 4rem;
     padding-inline: 0.75rem;
+  }
+
+  .workspace-header {
+    flex-wrap: wrap;
+    gap: 0.35rem 0.75rem;
+  }
+
+  .workspace-header__meta {
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 
   .app-shell__composer {

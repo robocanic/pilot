@@ -5,7 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from backend.app.agent import AgentStatus, MessageRole, PersistedToolCall, ProviderState
+from backend.app.agent import (
+    AgentStatus,
+    MessageRole,
+    PersistedToolCall,
+    ProviderState,
+    TurnStatus,
+    TurnUsage,
+)
 from backend.app.db.base import RecordStatus, UserRole
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, model_validator
 
@@ -45,6 +52,48 @@ class ConversationRecord(DatabaseModel):
     updated_at: datetime
 
 
+class TurnRecord(DatabaseModel):
+    id: int = Field(gt=0)
+    user_id: int = Field(gt=0)
+    conversation_id: int = Field(gt=0)
+    turn_no: int = Field(gt=0)
+    parent_turn_id: int | None = Field(default=None, gt=0)
+    request_message_id: int = Field(gt=0)
+    attempt_no: int = Field(gt=0)
+    is_active: bool
+    final_message_id: int | None = Field(default=None, gt=0)
+    turn_status: TurnStatus
+    provider: str = Field(min_length=1, max_length=100)
+    model: str = Field(min_length=1, max_length=200)
+    started_at: datetime
+    first_token_at: datetime | None = None
+    finished_at: datetime | None = None
+    model_calls: int = Field(ge=0)
+    tool_calls: int = Field(ge=0)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+    error_code: str | None = None
+    error_message: str | None = None
+    status: RecordStatus
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def usage(self) -> TurnUsage | None:
+        if (
+            self.input_tokens is None
+            and self.output_tokens is None
+            and self.total_tokens is None
+        ):
+            return None
+        return TurnUsage(
+            input_tokens=0 if self.input_tokens is None else self.input_tokens,
+            output_tokens=0 if self.output_tokens is None else self.output_tokens,
+            total_tokens=0 if self.total_tokens is None else self.total_tokens,
+        )
+
+
 class MessageRecord(DatabaseModel):
     id: int = Field(gt=0)
     user_id: int = Field(gt=0)
@@ -55,6 +104,7 @@ class MessageRecord(DatabaseModel):
     tool_calls: tuple[PersistedToolCall, ...] | None
     tool_call_id: str | None
     request_message_id: int | None = Field(default=None, gt=0)
+    turn_id: int | None = Field(default=None, gt=0)
     client_message_id: UUID | None
     provider_state: ProviderState | None
     metadata: dict[str, JsonValue]
@@ -74,6 +124,16 @@ class CreateConversation(DatabaseModel):
     title: str = Field(min_length=1, max_length=500)
 
 
+class CreateTurn(DatabaseModel):
+    turn_no: int = Field(gt=0)
+    parent_turn_id: int | None = Field(default=None, gt=0)
+    request_message_id: int = Field(gt=0)
+    attempt_no: int = Field(default=1, gt=0)
+    is_active: bool = True
+    provider: str = Field(min_length=1, max_length=100)
+    model: str = Field(min_length=1, max_length=200)
+
+
 class CreateUserMessage(DatabaseModel):
     sequence_no: int = Field(gt=0)
     content: str = Field(min_length=1)
@@ -84,6 +144,7 @@ class CreateUserMessage(DatabaseModel):
 class CreateAssistantMessage(DatabaseModel):
     sequence_no: int = Field(gt=0)
     request_message_id: int = Field(gt=0)
+    turn_id: int = Field(gt=0)
     content: str | None = None
     tool_calls: tuple[PersistedToolCall, ...] | None = None
     provider_state: ProviderState | None = None
@@ -99,6 +160,7 @@ class CreateAssistantMessage(DatabaseModel):
 class CreateToolMessage(DatabaseModel):
     sequence_no: int = Field(gt=0)
     request_message_id: int = Field(gt=0)
+    turn_id: int = Field(gt=0)
     tool_call_id: str = Field(min_length=1, max_length=200)
     content: str
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
@@ -107,6 +169,7 @@ class CreateToolMessage(DatabaseModel):
 class UnmatchedToolCall(DatabaseModel):
     assistant_message_id: int = Field(gt=0)
     request_message_id: int = Field(gt=0)
+    turn_id: int = Field(gt=0)
     assistant_sequence_no: int = Field(gt=0)
     tool_call_index: int = Field(ge=0)
     tool_call: PersistedToolCall

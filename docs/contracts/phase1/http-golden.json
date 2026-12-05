@@ -33,6 +33,7 @@
         "tool_calls": null,
         "tool_call_id": null,
         "request_message_id": null,
+        "turn_id": null,
         "created_at": "2026-07-25T12:00:00Z"
       }
     ],
@@ -58,7 +59,61 @@
       "tool_calls": null,
       "tool_call_id": null,
       "request_message_id": null,
+      "turn_id": null,
       "created_at": "2026-07-25T12:00:00Z"
+    },
+    "turn": {
+      "id": "789",
+      "conversation_id": "123",
+      "turn_no": "1",
+      "parent_turn_id": null,
+      "request_message_id": "456",
+      "attempt_no": 1,
+      "is_active": true,
+      "turn_status": "running",
+      "final_message_id": null,
+      "provider": "openai_chat_completions",
+      "model": "scripted-test-model",
+      "model_calls": 0,
+      "tool_calls": 0,
+      "usage": null,
+      "error": null,
+      "started_at": "2026-07-25T12:00:00Z",
+      "first_token_at": null,
+      "finished_at": null
+    }
+  },
+  "turn_list": {
+    "items": [
+      {
+        "id": "789",
+        "conversation_id": "123",
+        "turn_no": "1",
+        "parent_turn_id": null,
+        "request_message_id": "456",
+        "attempt_no": 1,
+        "is_active": true,
+        "turn_status": "completed",
+        "final_message_id": "459",
+        "provider": "openai_chat_completions",
+        "model": "scripted-test-model",
+        "model_calls": 2,
+        "tool_calls": 1,
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 45,
+          "total_tokens": 165
+        },
+        "error": null,
+        "started_at": "2026-07-25T12:00:00Z",
+        "first_token_at": "2026-07-25T12:00:01Z",
+        "finished_at": "2026-07-25T12:00:03Z"
+      }
+    ],
+    "total_usage": {
+      "input_tokens": 120,
+      "output_tokens": 45,
+      "total_tokens": 165
     }
   },
   "idempotent_replay": {

@@ -12,25 +12,30 @@ import pytest
 from backend.app.agent import (
     AgentExecutionContext,
     AgentStatus,
+    CompatibilityProfile,
     OutboundAgentEvent,
     OutboundDone,
     OutboundStreamEvent,
     PersistedToolCall,
+    ProviderName,
     ProviderState,
     ToolCallFunction,
+    TurnStatus,
 )
 from backend.app.agent.factory import AgentFactory
 from backend.app.agent.runner import BaseClock
 from backend.app.agent.tools import ToolDefinition, ToolOutput, ToolRegistry
-from backend.app.api.dependencies import TaskScopedRedisAgentEventSink
+from backend.app.api.dependencies import RedisAgentEventSinkFactory
 from backend.app.common.config import RedisSettings, Settings
 from backend.app.db import (
     AsyncSessionFactory,
     ConversationRepository,
     CreateAssistantMessage,
     CreateConversation,
+    CreateTurn,
     CreateUserMessage,
     MessageRepository,
+    TurnRepository,
     create_session_factory,
     session_scope,
 )
@@ -39,7 +44,9 @@ from backend.app.schemas import (
     AgentEventEnvelope,
     AgentEventType,
     LoopStartedData,
+    TurnUsageResponse,
 )
+from backend.app.schemas.turn import TurnListResponse
 from backend.app.services import (
     ConversationEventStore,
     RedisStreamEntry,
@@ -55,6 +62,7 @@ from backend.tests.fakes.llm import (
     ScriptedTextResponse,
     ScriptedToolCall,
     ScriptedToolResponse,
+    ScriptedUsage,
 )
 from backend.tests.fakes.tools import (
     FakeToolArguments,
@@ -355,6 +363,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             )
             assert accepted.status_code == 202
             request_message_id = accepted.json()["user_message"]["id"]
+            turn_id = int(accepted.json()["turn"]["id"])
             await tool_started.wait()
 
             idempotent = await client.post(
@@ -370,6 +379,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             )
             assert idempotent.status_code == 202
             assert idempotent.json()["user_message"]["id"] == request_message_id
+            assert idempotent.json()["turn"]["id"] == str(turn_id)
             assert busy.status_code == 409
             assert trace.entries == ["echo:start"]
 
@@ -393,6 +403,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             store = ConversationEventStore(
                 plan11_redis,
                 conversation_id=conversation_id,
+                turn_id=turn_id,
                 event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
             )
             release_tool.set()
@@ -448,7 +459,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
                     CreateConversation(title="Private"),
                 )
             await plan11_redis.set(
-                f"conversation:{other.id}:events",
+                f"conversation:{other.id}:turn:1:events",
                 "this key must not be read",
             )
             forbidden = await client.get(
@@ -458,7 +469,9 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert forbidden.status_code == 404
             assert forbidden.json()["error"]["code"] == "conversation_not_found"
 
-            await store.clear()
+            await plan11_redis.delete(
+                f"conversation:{conversation_id}:turn:{turn_id}:events"
+            )
             reset = await client.get(
                 f"/api/v1/conversations/{conversation_id}/events",
                 params={"after": "0-0"},
@@ -682,9 +695,11 @@ async def test_fatal_model_failure_preserves_completed_history(
                 },
             )
             assert response.status_code == 202
+            fatal_turn_id = int(response.json()["turn"]["id"])
             store = ConversationEventStore(
                 plan11_redis,
                 conversation_id=conversation_id,
+                turn_id=fatal_turn_id,
                 event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
             )
             events, _ = await _read_until(
@@ -715,6 +730,7 @@ async def test_startup_recovery_precedes_ready_and_shutdown_repairs_task(
     async with session_scope(external_factory) as session:
         conversations = ConversationRepository(session)
         messages = MessageRepository(session)
+        turns = TurnRepository(session)
         stale = await conversations.create_for_user(
             1,
             CreateConversation(title="Stale"),
@@ -728,12 +744,23 @@ async def test_startup_recovery_precedes_ready_and_shutdown_repairs_task(
                 client_message_id=uuid4(),
             ),
         )
+        stale_turn = await turns.create_running(
+            1,
+            stale.id,
+            CreateTurn(
+                turn_no=1,
+                request_message_id=request.id,
+                provider=ProviderName.OPENAI_CHAT_COMPLETIONS,
+                model="fake-model",
+            ),
+        )
         await messages.create_assistant(
             1,
             stale.id,
             CreateAssistantMessage(
                 sequence_no=2,
                 request_message_id=request.id,
+                turn_id=stale_turn.id,
                 tool_calls=(
                     PersistedToolCall(
                         id="call-stale",
@@ -839,27 +866,35 @@ async def test_startup_recovery_precedes_ready_and_shutdown_repairs_task(
     assert stopped.last_error_code == "agent_cancelled"
 
 
-async def test_task_scoped_redis_sink_never_crosses_conversations(
+async def test_turn_scoped_redis_sink_factory_never_crosses_conversations_or_turns(
     plan11_settings: Settings,
     plan11_redis: Redis,
 ) -> None:
     settings = plan11_settings
-    sink = TaskScopedRedisAgentEventSink(
+    sink_factory = RedisAgentEventSinkFactory(
         plan11_redis,
         event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
         stream_maxlen=settings.events.redis_stream.maxlen,
     )
     await plan11_redis.xadd(
-        "conversation:101:events",
-        {"event": "", "data": "old"},
+        "conversation:101:turn:1:events",
+        {"event": "", "data": "old-turn-1"},
     )
     await plan11_redis.xadd(
-        "conversation:202:events",
-        {"event": "", "data": "old"},
+        "conversation:202:turn:1:events",
+        {"event": "", "data": "old-turn-1"},
     )
     barrier = asyncio.Barrier(2)
 
-    async def write(conversation_id: int, request_message_id: int) -> None:
+    async def write(conversation_id: int, request_message_id: int, turn_id: int) -> None:
+        sink = sink_factory.for_context(
+            AgentExecutionContext(
+                user_id=1,
+                conversation_id=conversation_id,
+                request_message_id=request_message_id,
+                turn_id=turn_id,
+            )
+        )
         await barrier.wait()
         await sink.append(
             OutboundStreamEvent(
@@ -867,6 +902,7 @@ async def test_task_scoped_redis_sink_never_crosses_conversations(
                     data=AgentEventEnvelope(
                         conversation_id=str(conversation_id),
                         request_message_id=str(request_message_id),
+                        turn_id=str(turn_id),
                         type=AgentEventType.LOOP_STARTED,
                         created_at=datetime(2026, 7, 26, tzinfo=UTC),
                         data=LoopStartedData(
@@ -880,13 +916,14 @@ async def test_task_scoped_redis_sink_never_crosses_conversations(
         await sink.append(OutboundStreamEvent(root=OutboundDone()))
 
     async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(write(101, 1001))
-        tasks.create_task(write(202, 2002))
+        tasks.create_task(write(101, 1001, 2))
+        tasks.create_task(write(202, 2002, 2))
 
     for conversation_id in (101, 202):
         store = ConversationEventStore(
             plan11_redis,
             conversation_id=conversation_id,
+            turn_id=2,
             event_ttl_seconds=settings.events.redis_stream.ttl_seconds,
         )
         entries = await store.read_after(
@@ -896,7 +933,171 @@ async def test_task_scoped_redis_sink_never_crosses_conversations(
         assert len(entries) == 2
         assert entries[0].event == AgentEventType.LOOP_STARTED.value
         assert f'"conversation_id":"{conversation_id}"' in entries[0].data
+        assert '"turn_id":"2"' in entries[0].data
         assert entries[1].data == "[DONE]"
+        assert await plan11_redis.xlen(f"conversation:{conversation_id}:turn:1:events") == 1
+
+
+async def test_vertical_back_to_back_two_turns_with_usage_and_zero_reset_or_503(
+    plan11_settings: Settings,
+    plan11_engine: AsyncEngine,
+    plan11_redis: Redis,
+) -> None:
+    del plan11_redis
+    settings = plan11_settings.model_copy(
+        update={
+            "llm": plan11_settings.llm.model_copy(
+                update={
+                    "compatibility_profile": CompatibilityProfile.OPENAI,
+                    "stream_usage": None,
+                }
+            )
+        }
+    )
+    await _ensure_user(plan11_engine, user_id=1, display_name="BackToBack User")
+    trace = ToolTrace()
+    registry = ToolRegistry(
+        default_timeout_seconds=5,
+        default_max_output_bytes=10_000,
+    )
+    registry.register(successful_tool(trace))
+    model = ScriptedStreamingChatModel(
+        script=(
+            ScriptedToolResponse(
+                message_id="turn1-step1-tool",
+                calls=(
+                    ScriptedToolCall(
+                        id="call-turn1-echo",
+                        name="echo",
+                        argument_fragments=('{"value":', '"turn1"}'),
+                    ),
+                ),
+                usage=ScriptedUsage(input_tokens=100, output_tokens=20),
+            ),
+            ScriptedTextResponse(
+                message_id="turn1-step2-final",
+                chunks=("Turn 1 ", "complete."),
+                usage=ScriptedUsage(input_tokens=150, output_tokens=30),
+            ),
+            ScriptedTextResponse(
+                message_id="turn2-step1-final",
+                chunks=("Turn 2 ", "complete."),
+                usage=ScriptedUsage(input_tokens=200, output_tokens=40),
+            ),
+        )
+    )
+    adapter = FakeChatModelAdapter(model, profile=CompatibilityProfile.OPENAI)
+    runtime = AgentRuntimeComponents(
+        provider_adapter=adapter,
+        tool_registry=registry,
+        tool_executor=registry.executor,
+        completion_id_factory=SequenceCompletionIdFactory(
+            ("b2b-turn1-tool", "b2b-turn1-final", "b2b-turn2-final")
+        ),
+        clock=FixedClock(),
+        agent_factory=AgentFactory(),
+    )
+    app = create_app(settings, agent_runtime=runtime)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url=str(settings.application.base_url),
+        ) as client:
+            conversation_id = await _create_conversation(client)
+
+            turn1_submit = await client.post(
+                f"/api/v1/conversations/{conversation_id}/messages",
+                json={
+                    "content": "Run turn 1 with tool",
+                    "client_message_id": str(uuid4()),
+                },
+            )
+            assert turn1_submit.status_code == 202
+            turn1_id = turn1_submit.json()["turn"]["id"]
+            assert turn1_submit.json()["turn"]["turn_no"] == "1"
+
+            sse1 = await client.get(
+                f"/api/v1/conversations/{conversation_id}/events",
+                params={"after": "0-0"},
+            )
+            assert sse1.status_code == 200
+            assert "agent.stream.reset" not in sse1.text
+            assert "agent.loop.completed" in sse1.text
+            assert sse1.text.count("data: [DONE]") == 1
+            assert "Turn 1 " in sse1.text
+            assert f'"turn_id":"{turn1_id}"' in sse1.text
+
+            turn2_submit = await client.post(
+                f"/api/v1/conversations/{conversation_id}/messages",
+                json={
+                    "content": "Immediately run turn 2",
+                    "client_message_id": str(uuid4()),
+                },
+            )
+            assert turn2_submit.status_code == 202
+            turn2_id = turn2_submit.json()["turn"]["id"]
+            assert turn2_id != turn1_id
+            assert turn2_submit.json()["turn"]["turn_no"] == "2"
+            assert turn2_submit.json()["turn"]["parent_turn_id"] == turn1_id
+
+            sse2 = await client.get(
+                f"/api/v1/conversations/{conversation_id}/events",
+                params={"after": "0-0"},
+            )
+            assert sse2.status_code == 200
+            assert "agent.stream.reset" not in sse2.text
+            assert "agent.loop.completed" in sse2.text
+            assert sse2.text.count("data: [DONE]") == 1
+            assert "Turn 2 " in sse2.text
+            assert f'"turn_id":"{turn2_id}"' in sse2.text
+
+            turns_response = await client.get(
+                f"/api/v1/conversations/{conversation_id}/turns"
+            )
+            assert turns_response.status_code == 200
+            turns = TurnListResponse.model_validate(turns_response.json())
+            assert len(turns.items) == 2
+
+            first_turn, second_turn = turns.items
+            assert first_turn.id == turn1_id
+            assert first_turn.turn_no == "1"
+            assert first_turn.parent_turn_id is None
+            assert first_turn.turn_status is TurnStatus.COMPLETED
+            assert first_turn.model_calls == 2
+            assert first_turn.tool_calls == 1
+            assert first_turn.final_message_id is not None
+            assert first_turn.first_token_at is not None
+            assert first_turn.finished_at is not None
+            assert first_turn.usage == TurnUsageResponse(
+                input_tokens=250,
+                output_tokens=50,
+                total_tokens=300,
+            )
+
+            assert second_turn.id == turn2_id
+            assert second_turn.turn_no == "2"
+            assert second_turn.parent_turn_id == turn1_id
+            assert second_turn.turn_status is TurnStatus.COMPLETED
+            assert second_turn.model_calls == 1
+            assert second_turn.tool_calls == 0
+            assert second_turn.final_message_id is not None
+            assert second_turn.first_token_at is not None
+            assert second_turn.finished_at is not None
+            assert second_turn.usage == TurnUsageResponse(
+                input_tokens=200,
+                output_tokens=40,
+                total_tokens=240,
+            )
+
+            assert turns.total_usage == TurnUsageResponse(
+                input_tokens=450,
+                output_tokens=90,
+                total_tokens=540,
+            )
+            assert trace.entries == ["echo:turn1"]
+            assert len(adapter.created_with) == 2
+            assert all(config.stream_usage is True for config in adapter.created_with)
 
 
 def cast_session_factory(app: FastAPI) -> AsyncSessionFactory:

@@ -40,3 +40,38 @@
   `logging`、`llm`、`agent`、`events`。Tool executor 默认值和具体 Tool 统一位于
   `agent.tools`；SSE heartbeat 与 Redis Stream retention 分别位于 `events.sse` 和
   `events.redis_stream`。本次不保留旧 YAML key 或旧环境变量别名，未知旧 key 继续启动失败。
+- 2026-12-05 受控修订（`fix-phase1`）：
+  1. **`Turn` 模型、全库无物理外键与生效主线上下文**：正式引入 `Turn`（`turns` 表）作为单次 Agent Loop
+     执行的权威事实记录与分析主表（`turn_status` 为 `running` / `completed` / `failed`）；
+     `Conversation.agent_status` 与 `last_error_*` 作为最新摘要在同一终态事务中同步维护。全库统一
+     拆除存量 4 个物理外键（`fk_conversations_user_id_users`、`fk_messages_user_id_users`、
+     `fk_messages_conversation_id_conversations`、`fk_messages_request_message_id_messages`），
+     严禁使用物理外键；`messages` 新增逻辑列 `turn_id`（`user` 为 `NULL`，`assistant`/`tool`
+     非空），`uq_messages_conversation_tool_call` 替换为按 Turn 隔离的
+     `uq_messages_turn_tool_call`（`UNIQUE (turn_id, tool_call_id) WHERE role = 'tool' AND tool_call_id IS NOT NULL`）。
+     `load_context` 仅加载 `sequence_no <= request_message.sequence_no` 且所属 `Turn` 为
+     `status = 'normal' AND is_active = TRUE` 的生效主线消息，并从末尾有界窗口回溯至完整 tool-call 分组边界。
+  2. **Redis Stream 按 `turn_id` 隔离与冷启动等待**：Redis Stream Key 变更为
+     `conversation:{conversation_id}:turn:{turn_id}:events`，依赖 TTL 自然过期，彻底移除跨轮
+     `clear()`。SSE 入口当 `agent_status=running`、`cursor == 0-0` 且该 `turn_id` 流尚无事件时，
+     进入冷启动 `XREAD BLOCK` 等待，不立即返回 `agent.stream.reset(stream_missing)`；心跳轮询复核
+     `Turn` 状态，仅在已入终态且流缺失或超过冷启动阈值时重置。前端收到 `agent.stream.reset` 或
+     `corrupt_event` 后，除重载消息外必须同步刷新当前 Conversation 详情以更新真实 `agent_status`。
+  3. **F2 终态收口与 Middleware 顺序**：`create_agent` 对 `aafter_model` 采用逆序执行，编排确保
+     `LimitMiddleware.aafter_model` 先于 `MessagePersistenceMiddleware.aafter_model` 执行。graph
+     正常退出后的终态收口顺序固定为：先向 Redis 写入 `agent.loop.completed`（附带 `final_message_id`
+     与累计 `usage`）和 `[DONE]` → 释放 `TaskRegistry` 的活跃 `conversation_id` 槽位（同时在 draining
+     集合保留强引用直到协程退出）→ 在同一事务中提交 `complete_turn`（`Turn=completed` +
+     `Conversation=idle`）。
+  4. **F3 `invalid_tool_calls` 方案 A**：`AIMessage.invalid_tool_calls` 中具备合法 `id` 与 `name`
+     的条目，并入本轮 `assistant` 消息的 `tool_calls` 持久化，并由 `ToolExecutionMiddleware` /
+     `ToolExecutor` 直接产出 `tool_invalid_arguments` `ToolMessage` 与 `agent.tool.failed` 回传模型
+     自愈；仅当条目缺失 `id` 或 `name` 时立即抛出 `agent_invalid_tool_call` 经 `fail_and_repair` 终止。
+  5. **`stream_usage` 与实时/历史 Token 用量**：`ProviderProfileCapabilities` 新增
+     `supports_stream_usage: bool`（`openai`/`deepseek`/`qwen` 默认 `True`，`custom` 默认 `False`）；
+     `llm.stream_usage: bool | None = None` 为可选覆写（`None` 时跟随 Profile 默认值）。流尾仅含
+     `usage` 的 chunk 安全忽略不报错。`AgentEventEnvelope` 新增顶层 `turn_id`（`^[1-9][0-9]*$`），
+     `agent.message.persisted`（`assistant` 可选带 `usage`，`tool` 必须为 `null`）、
+     `agent.loop.completed` 与 `agent.loop.failed` 附带当前 Turn 累计 `usage`（非负整数，缺失为 `null`）。
+     新增只读接口 `GET /api/v1/conversations/{conversation_id}/turns` 返回 `TurnListResponse`
+     （`items` 与 `total_usage`），`POST /api/v1/conversations/{id}/messages` 同步返回 `turn`。

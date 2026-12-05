@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Mapping
 
@@ -15,6 +16,7 @@ from backend.app.agent.tools.base import (
 )
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
+_LOGGER = logging.getLogger(__name__)
 _ARGUMENTS_ADAPTER = TypeAdapter(dict[str, JsonValue])
 _ERROR_MESSAGE = {
     ToolErrorCode.NOT_FOUND: "The requested tool is not available.",
@@ -89,9 +91,25 @@ class ToolExecutor(BaseToolExecutor):
         try:
             async with asyncio.timeout(timeout_seconds):
                 output = await definition.handler(arguments, invocation.context)
-        except TimeoutError:
+        except TimeoutError as exc:
+            _LOGGER.warning(
+                "Tool execution timed out",
+                extra=_log_extra(
+                    invocation,
+                    error_code=ToolErrorCode.TIMEOUT,
+                    exception=exc,
+                ),
+            )
             return _failure(ToolErrorCode.TIMEOUT)
-        except Exception:
+        except Exception as exc:
+            _LOGGER.error(
+                "Tool execution failed",
+                extra=_log_extra(
+                    invocation,
+                    error_code=ToolErrorCode.EXECUTION_FAILED,
+                    exception=exc,
+                ),
+            )
             return _failure(ToolErrorCode.EXECUTION_FAILED)
 
         if not isinstance(output, ToolOutput):
@@ -144,6 +162,23 @@ def _is_sensitive_key(key: str) -> bool:
     return normalized in _SENSITIVE_KEYS or normalized.endswith(
         _SENSITIVE_KEY_SUFFIXES
     )
+
+
+def _log_extra(
+    invocation: ToolInvocation,
+    *,
+    error_code: ToolErrorCode,
+    exception: Exception,
+) -> dict[str, int | str]:
+    return {
+        "conversation_id": invocation.context.conversation_id,
+        "turn_id": invocation.context.turn_id,
+        "request_message_id": invocation.context.request_message_id,
+        "tool_call_id": invocation.tool_call_id,
+        "tool_name": invocation.name,
+        "error_code": error_code.value,
+        "exception_type": type(exception).__name__,
+    }
 
 
 def _failure(code: ToolErrorCode) -> ToolExecutionResult:

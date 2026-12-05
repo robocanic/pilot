@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from uuid import UUID
 
 from backend.app.agent import MessageRole
@@ -11,7 +10,6 @@ from pydantic import JsonValue
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
-    ForeignKey,
     Identity,
     Index,
     String,
@@ -21,11 +19,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ENUM as PostgreSQLEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-
-if TYPE_CHECKING:
-    from backend.app.db.models.conversation import Conversation
-    from backend.app.db.models.user import User
+from sqlalchemy.orm import Mapped, mapped_column
 
 
 class Message(AuditMixin, Base):
@@ -47,12 +41,14 @@ class Message(AuditMixin, Base):
                 AND tool_calls IS NULL
                 AND tool_call_id IS NULL
                 AND request_message_id IS NULL
+                AND turn_id IS NULL
                 AND provider_state IS NULL
             )
             OR
             (
                 role = 'assistant'
                 AND request_message_id IS NOT NULL
+                AND turn_id IS NOT NULL
                 AND client_message_id IS NULL
                 AND tool_call_id IS NULL
                 AND (content IS NOT NULL OR tool_calls IS NOT NULL)
@@ -61,6 +57,7 @@ class Message(AuditMixin, Base):
             (
                 role = 'tool'
                 AND request_message_id IS NOT NULL
+                AND turn_id IS NOT NULL
                 AND tool_call_id IS NOT NULL
                 AND content IS NOT NULL
                 AND client_message_id IS NULL
@@ -108,6 +105,13 @@ class Message(AuditMixin, Base):
             "sequence_no",
         ),
         Index(
+            "ix_messages_user_conversation_turn_sequence",
+            "user_id",
+            "conversation_id",
+            "turn_id",
+            "sequence_no",
+        ),
+        Index(
             "uq_messages_user_conversation_client_message",
             "user_id",
             "conversation_id",
@@ -116,8 +120,8 @@ class Message(AuditMixin, Base):
             postgresql_where=text("client_message_id IS NOT NULL"),
         ),
         Index(
-            "uq_messages_conversation_tool_call",
-            "conversation_id",
+            "uq_messages_turn_tool_call",
+            "turn_id",
             "tool_call_id",
             unique=True,
             postgresql_where=text("role = 'tool' AND tool_call_id IS NOT NULL"),
@@ -125,16 +129,8 @@ class Message(AuditMixin, Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    user_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey("users.id", ondelete="RESTRICT"),
-        nullable=False,
-    )
-    conversation_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey("conversations.id", ondelete="RESTRICT"),
-        nullable=False,
-    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    conversation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sequence_no: Mapped[int] = mapped_column(BigInteger, nullable=False)
     role: Mapped[MessageRole] = mapped_column(
         PostgreSQLEnum(
@@ -151,11 +147,8 @@ class Message(AuditMixin, Base):
         nullable=True,
     )
     tool_call_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    request_message_id: Mapped[int | None] = mapped_column(
-        BigInteger,
-        ForeignKey("messages.id", ondelete="RESTRICT"),
-        nullable=True,
-    )
+    request_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    turn_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     client_message_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     provider_state: Mapped[dict[str, JsonValue] | None] = mapped_column(
         JSONB(none_as_null=True),
@@ -166,16 +159,4 @@ class Message(AuditMixin, Base):
         JSONB,
         nullable=False,
         server_default=text("'{}'::jsonb"),
-    )
-
-    user: Mapped[User] = relationship(back_populates="messages", lazy="raise")
-    conversation: Mapped[Conversation] = relationship(
-        back_populates="messages",
-        foreign_keys=[conversation_id],
-        lazy="raise",
-    )
-    request_message: Mapped[Message | None] = relationship(
-        remote_side=[id],
-        foreign_keys=[request_message_id],
-        lazy="raise",
     )

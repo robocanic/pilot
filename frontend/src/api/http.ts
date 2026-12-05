@@ -11,12 +11,14 @@ import {
   type MessageSubmissionResponse,
   type LoginRequest,
   type RegisterRequest,
+  type TurnListResponse,
   parseBootstrapResponse,
   parseConversationListResponse,
   parseConversationResponse,
   parseErrorEnvelope,
   parseMessageListResponse,
   parseMessageSubmissionResponse,
+  parseTurnListResponse,
   ValidationError,
 } from "@/types";
 
@@ -249,6 +251,19 @@ export class ApiClient {
       "GET",
       `/conversations/${encodeEntityId(conversationId)}/messages${buildListQuery(query)}`,
       parseMessageListResponse,
+      undefined,
+      signal,
+    );
+  }
+
+  public async listTurns(
+    conversationId: EntityId,
+    signal?: AbortSignal,
+  ): Promise<TurnListResponse> {
+    return this.#request(
+      "GET",
+      `/conversations/${encodeEntityId(conversationId)}/turns`,
+      parseTurnListResponse,
       undefined,
       signal,
     );

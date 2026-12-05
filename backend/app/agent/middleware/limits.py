@@ -63,7 +63,7 @@ class LimitMiddleware(AgentMiddleware[AgentState[None], None]):
                 "agent_invalid_model_response",
                 "The model returned an invalid assistant message.",
             )
-        self._tool_calls += len(message.tool_calls)
+        self._tool_calls += len(message.tool_calls) + len(message.invalid_tool_calls)
         if self._tool_calls > self._max_tool_calls:
             raise AgentLimitError(
                 "agent_tool_call_limit",

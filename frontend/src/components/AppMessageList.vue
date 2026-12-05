@@ -6,20 +6,27 @@ import type {
   StreamingAssistant,
   ToolDisplay,
 } from "@/stores";
-import type { EntityId } from "@/types";
+import type { EntityId, TurnUsage } from "@/types";
 
 import AppAgentLoop from "./AppAgentLoop.vue";
 import AppMessageBubble from "./AppMessageBubble.vue";
 import { buildMessageListEntries } from "./message-list-model";
 import { shouldFollowLatest } from "./message-list-scroll";
 
-const props = defineProps<{
-  messages: readonly DisplayMessage[];
-  streamingMessages: readonly StreamingAssistant[];
-  tools: readonly ToolDisplay[];
-  activeRequestMessageId?: EntityId | null;
-  loading: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    messages: readonly DisplayMessage[];
+    streamingMessages: readonly StreamingAssistant[];
+    tools: readonly ToolDisplay[];
+    activeRequestMessageId?: EntityId | null;
+    turnUsageByRequestId?: Readonly<Record<EntityId, TurnUsage>>;
+    loading: boolean;
+  }>(),
+  {
+    activeRequestMessageId: null,
+    turnUsageByRequestId: () => ({}),
+  },
+);
 
 const scroller = ref<HTMLElement | null>(null);
 const followsLatest = ref(true);
@@ -29,7 +36,8 @@ const entries = computed(() =>
     props.messages,
     props.streamingMessages,
     props.tools,
-    props.activeRequestMessageId ?? null,
+    props.activeRequestMessageId,
+    props.turnUsageByRequestId,
   ),
 );
 
@@ -64,7 +72,7 @@ watch(
       .map((entry) =>
         entry.kind === "user"
           ? `${entry.key}:${entry.content ?? ""}`
-          : `${entry.key}:${entry.streaming}:${entry.items
+          : `${entry.key}:${entry.streaming}:${entry.usage?.total_tokens ?? ""}:${entry.items
               .map((item) =>
                 item.kind === "assistant"
                   ? `${item.key}:${item.content}`
@@ -120,6 +128,7 @@ onMounted(() => {
           :request-message-id="entry.requestMessageId"
           :items="entry.items"
           :streaming="entry.streaming"
+          :usage="entry.usage"
         />
       </template>
     </div>

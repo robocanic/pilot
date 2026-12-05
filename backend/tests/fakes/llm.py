@@ -20,6 +20,7 @@ from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     BaseMessage,
+    InvalidToolCall,
     ToolCall,
     ToolCallChunk,
 )
@@ -33,6 +34,7 @@ from pydantic import (
     JsonValue,
     TypeAdapter,
     ValidationError,
+    model_validator,
 )
 
 _ARGUMENTS = TypeAdapter(dict[str, JsonValue])
@@ -57,13 +59,32 @@ class ScriptedToolCall(_ScriptModel):
     argument_fragments: tuple[str, ...] = Field(min_length=1)
 
 
+class ScriptedInvalidToolCall(_ScriptModel):
+    id: str | None = None
+    name: str | None = None
+    argument_fragments: tuple[str, ...] = Field(min_length=1)
+    error: str | None = None
+
+
 class ScriptedToolResponse(_ScriptModel):
     kind: Literal["tool_calls"] = "tool_calls"
     message_id: str = Field(min_length=1)
-    calls: tuple[ScriptedToolCall, ...] = Field(min_length=1)
+    calls: tuple[ScriptedToolCall, ...] = ()
+    invalid_calls: tuple[ScriptedInvalidToolCall, ...] = ()
+    content: str = ""
     reasoning_content: str | None = None
     provider_state: ProviderState | None = None
     usage: ScriptedUsage | None = None
+    emit_usage_only_chunk: bool = False
+    mark_last_chunk: bool = False
+
+    @model_validator(mode="after")
+    def validate_calls_present(self) -> "ScriptedToolResponse":
+        if not self.calls and not self.invalid_calls:
+            raise ValueError(
+                "ScriptedToolResponse requires at least one valid or invalid tool call"
+            )
+        return self
 
 
 class ScriptedTextResponse(_ScriptModel):
@@ -73,6 +94,8 @@ class ScriptedTextResponse(_ScriptModel):
     finish_reason: str = Field(default="stop", min_length=1)
     provider_state: ProviderState | None = None
     usage: ScriptedUsage | None = None
+    emit_usage_only_chunk: bool = False
+    mark_last_chunk: bool = False
 
 
 class ScriptedFailure(_ScriptModel):
@@ -158,15 +181,26 @@ class ScriptedStreamingChatModel(BaseChatModel):
                     type="tool_call",
                 )
             )
+        invalid_tool_calls: list[InvalidToolCall] = [
+            InvalidToolCall(
+                id=invalid_call.id,
+                name=invalid_call.name,
+                args="".join(invalid_call.argument_fragments),
+                error=invalid_call.error,
+                type="invalid_tool_call",
+            )
+            for invalid_call in step.invalid_calls
+        ]
         tool_kwargs: dict[str, object] = {}
         if step.reasoning_content is not None:
             tool_kwargs["reasoning_content"] = step.reasoning_content
         if step.provider_state is not None:
             tool_kwargs["provider_state"] = step.provider_state.root
         return AIMessage(
-            content="",
+            content=step.content,
             id=step.message_id,
             tool_calls=tool_calls,
+            invalid_tool_calls=invalid_tool_calls,
             additional_kwargs=tool_kwargs,
             response_metadata={"finish_reason": "tool_calls"},
             usage_metadata=_usage_metadata(step.usage),
@@ -227,15 +261,48 @@ class ScriptedStreamingChatModel(BaseChatModel):
                             else {}
                         ),
                         usage_metadata=(
-                            _usage_metadata(step.usage) if is_last else None
+                            _usage_metadata(step.usage)
+                            if is_last and not step.emit_usage_only_chunk
+                            else None
                         ),
+                        chunk_position=(
+                            "last" if is_last and step.mark_last_chunk else None
+                        ),
+                    )
+                )
+            if step.emit_usage_only_chunk and step.usage is not None:
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content="",
+                        id=step.message_id,
+                        usage_metadata=_usage_metadata(step.usage),
                     )
                 )
             return
 
-        total_fragments = sum(len(call.argument_fragments) for call in step.calls)
+        emitted_metadata = False
+        if step.content:
+            preamble_kwargs: dict[str, object] = {}
+            if step.reasoning_content is not None:
+                preamble_kwargs["reasoning_content"] = step.reasoning_content
+            if step.provider_state is not None:
+                preamble_kwargs["provider_state"] = step.provider_state.root
+            emitted_metadata = True
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content=step.content,
+                    id=step.message_id,
+                    additional_kwargs=preamble_kwargs,
+                )
+            )
+
+        all_calls: tuple[ScriptedToolCall | ScriptedInvalidToolCall, ...] = (
+            *step.calls,
+            *step.invalid_calls,
+        )
+        total_fragments = sum(len(call.argument_fragments) for call in all_calls)
         fragment_number = 0
-        for call_index, call in enumerate(step.calls):
+        for call_index, call in enumerate(all_calls):
             for argument_index, fragment in enumerate(call.argument_fragments):
                 fragment_number += 1
                 is_last = fragment_number == total_fragments
@@ -247,10 +314,12 @@ class ScriptedStreamingChatModel(BaseChatModel):
                     type="tool_call_chunk",
                 )
                 tool_chunk_kwargs: dict[str, object] = {}
-                if fragment_number == 1 and step.reasoning_content is not None:
-                    tool_chunk_kwargs["reasoning_content"] = step.reasoning_content
-                if fragment_number == 1 and step.provider_state is not None:
-                    tool_chunk_kwargs["provider_state"] = step.provider_state.root
+                if not emitted_metadata:
+                    if step.reasoning_content is not None:
+                        tool_chunk_kwargs["reasoning_content"] = step.reasoning_content
+                    if step.provider_state is not None:
+                        tool_chunk_kwargs["provider_state"] = step.provider_state.root
+                    emitted_metadata = True
                 yield ChatGenerationChunk(
                     message=AIMessageChunk(
                         content="",
@@ -261,10 +330,23 @@ class ScriptedStreamingChatModel(BaseChatModel):
                             {"finish_reason": "tool_calls"} if is_last else {}
                         ),
                         usage_metadata=(
-                            _usage_metadata(step.usage) if is_last else None
+                            _usage_metadata(step.usage)
+                            if is_last and not step.emit_usage_only_chunk
+                            else None
+                        ),
+                        chunk_position=(
+                            "last" if is_last and step.mark_last_chunk else None
                         ),
                     )
                 )
+        if step.emit_usage_only_chunk and step.usage is not None:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content="",
+                    id=step.message_id,
+                    usage_metadata=_usage_metadata(step.usage),
+                )
+            )
 
 
 class FakeChatModelAdapter(BaseChatModelAdapter):

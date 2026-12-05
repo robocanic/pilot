@@ -1,7 +1,7 @@
 # Pilot Phase 1 工程规范
 
-> 状态：Implemented（维护中）  
-> 规范版本：0.7
+> 状态：Implemented（维护中；含 `fix-phase1` 受控修订）  
+> 规范版本：0.8（2026-12-05 受控修订）  
 > 适用阶段：Phase 1 — 对话脚手架  
 > 仓库路线图：`docs/plans/overview.md`
 
@@ -22,12 +22,12 @@
 5. 资源隔离以 `user` 为边界，不引入 Workspace、Organization 或 Tenant 实体。
 6. 用户预留 `user` 和 `admin` 两个角色；Phase 1 不实现复杂 RBAC。
 7. 不设置独立 Worker。每个 Conversation 同时最多运行一个 Agent Loop，由接收请求的 FastAPI 进程创建后台协程执行。
-8. 一条用户消息只触发一次 Agent Loop，不支持对同一消息重新生成或创建多次执行记录；一个 Agent Loop 内可以包含多次模型调用、多个 assistant Message 和多个 Tool Message。
+8. 一条用户消息当前触发一次 Agent Loop；`Turn` 表预留 `attempt_no`、`parent_turn_id` 与 `is_active` 以兼容未来重生成，但 Phase 1 仍不暴露用户级重新生成或编辑回滚交互。一个 Agent Loop（即一个 `Turn`）内可以包含多次模型调用、多个 assistant Message 和多个 Tool Message。
 9. 浏览器断开不会终止 Agent Loop；Agent 产生的事件先写入临时事件缓冲，再由 SSE 接口读取。
 10. SSE 需要覆盖浏览器刷新、EventSource 断线重连和短暂网络故障，不保证在后端进程重启后继续原 Agent Loop。
 11. Phase 1 实现通用 Tool Registry、参数校验、执行器和 Tool Message 持久化，但不接入 OpenSandbox、待办工具、产物工具和 S3；测试使用无业务副作用的 Fake LangChain Tool。
 12. Phase 1 以 OpenAI-compatible Chat Completions API 作为 Provider 接入基线，以覆盖 OpenAI、DeepSeek、Qwen 等兼容服务；Provider Adapter 必须向 LangChain Agent 提供标准 `BaseChatModel`，Provider 原始响应不得直接透传到业务层或浏览器。
-13. 前后端业务模型不引入独立的 Run、Execution 或 ToolCall 资源；Agent Loop 状态属于 Conversation，用户输入、assistant 输出、Tool Call 和 Tool Result 统一以有序 Message 历史表示。
+13. （2026-12-05 受控修订，见 `docs/specs/fix-phase1/SPEC.md`）在领域层、PostgreSQL 与只读 HTTP API 中正式引入 **`Turn`** 实体作为单次 Agent Loop 执行的权威事实记录与分析主表（替换原“不引入独立执行记录”约束）；`Conversation.agent_status`、`last_error_*` 与 `agent_started_at`/`agent_finished_at` 继续作为最新状态的物化摘要并在终态事务中同步维护，用户输入、assistant 输出、Tool Call 和 Tool Result 仍统一以有序 Message 历史表示（`assistant`/`tool` 消息额外关联 `turn_id`），且不引入独立的 ToolCall 表或前端 ToolCall 资源。
 14. 浏览器收到的 AI Message 增量采用 OpenAI Chat Completions `chat.completion.chunk` 数据结构；Tool 和 Agent Loop 生命周期使用 `agent.*` 应用事件。
 15. SSE delta 只进入 Redis，不写入 PostgreSQL；每次模型调用形成的完整 assistant Message 和每个 Tool Message 都必须按顺序持久化。
 16. Phase 1 按 `docs/plans/phase1/00-overview.md` 定义的独立 Plan 实施；公共契约和 Fake/Fixture 必须先冻结，后续 Plan 不得在自己的范围内静默修改共享协议。
@@ -93,19 +93,20 @@ Phase 1 的 Plan 必须以本 SPEC 和已冻结契约为输入。Plan 如果发�
 
 ## 4. Phase 1 总体架构
 
-Phase 1 的领域关系固定为：
+Phase 1 的领域关系（经 2026-12-05 受控修订）固定为：
 
 ```text
-Conversation 1 ── N Message
-Conversation 1 ── 0..1 正在运行的 Agent Loop
-User Message 1 ── 0..N 本轮生成的 assistant / tool Message
+Conversation 1 ── N Turn
+Conversation 1 ── 0..1 running Turn（PostgreSQL 部分唯一索引强约束）
+User Message 1 ── 1..N Turn（当前阶段保持 1:1，预留 attempt_no / is_active 支持未来重生成）
+Turn 1 ── 0..N 本轮生成的 assistant / tool Message
 Assistant Message 1 ── 0..N Function Tool Call
 Function Tool Call 1 ── 1 Tool Message
 ```
 
-Agent Loop 是 Conversation 当前的一段运行行为，不是可独立查询、持久化或暴露给前端的业务实体。一次 Agent Loop 由一条 user Message 触发，内部可以多次调用模型和 Tool。LangChain Agent、LangGraph runtime、Provider 或日志系统可以产生技术执行 ID，但它不得演变为数据库表、HTTP 资源或前端领域对象。
+`Turn` 是单次 Agent Loop 执行的权威事实记录与数据分析主表，承载本轮状态机、起止与首字时间、Provider/Model 快照、调用统计、累计 Token 用量（`usage`）与错误归因；历史 `Turn` 永不被后续轮次覆盖。`Conversation` 的 `agent_status`、`last_error_*`、`agent_started_at` 和 `agent_finished_at` 保留为最新状态摘要，并在同一事务中与 `Turn` 同步更新。LangChain Agent、LangGraph runtime 或 Provider 内部技术执行 ID 不得演变为对外协议。
 
-Tool Call 在 Agent Loop 运行期间可以暂时没有 Tool Message；Agent Loop 进入 `idle` 或 `failed` 等终态前，每个已持久化 Tool Call 都必须恰好有一个对应 Tool Message。
+Tool Call 在 Agent Loop 运行期间可以暂时没有 Tool Message；Agent Loop 进入 `completed` / `failed` 等终态前，每个已持久化 Tool Call 都必须恰好有一个对应 Tool Message。
 
 ```mermaid
 flowchart LR
@@ -470,7 +471,7 @@ Phase 1 不实现登录 UI。使用可替换的 `CurrentUserProvider` 依赖：
 
 ## 8. PostgreSQL 数据模型
 
-所有时间使用 UTC `timestamptz`。实体主键统一使用 PostgreSQL `BIGINT GENERATED ALWAYS AS IDENTITY`，外键统一使用 `BIGINT`，所有表由 Alembic 管理。
+所有时间使用 UTC `timestamptz`。实体主键统一使用 PostgreSQL `BIGINT GENERATED ALWAYS AS IDENTITY`，逻辑关联列统一使用 `BIGINT`，所有表由 Alembic 管理。**（2026-12-05 受控修订）全库所有表严禁建立物理外键（`FOREIGN KEY` / `ForeignKeyConstraint`）**；表间引用完整性与并发一致性由事务行锁、部分唯一索引及应用 Service / Repository 层保障，存量 4 个物理外键（`fk_conversations_user_id_users`、`fk_messages_user_id_users`、`fk_messages_conversation_id_conversations`、`fk_messages_request_message_id_messages`）由维护迁移统一拆除。
 
 ID 约定：
 
@@ -517,7 +518,7 @@ ID 约定：
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | BIGINT Identity PK | 对话 ID |
-| `user_id` | BIGINT FK | 资源所有者 |
+| `user_id` | BIGINT | 资源所有者（逻辑关联 `users.id`，无物理外键） |
 | `title` | varchar | 初始为“新对话” |
 | `agent_status` | enum | `idle` / `running` / `failed` |
 | `last_error_code` | varchar nullable | 最近一次 Agent Loop 的稳定错误码 |
@@ -535,14 +536,15 @@ ID 约定：
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | BIGINT Identity PK | 消息 ID |
-| `user_id` | BIGINT FK | 冗余保存所有者，用于明确隔离 |
-| `conversation_id` | BIGINT FK | 所属对话 |
+| `user_id` | BIGINT | 冗余保存所有者，用于明确隔离（逻辑关联 `users.id`，无物理外键） |
+| `conversation_id` | BIGINT | 所属对话（逻辑关联 `conversations.id`，无物理外键） |
 | `sequence_no` | BIGINT | Conversation 内严格递增的消息顺序 |
 | `role` | enum | `user` / `assistant` / `tool` |
 | `content` | jsonb nullable | OpenAI Chat Message 兼容内容；Phase 1 使用 JSON string，后续可扩展 content parts |
 | `tool_calls` | jsonb nullable | assistant Message 产生的完整 Function Tool Call 数组 |
 | `tool_call_id` | varchar nullable | tool Message 所响应的 Tool Call ID |
-| `request_message_id` | BIGINT FK nullable | 本 Message 所属 Agent Loop 的触发 user Message |
+| `request_message_id` | BIGINT nullable | 本 Message 所属 Agent Loop 的触发 user Message（逻辑关联 `messages.id`，无物理外键） |
+| `turn_id` | BIGINT nullable | 本 Message 所属执行轮次（逻辑关联 `turns.id`，无物理外键） |
 | `client_message_id` | UUID nullable | 客户端幂等键 |
 | `provider_state` | jsonb nullable | 仅服务端使用的 Provider continuation state |
 | `metadata` | jsonb | 扩展信息，默认空对象 |
@@ -567,7 +569,7 @@ ID 约定：
 
 存储规则：
 
-- user Message 的 `request_message_id` 为 `NULL`；本轮生成的所有 assistant/tool Message 都通过 `request_message_id` 指向触发 Agent Loop 的 user Message。
+- user Message 的 `request_message_id` 和 `turn_id` 均为 `NULL`（由 `turns.request_message_id` 逻辑关联该 user Message）；本轮生成的所有 assistant/tool Message 都必须设置 `request_message_id` 与 `turn_id`。
 - assistant Message 可以同时包含 `content` 和 `tool_calls`，也可以仅包含其中之一。
 - 每个 Tool Call 对应一条 role 为 `tool` 的 Message；其 `tool_call_id` 必须匹配 assistant Message 中的 Tool Call ID。
 - Tool Call 不创建独立 PostgreSQL 表，也不引入前端 ToolCall 业务资源。
@@ -583,15 +585,48 @@ ID 约定：
 - `messages(conversation_id, sequence_no)` 唯一。
 - `messages(user_id, conversation_id, status, sequence_no)`。
 - `messages(user_id, conversation_id, request_message_id, sequence_no)`。
+- `messages(user_id, conversation_id, turn_id, sequence_no)`。
 - `messages(user_id, conversation_id, client_message_id)` 在 `client_message_id` 非空时唯一。
-- role 为 `tool` 时，`messages(conversation_id, tool_call_id)` 唯一，保证一个 Tool Call 只持久化一个 Tool Message。
-- user Message 必须有非空 `content` 和 `client_message_id`，且不得设置 `tool_calls`、`tool_call_id`、`request_message_id` 或 `provider_state`。
-- assistant Message 必须设置 `request_message_id`，不得设置 `client_message_id` 或 `tool_call_id`，并且 `content`、`tool_calls` 至少一个非空；只有 assistant Message 可以设置 `provider_state`。
-- tool Message 必须设置 `request_message_id`、`tool_call_id` 和 `content`，不得设置 `client_message_id`、`tool_calls` 或 `provider_state`。
-- `request_message_id` 必须指向同一 Conversation 内 role 为 `user` 的 Message；该跨行角色约束由 Service 在事务中校验。
+- （2026-12-05 受控修订）`uq_messages_turn_tool_call`：role 为 `tool` 且 `tool_call_id` 非空时，`messages(turn_id, tool_call_id)` 唯一，替代原 `uq_messages_conversation_tool_call`，确保同一轮内每个 Tool Call 只持久化一个 Tool Message 且不阻碍未来失效 Turn 历史保留。
+- user Message 必须有非空 `content` 和 `client_message_id`，且不得设置 `tool_calls`、`tool_call_id`、`request_message_id`、`turn_id` 或 `provider_state`。
+- assistant Message 必须设置 `request_message_id` 与 `turn_id`，不得设置 `client_message_id` 或 `tool_call_id`，并且 `content`、`tool_calls` 至少一个非空；只有 assistant Message 可以设置 `provider_state`。
+- tool Message 必须设置 `request_message_id`、`turn_id`、`tool_call_id` 和 `content`，不得设置 `client_message_id`、`tool_calls` 或 `provider_state`。
+- `request_message_id` 必须指向同一 Conversation 内 role 为 `user` 的 Message；`turn_id` 必须指向同一 Conversation 内所属 `Turn`；跨行约束由 Service 在事务中校验。
 - 创建消息时使用 `SELECT ... FOR UPDATE` 锁定 Conversation；只有 `agent_status != running` 才能开始新的 Agent Loop。
 - `sequence_no` 在持有 Conversation 行锁时分配，任何读取上下文和消息列表都按 `sequence_no` 排序，不依赖时间戳决定先后。
 - API 不提供重新生成接口；相同 `client_message_id` 的重复请求不得再次执行 Agent Loop。
+
+### 8.5 turns（2026-12-05 受控修订新增）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | BIGINT Identity PK | 全局唯一 `turn_id` |
+| `user_id` | BIGINT | 资源所有者（逻辑关联 `users.id`，无物理外键） |
+| `conversation_id` | BIGINT | 所属对话（逻辑关联 `conversations.id`，无物理外键） |
+| `turn_no` | BIGINT | 会话内单调递增轮次序号（`> 0`） |
+| `parent_turn_id` | BIGINT nullable | 逻辑关联前一个生效 `Turn`（首轮为 `NULL`） |
+| `request_message_id` | BIGINT | 触发本轮的 `user` Message（逻辑关联 `messages.id`，无物理外键） |
+| `attempt_no` | INTEGER | 同一 `request_message_id` 下的尝试序号（默认 `1`，`> 0`） |
+| `is_active` | BOOLEAN | 是否处于当前生效主线（默认 `TRUE`） |
+| `final_message_id` | BIGINT nullable | 成功结束时的最终 `assistant` Message（逻辑关联 `messages.id`，无物理外键） |
+| `turn_status` | turn_status enum | `running` / `completed` / `failed` |
+| `provider` | varchar(100) | 本轮实际使用的 Provider 标识 |
+| `model` | varchar(200) | 本轮实际使用的模型名 |
+| `started_at` | timestamptz | 本轮开始时间 |
+| `first_token_at` | timestamptz nullable | 首次收到模型增量内容的时间（TTFT） |
+| `finished_at` | timestamptz nullable | 本轮进入终态时间 |
+| `model_calls` | INTEGER | 本轮实际模型调用次数（默认 `0`） |
+| `tool_calls` | INTEGER | 本轮实际 Tool 调用次数（默认 `0`） |
+| `input_tokens` | BIGINT nullable | 本轮累计输入 Token（Provider 返回 usage 时累加） |
+| `output_tokens` | BIGINT nullable | 本轮累计输出 Token（Provider 返回 usage 时累加） |
+| `total_tokens` | BIGINT nullable | 本轮累计总 Token（Provider 返回 usage 时累加） |
+| `error_code` | varchar(100) nullable | 失败时的稳定脱敏错误码 |
+| `error_message` | text nullable | 失败时的脱敏错误文案 |
+| `status` | record_status enum | `normal` / `deleted` |
+| `created_at` | timestamptz | 创建时间 |
+| `updated_at` | timestamptz | 更新时间 |
+
+约束和索引：`uq_turns_conversation_turn_no`、`uq_turns_conversation_request_attempt`、部分唯一索引 `uq_turns_active_request_message`（`WHERE status = 'normal' AND is_active = TRUE`）与 `uq_turns_conversation_running`（`WHERE status = 'normal' AND turn_status = 'running'`）、`ck_turns_terminal_shape`，以及 `ix_turns_user_conversation_status_turn_no_desc`、`ix_turns_user_conversation_active_parent`、`ix_turns_analytics_created_status_model`。软删除对话时，在同一事务中同步将所属 `turns` 与 `messages` 更新为 `status = 'deleted'`。
 
 ## 9. Agent Loop
 
@@ -616,12 +651,12 @@ Agent Runner
 
 Phase 1 不启用 LangGraph Checkpointer 和 Store。每次 Agent Loop 开始时从 PostgreSQL 构造初始 Agent State；同一 Agent Loop 内的后续模型调用使用 LangChain Agent 当前的内存 State。Conversation 和 Message 仍以 PostgreSQL 为事实来源，Redis 只保存临时 SSE 事件。Phase 1 不依赖 LangGraph Thread，也不创建新的 Run、Execution 或 Checkpoint 业务模型。
 
-Agent 上下文从 PostgreSQL 中 `status=normal` 的完整 Message 构建，并严格按 `sequence_no` 排序。assistant Message 的 `tool_calls` 和匹配的 tool Message 必须成对保留，不能为了截断上下文而留下悬空 Tool Call。服务端通过 `create_agent` 的 `system_prompt` 注入应用 System Prompt，不把它作为用户可见 Message 持久化。
+Agent 上下文 `load_context(context)` 从 PostgreSQL 中按 `sequence_no <= request_message.sequence_no` 过滤，且 `assistant` / `tool` 消息仅加载所属 `Turn` 为 `status = 'normal' AND is_active = TRUE` 的生效主线记录，按 `sequence_no` 严格排序并从末尾有界窗口回溯至完整 tool-call 分组边界，不能截断拆散 `assistant.tool_calls` 与对应 `tool` Message。服务端通过 `create_agent` 的 `system_prompt` 注入应用 System Prompt，不把它作为用户可见 Message 持久化。
 
-Phase 1 至少包含以下内部 Middleware 职责：
+Phase 1 至少包含以下内部 Middleware 职责（注意 `create_agent` 对 `aafter_model` 逆序执行，因此 `LimitMiddleware` 须在 `MessagePersistenceMiddleware.aafter_model` 之前完成校验）：
 
-- **Message Persistence Middleware**：在一次模型调用形成完整 `AIMessage` 后、执行 Tool 或进入下一次模型调用前，持久化完整 assistant Message；最终 assistant Message 与 Conversation `idle` 状态在同一事务提交。
-- **Tool Execution Middleware**：在 Tool 真正执行前后发布生命周期事件，并确保 Tool Result 在返回 Agent State 前已经作为 tool Message 持久化。
+- **Message Persistence Middleware**：在一次模型调用形成完整 `AIMessage` 后、执行 Tool 或进入下一次模型调用前，持久化完整 assistant Message（含合法 `id` + `name` 的可自愈 `invalid_tool_calls`，缺失 `id` 或 `name` 时抛出 `agent_invalid_tool_call`）；最终 assistant Message 先落库但不提前把 PG 状态切换为 `idle`。
+- **Tool Execution Middleware**：在 Tool 真正执行前后发布生命周期事件，对可归并的 `invalid_tool_calls` 直接产出 `tool_invalid_arguments` `ToolMessage` 持久化并发射 `agent.tool.failed`，并确保所有 Tool Result 在返回 Agent State 前已作为 tool Message 持久化。
 - **Limit Middleware**：限制一次 Agent Loop 的模型调用次数和 Tool Call 总数，并把达到限制映射为应用稳定错误码。可以复用 LangChain 内置 Middleware，但应用错误码和错误响应不得依赖 LangChain 的异常文本。
 
 Middleware 的执行顺序属于应用契约，必须由集成测试固定。Agent Runner 负责整个 Agent Loop 的开始、成功完成、致命失败和终态修复，不把这些职责交给 Provider SDK。
@@ -704,34 +739,33 @@ openai_chat_completions
 - Provider Adapter 的 `restore_message` 和 `extract_provider_state` 负责保存及恢复协议必需的 continuation state。例如 DeepSeek 的 `reasoning_content` 可以进入发往 DeepSeek 的 LangChain Message 私有字段，但不得进入标准 OpenAI chunk 或前端。
 
 `llm` 配置段至少包含 `provider`、`compatibility_profile`、`model`、`base_url`、
-`api_key`、`request_timeout_seconds` 和 `max_retries`。
+`api_key`、`request_timeout_seconds`、`max_retries` 和可选 `stream_usage: bool | None = None`（`None` 时跟随 Profile 默认 `supports_stream_usage`：`openai`、`deepseek`、`qwen` 为 `True`，`custom` 为 `False`；显式布尔值覆写 Profile 默认值）。
 
 后续原生 OpenAI Responses、Anthropic Messages 和 Gemini `generateContent` 通过新增 `BaseChatModelAdapter` 实现，不改变 LangChain Agent Factory、PostgreSQL Message 结构和浏览器 SSE 协议。
 
 ### 9.4 Agent Loop 执行顺序
 
 1. API 校验当前用户对 Conversation 的所有权，并使用 `SELECT ... FOR UPDATE` 锁定该 Conversation。
-2. 根据 `client_message_id` 检查幂等性；相同请求直接返回原 Conversation 和 Message，不再次启动 Agent Loop。
+2. 根据 `client_message_id` 检查幂等性；相同请求直接返回原 Conversation、Message 和对应 `Turn`，不再次启动 Agent Loop。
 3. 如果这不是重复请求且 `agent_status=running`，返回 `409`，不创建新消息。
-4. 在数据库事务中分配下一个 `sequence_no` 并创建 user Message。
+4. 在数据库事务中分配下一个 `sequence_no` 并创建 user Message，同时创建 `Turn(turn_status=running, parent_turn_id=上一条生效 Turn id, attempt_no=1, is_active=TRUE)`。
 5. 把 Conversation 更新为 `agent_status=running`，清空上一次错误，然后提交事务。
-6. 清理该 Conversation 上一次遗留的 Redis Stream，并调用 `TaskRegistry.start(conversation_id, request_message_id)`。
-7. API 返回 `202 Accepted`，响应中只有 Conversation 和刚创建的用户 Message。
-8. Agent 协程写入 `agent.loop.started`，从 PostgreSQL 加载完整上下文，通过 Provider Adapter 创建 `BaseChatModel`，并从当前 Registry 构造 LangChain Tools。
+6. 不清理历史 Redis Stream；调用 `TaskRegistry.start(conversation_id, turn_id, request_message_id)`，使事件按 `conversation:{conversation_id}:turn:{turn_id}:events` 隔离。
+7. API 返回 `202 Accepted`，响应包含 Conversation、刚创建的 `user_message`（`turn_id=null`）以及 `turn`。
+8. Agent 协程写入 `agent.loop.started`，从 PostgreSQL 按 `load_context` 加载生效主线上下文，通过 Provider Adapter 创建 `BaseChatModel`，并从当前 Registry 构造 LangChain Tools。
 9. Agent Factory 使用模型、Tools、System Prompt 和应用 Middleware 调用 `create_agent`；Runner 通过 `agent.astream(..., stream_mode=["messages", "updates", "custom"], version="v2")` 运行本轮 Agent。
-10. Runner 把 `messages` 流中的 `AIMessageChunk` 转换为标准 `chat.completion.chunk` 并先调用 `BaseAgentEventSink`；Redis Adapter 将其 `XADD` 到 Redis，同时 Runner 在内存中按 Completion ID 聚合当前 assistant Message。Provider 私有字段不得进入浏览器事件。
-11. 当前模型调用结束后，Message Persistence Middleware 校验完整 `AIMessage`，提取 `provider_state` 并形成数据库 assistant Message：
-    - 如果包含 `tool_calls`，在事务中分配 `sequence_no`、持久化 assistant Message，提交后通过 Runtime Stream Writer 发出内部 `message.persisted` 事件，然后才允许 Tool 执行；Runner 将该事件转换为 `agent.message.persisted` 并交给 `BaseAgentEventSink`。
-    - 如果不包含 `tool_calls`，它就是最终 assistant Message；在同一事务中持久化该 Message 并把 Conversation 恢复为 `idle`。
+10. Runner 把 `messages` 流中的 `AIMessageChunk` 转换为标准 `chat.completion.chunk` 并先调用 `BaseAgentEventSink`；Redis Adapter 将其 `XADD` 到 Redis，同时 Runner 在内存中按 Completion ID 聚合当前 assistant Message（仅含 `usage` 的流尾 chunk 安全忽略不报错）。Provider 私有字段不得进入浏览器事件。
+11. 当前模型调用结束后，`LimitMiddleware` 先于 `MessagePersistenceMiddleware` 执行 `aafter_model` 校验；随后 `MessagePersistenceMiddleware` 校验完整 `AIMessage`（含 F3 方案 A 对 `invalid_tool_calls` 的分流）、累加本步 `usage_metadata`、提取 `provider_state` 并持久化 assistant Message：
+    - 如果包含合法或可归并 `tool_calls`，在事务中分配 `sequence_no`、持久化 assistant Message，提交后通过 Runtime Stream Writer 发出内部 `message.persisted` 事件，然后才允许 Tool 执行；Runner 将该事件转换为 `agent.message.persisted` 并交给 `BaseAgentEventSink`。
+    - 如果不包含任何 Tool Call，持久化最终 assistant Message（此时暂不提前将 PG 切换为 `idle`，留待终态顺序收口）。
 12. Tool Execution Middleware 对 assistant Message 中的 Tool Call 执行“并行 Handler、有序提交”：
-    - 从完整 `tool_calls[]` 注册隔离的并行批次，校验连续 index、唯一 `tool_call_id` 和共享 Execution Context。
+    - 从完整 `tool_calls[]` 注册隔离的并行批次，校验连续 index、唯一 `tool_call_id` 和共享 Execution Context；对缺失可解析参数的 `invalid_tool_calls` 条目直接产出 `tool_invalid_arguments` 的错误 Tool Result。
     - 每个调用在实际进入 Tool Executor 前写入 `agent.tool.started`，随后各 Tool Executor 调用可并行运行。
-    - 完成 arguments 聚合和校验，调用 Tool Executor；可恢复失败也作为该 index 的完整 Tool Result。
     - 执行完成后按 `tool_calls[]` index 等待提交令牌；无论成功还是可恢复失败，都在事务中持久化一条匹配 `tool_call_id` 的 tool Message。
     - 提交后通过 Runtime Stream Writer 依次发出内部 `message.persisted` 和 `tool.completed` 或 `tool.failed` 事件，Runner 将其转换为对应 `agent.*` 事件并交给 `BaseAgentEventSink`；释放下一 index 后把对应 LangChain `ToolMessage` 返回 Agent State。
 13. 所有 Tool Message 持久化并进入 Agent State 后，LangChain Agent 自动再次调用模型，重复步骤 10–12，直到产生无 Tool Call 的最终 assistant Message 或达到循环限制。
-14. 步骤 11 中最终 assistant Message 与 Conversation `agent_status=idle` 的事务提交后，Runner 依次写入 `agent.message.persisted`、`agent.loop.completed`、唯一的 `data: [DONE]`，然后让 SSE 在事件消费完毕后关闭。
-15. Agent Loop 遇到致命错误时，Runner 保留此前已经完成的 assistant/tool Message，不持久化当前尚未完成的 assistant delta；对任何已持久化但尚无结果的 Tool Call 补写 `tool_not_executed` 或 `tool_result_unknown` 等脱敏终止 Tool Message，然后把 Conversation 更新为 `failed`，写入 `agent.loop.failed`。
+14. （2026-12-05 受控修订 F2 终态收口顺序）graph 正常退出后，Runner 先向 Redis 写入 `agent.loop.completed`（附带 `final_message_id` 与累计 `usage`）和唯一的 `data: [DONE]`，随后释放 `TaskRegistry` 的活跃 `conversation_id` 槽位（同时在 draining 集合保持强引用直到协程退出），再在同一事务中提交 `complete_turn`（将 `Turn` 置为 `completed` 并同步将 `Conversation` 置为 `idle`）。
+15. Agent Loop 遇到致命错误（含缺失 `id` 或 `name` 的 `agent_invalid_tool_call`）时，Runner 保留此前已经完成的 assistant/tool Message，不持久化当前尚未完成的 assistant delta；对任何已持久化但尚无结果的 Tool Call 补写 `tool_not_executed` 或 `tool_result_unknown` 等脱敏终止 Tool Message，在同一事务中将 `Turn` 与 `Conversation` 更新为 `failed`，并写入 `agent.loop.failed`（附带截至此刻已消耗的 `usage`）。
 
 `failed` 只表示该 Conversation 最近一次 Agent Loop 失败，不表示 Conversation 永久不可用。下一条合法用户消息可以把它重新置为 `running`。
 
@@ -765,10 +799,10 @@ GET events   → 订阅该 Conversation
 
 ### 10.2 Redis Stream
 
-每个 Conversation 使用一个临时 Key。每次开始新的 Agent Loop 前清理上一次的 Stream：
+（2026-12-05 受控修订）每个 `Turn` 使用按 `turn_id` 隔离的临时 Key，依赖 TTL 自然过期，**不再执行跨轮 `clear()`**：
 
 ```text
-conversation:{conversation_id}:events
+conversation:{conversation_id}:turn:{turn_id}:events
 ```
 
 要求：
@@ -777,7 +811,7 @@ conversation:{conversation_id}:events
 - Redis 每条记录至少保存事件种类和待发送的 `data`；重放时必须生成与首次发送语义相同的 SSE。
 - 每次 `XADD` 后刷新 Key TTL。
 - 默认事件 TTL 为 24 小时，可通过配置调整。
-- 使用近似 `MAXLEN` 控制单个 Conversation 当前 Agent Loop 的最大事件数。
+- 使用近似 `MAXLEN` 控制单个 `Turn` 的最大事件数。
 - 流式事件正文不得包含模型 API Key、数据库 DSN 或内部异常堆栈。
 
 ### 10.3 AI Message 事件
@@ -818,22 +852,23 @@ Tool 执行和整个 Agent Loop 生命周期不属于 OpenAI 单次 Chat Complet
 
 | 事件 | data | 说明 |
 | --- | --- | --- |
-| `agent.loop.started` | request_message_id、provider、model | Conversation 的 Agent Loop 开始 |
-| `agent.message.persisted` | request_message_id、completion_id/tool_call_id、message | 一条完整 assistant/tool Message 已持久化 |
-| `agent.tool.started` | request_message_id、tool_call_id、name | Tool 开始执行 |
-| `agent.tool.completed` | request_message_id、tool_call_id、message_id | Tool 成功且 Tool Message 已持久化 |
-| `agent.tool.failed` | request_message_id、tool_call_id、message_id、code、message | Tool 可恢复失败；错误 Tool Message 已持久化，Agent Loop 可以继续 |
-| `agent.loop.completed` | request_message_id、final_message_id | 最终 assistant Message 已持久化，Conversation 恢复为 `idle` |
-| `agent.loop.failed` | request_message_id、code、message | Agent Loop 致命失败，Conversation 进入 `failed` |
+| `agent.loop.started` | provider、model | Conversation 的 Agent Loop（所属 `turn_id`）开始 |
+| `agent.message.persisted` | message_kind、completion_id/tool_call_id、message、usage（assistant 可选，tool 为 `null`） | 一条完整 assistant/tool Message 已持久化 |
+| `agent.tool.started` | tool_call_id、name | Tool 开始执行 |
+| `agent.tool.completed` | tool_call_id、message_id | Tool 成功且 Tool Message 已持久化 |
+| `agent.tool.failed` | tool_call_id、message_id、code、message | Tool 可恢复失败；错误 Tool Message 已持久化，Agent Loop 可以继续 |
+| `agent.loop.completed` | final_message_id、usage（可选） | 最终 assistant Message 已持久化，准备进入 `completed`/`idle` 终态 |
+| `agent.loop.failed` | code、message、usage（可选） | Agent Loop 致命失败，Turn 与 Conversation 进入 `failed` |
 | `agent.stream.reset` | reason | 游标或临时流已不可用，要求客户端通过 HTTP 重新同步 |
 
-Agent 事件统一使用以下 JSON 信封：
+Agent 事件统一使用以下 JSON 信封（含顶层 `turn_id`）：
 
 ```json
 {
   "schema_version": 1,
   "conversation_id": "123",
   "request_message_id": "456",
+  "turn_id": "789",
   "type": "agent.tool.started",
   "created_at": "2026-07-25T12:00:00Z",
   "data": {
@@ -848,7 +883,7 @@ SSE 示例：
 ```text
 id: 1721908800020-0
 event: agent.tool.started
-data: {"schema_version":1,"conversation_id":"123","request_message_id":"456","type":"agent.tool.started","created_at":"2026-07-25T12:00:00Z","data":{"tool_call_id":"call_abc","name":"get_weather"}}
+data: {"schema_version":1,"conversation_id":"123","request_message_id":"456","turn_id":"789","type":"agent.tool.started","created_at":"2026-07-25T12:00:00Z","data":{"tool_call_id":"call_abc","name":"get_weather"}}
 
 ```
 
@@ -870,16 +905,17 @@ SSE 接口从查询参数 `after` 和 `Last-Event-ID` 请求头收集合法游�
 - 如果没有有效的本地快照，则使用 `after=0-0` 从当前 Conversation Stream 的开头重建临时响应。
 - `POST message` 成功后，把该 Conversation 的游标重置为 `0-0`。
 - reducer 按事件 ID 幂等处理。
-- 如果收到 `agent.stream.reset`，关闭当前 EventSource，通过普通 HTTP 重新获取 Conversation 和 Message 状态。
-- 如果收到 `data: [DONE]`，确认已处理 `agent.loop.completed`，同步持久化 Message 后正常关闭本轮连接。
+- 如果收到 `agent.stream.reset` 或发生 `corrupt_event`，关闭当前 EventSource，通过普通 HTTP 同步刷新 Conversation 详情（`agent_status`）、Message 列表及 Turn 用量，避免输入框被永久锁死。
+- 如果收到 `data: [DONE]`，确认已处理 `agent.loop.completed`，同步持久化 Message 与 Turn 状态后正常关闭本轮连接。
 
 服务端行为：
 
-- 先校验 Conversation 的 `user_id`，再读取 Redis。
+- 先校验 Conversation 的 `user_id`，再根据当前最新正常 `Turn`（`state.turn_id`）定位 Stream Key `conversation:{conversation_id}:turn:{turn_id}:events` 读取 Redis。
 - 使用阻塞 `XREAD`，但阻塞时间小于心跳周期。
 - 空闲时输出 SSE comment heartbeat，例如 `: ping`。
+- （2026-12-05 受控修订）当 `agent_status=running`、游标为 `0-0` 且该 `turn_id` Stream 尚无任何事件时，进入冷启动 `XREAD BLOCK` 循环等待首条事件（在心跳轮询中复核 PostgreSQL `Turn` 状态，仅在已入终态且流缺失或超过冷启动阈值时发出 `agent.stream.reset`）。
 - Conversation 的 `agent_status` 已不是 `running`，且当前连接已消费完全部事件后，正常关闭连接。
-- 当前游标早于 Redis 中最早可用事件，或 Redis Stream 在本轮运行期间异常丢失时，发送一次 `agent.stream.reset` 后关闭连接。
+- 非 `0-0` 游标早于 Redis 中最早可用事件，或 Redis Stream 在本轮运行期间异常丢失时，发送一次 `agent.stream.reset` 后关闭连接。
 - Conversation 的 `agent_status` 已不是 `running`，但 Redis Stream 已不存在时，发送一次 `agent.stream.reset` 后关闭连接。
 - 客户端断开只结束该 SSE 生成器，不影响 Agent Task。
 
@@ -919,18 +955,19 @@ SSE 接口从查询参数 `after` 和 `Last-Event-ID` 请求头收集合法游�
 | PATCH | `/api/v1/conversations/{id}` | 修改标题 |
 | DELETE | `/api/v1/conversations/{id}` | 将 Conversation 的 `status` 更新为 `deleted` |
 | GET | `/api/v1/conversations/{id}/messages` | 按 `sequence_no` 游标分页获取 user/assistant/tool Message |
-| GET | `/api/v1/conversations/{id}/events` | 当前 Agent Loop 的 SSE，支持 `after` |
+| GET | `/api/v1/conversations/{id}/turns` | （2026-12-05 受控修订新增）只读获取当前对话各生效 `Turn` 元数据及累计 `total_usage` |
+| GET | `/api/v1/conversations/{id}/events` | 当前 Agent Loop（按最新 `turn_id`）的 SSE，支持 `after` |
 
 ### 11.3 Messages
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/api/v1/conversations/{id}/messages` | 创建 user Message 并启动 Agent Loop；运行期间可以依次产生多个 assistant/tool Message |
+| POST | `/api/v1/conversations/{id}/messages` | 创建 user Message 与 running `Turn` 并启动 Agent Loop；运行期间可以依次产生多个 assistant/tool Message |
 
 删除 Conversation 时：
 
 - 如果 `agent_status=running`，返回 `409`。
-- 在同一个数据库事务中，将 Conversation 及其 Message 的 `status` 更新为 `deleted`。
+- 在同一个数据库事务中，将 Conversation、其 `Turn` 及其 Message 的 `status` 更新为 `deleted`。
 - 同步刷新所有被更新记录的 `updated_at`。
 - 默认列表、详情和 SSE 接口都把已删除资源视为不存在并返回 `404`。
 
@@ -957,7 +994,28 @@ SSE 接口从查询参数 `after` 和 `Last-Event-ID` 请求头收集合法游�
     "id": "456",
     "role": "user",
     "content": "你好",
+    "turn_id": null,
     "status": "normal"
+  },
+  "turn": {
+    "id": "789",
+    "conversation_id": "123",
+    "turn_no": "1",
+    "parent_turn_id": null,
+    "request_message_id": "456",
+    "attempt_no": 1,
+    "is_active": true,
+    "turn_status": "running",
+    "final_message_id": null,
+    "provider": "openai_chat_completions",
+    "model": "scripted-test-model",
+    "model_calls": 0,
+    "tool_calls": 0,
+    "usage": null,
+    "error": null,
+    "started_at": "2026-07-25T12:00:00Z",
+    "first_token_at": null,
+    "finished_at": null
   }
 }
 ```
@@ -1014,7 +1072,7 @@ Phase 1 启动命令必须保持单进程，例如 Uvicorn `workers=1`；不得�
 - Secret 不得出现在日志、API 响应或 SSE data。
 - 启动时校验必填配置。
 - Phase 1 的 `LLM_PROVIDER` 固定为 `openai_chat_completions`；`LLM_COMPATIBILITY_PROFILE` 至少支持 `openai`、`deepseek`、`qwen` 和保守的 `custom`，不得仅凭 `base_url` 猜测 Provider 行为。
-- compatibility profile 决定可发送的可选参数、Tool Call/reasoning 字段映射和 `provider_state` 处理；`custom` 默认只使用 Chat Completions 的公共子集。
+- compatibility profile 决定可发送的可选参数、Tool Call/reasoning 字段映射、`supports_stream_usage` 默认值（`openai`/`deepseek`/`qwen` 为 `True`，`custom` 为 `False`）和 `provider_state` 处理；`custom` 默认只使用 Chat Completions 的公共子集。`llm.stream_usage: bool | None = None` 可显式覆写 Profile 默认值。
 - `logging` 配置日志级别、格式、日期格式、按级别的控制台颜色，以及 `console` / `file`
   输出目标；文件输出必须支持大小轮转，且不得在 Agent/HTTP 协程中直接执行文件 I/O。
 - 配置类按 Application、Database、Redis、Auth、Logging、LLM、Agent、Events 分组；具体 Tool
@@ -1073,7 +1131,7 @@ Phase 1：
 - 同一 assistant Message 的多个 Tool Handler 并行执行；Tool Message 持久化和终态事件按 `tool_calls[]` index 有序提交。
 - 任一并行调用发生致命异常或取消时，批次进入 aborted 并唤醒等待提交的调用；已进入 Handler 的外部副作用无法由协调器回滚，有副作用 Tool 必须以 `tool_call_id` 实现幂等。
 - 每个 Tool 有执行超时和最大输出大小；超过限制按 Tool 或 Agent Loop 错误处理。
-- 每个 Conversation 的临时 Redis Stream 设 TTL 和 MAXLEN。
+- 每个 Turn 的临时 Redis Stream 设 TTL 和 MAXLEN。
 - Agent Runner 可以合并过细的 token delta，再按短时间窗口或大小阈值生成合法 `chat.completion.chunk` 写入 Redis，避免“一 token 一事件”。
 - SSE 连接数应纳入部署容量估算。
 - 对话消息按游标分页，不一次加载全部历史。
@@ -1089,7 +1147,7 @@ Phase 1：
 - Conversation CRUD 和游标分页。
 - 所有 ORM 模型都包含公共 `status`、`created_at` 和 `updated_at` 字段。
 - Repository 默认排除 `status=deleted` 的记录。
-- 删除 Conversation 会在同一事务中软删除其 Message，并刷新 `updated_at`。
+- 删除 Conversation 会在同一事务中软删除其 Turn 和 Message，并刷新 `updated_at`。
 - 其他用户访问资源返回 `404`。
 - `client_message_id` 幂等。
 - Conversation 行锁与 `agent_status` 对并发 Agent Loop 的约束。
@@ -1119,7 +1177,7 @@ Phase 1：
 - 使用 `after` 重连只获取后续事件。
 - 重复事件不会造成 assistant/tool Message 或 Tool 展示状态重复。
 - 每个完整的中间 assistant/tool Message 都在下一次模型调用前可从 PostgreSQL 读取。
-- Agent 成功后最终 assistant Message 和 Conversation `idle` 状态原子持久化。
+- Agent 成功后先持久化最终 assistant Message 并发布 `agent.loop.completed` 与 `[DONE]`，随后由 `complete_turn` 原子持久化 Turn `completed` 状态和 Conversation `idle` 状态。
 - Agent 致命异常后的 `agent.loop.failed` 和 Conversation `failed` 状态；此前完整 Message 保留，当前未完成 assistant delta 不持久化。
 - Agent Loop 进入终态前，会为所有已持久化 Tool Call 形成唯一 Tool Message；致命错误使用脱敏的终止 Tool Message 补齐。
 - Fake Streaming `BaseChatModel` + Fake LangChain Tool 覆盖至少两次模型调用、一次 Tool 执行和一次私有 continuation state 回传，不访问真实外部 API。
@@ -1198,12 +1256,12 @@ PostgreSQL Enum、JSONB、约束、行锁和并发必须在真实 PostgreSQL 上
 - 一个 Agent Loop 支持至少两次模型调用和一次 Tool Call。
 - Agent 由 FastAPI 进程内后台协程运行，不存在 Worker。
 - FastAPI 以单实例、单 Uvicorn worker 运行。
-- 不存在独立的执行表、执行 API 或前端执行模型。
+- 以 `turns` 作为单次 Agent Loop 的权威执行记录表与只读 Turn API（`GET /api/v1/conversations/{conversation_id}/turns`），不额外引入独立的步骤/事件执行表。
 - SSE 事件来自 Redis Stream，而不是直接绑在 LLM HTTP 响应上。
 - AI Message SSE `data` 使用标准 `chat.completion.chunk`，Tool 和 Agent Loop 生命周期使用 `agent.*` 事件。
 - 流式增量不作为 Message 写入 PostgreSQL；每个完整 assistant/tool Message 按 `sequence_no` 持久化。
 - 刷新页面后可以从最后事件 ID 继续接收。
-- 最终 assistant Message 和 Conversation 的 `agent_status` 原子进入 PostgreSQL；致命失败时保留此前完成的 assistant/tool Message。
+- 最终 assistant Message 在发布终态事件前进入 PostgreSQL，随后 `complete_turn` 将 Turn `completed` 与 Conversation `idle` 原子持久化；致命失败时保留此前完成的 assistant/tool Message。
 - 不同用户的数据访问被隔离。
 - 生产镜像包含 SPA，`/` 可直接打开应用。
 - 所有 API 位于 `/api/*`。

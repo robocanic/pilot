@@ -54,7 +54,9 @@ async def test_live_docs_and_openapi_routes_are_available(settings: Settings) ->
     assert docs_response.status_code == 200
     assert "text/html" in docs_response.headers["content-type"]
     assert openapi_response.status_code == 200
-    assert "/api/v1/health/live" in openapi_response.json()["paths"]
+    openapi_paths = openapi_response.json()["paths"]
+    assert "/api/v1/health/live" in openapi_paths
+    assert "/api/v1/conversations/{conversation_id}/turns" in openapi_paths
 
 
 @pytest.mark.plan01

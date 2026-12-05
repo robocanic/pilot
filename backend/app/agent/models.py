@@ -33,10 +33,32 @@ class AgentStatus(StrEnum):
     FAILED = "failed"
 
 
+class TurnStatus(StrEnum):
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class TurnUsage(FrozenModel):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+
+    def add(self, other: "TurnUsage | None") -> "TurnUsage":
+        if other is None:
+            return self
+        return TurnUsage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            total_tokens=self.total_tokens + other.total_tokens,
+        )
+
+
 class AgentExecutionContext(FrozenModel):
     user_id: int = Field(gt=0)
     conversation_id: int = Field(gt=0)
     request_message_id: int = Field(gt=0)
+    turn_id: int = Field(gt=0)
 
 
 class ProviderState(RootModel[dict[str, JsonValue]]):
@@ -64,6 +86,7 @@ class PersistedMessage(FrozenModel):
     tool_calls: tuple[PersistedToolCall, ...] | None = None
     tool_call_id: str | None = None
     request_message_id: int | None = Field(default=None, gt=0)
+    turn_id: int | None = Field(default=None, gt=0)
     provider_state: ProviderState | None = None
 
     @model_validator(mode="after")
@@ -77,6 +100,7 @@ class PersistedMessage(FrozenModel):
                     self.tool_calls,
                     self.tool_call_id,
                     self.request_message_id,
+                    self.turn_id,
                     self.provider_state,
                 )
             ):
@@ -84,6 +108,8 @@ class PersistedMessage(FrozenModel):
         elif self.role is MessageRole.ASSISTANT:
             if self.request_message_id is None:
                 raise ValueError("assistant messages require request_message_id")
+            if self.turn_id is None:
+                raise ValueError("assistant messages require turn_id")
             if self.content is None and not self.tool_calls:
                 raise ValueError("assistant messages require content or tool_calls")
             if self.tool_call_id is not None:
@@ -93,8 +119,11 @@ class PersistedMessage(FrozenModel):
                 self.content is None
                 or self.tool_call_id is None
                 or self.request_message_id is None
+                or self.turn_id is None
             ):
-                raise ValueError("tool messages require content, tool_call_id, and request_message_id")
+                raise ValueError(
+                    "tool messages require content, tool_call_id, request_message_id, and turn_id"
+                )
             if self.tool_calls is not None or self.provider_state is not None:
                 raise ValueError("tool messages cannot have tool_calls or provider_state")
         return self
@@ -108,6 +137,7 @@ class ProviderConfig(FrozenModel):
     api_key: SecretStr
     request_timeout_seconds: float = Field(gt=0)
     max_retries: int = Field(ge=0)
+    stream_usage: bool = False
 
 
 class ToolInvocation(FrozenModel):
@@ -134,6 +164,7 @@ class InternalMessagePersisted(FrozenModel):
     type: Literal["message.persisted"] = "message.persisted"
     message: PersistedMessage
     completion_id: str | None = None
+    usage: TurnUsage | None = None
 
 
 class InternalToolStarted(FrozenModel):
@@ -200,4 +231,5 @@ class ConversationStreamState(FrozenModel):
     user_id: int = Field(gt=0)
     conversation_id: int = Field(gt=0)
     request_message_id: int | None = Field(default=None, gt=0)
+    turn_id: int | None = Field(default=None, gt=0)
     agent_status: AgentStatus

@@ -8,6 +8,7 @@ import {
   useConversationStreamStore,
   useMessageStore,
   useSessionStore,
+  useTurnStore,
 } from "@/stores";
 
 import { createFakeStoreHarness, MemorySnapshotStorage } from "../streaming/fakes";
@@ -58,6 +59,11 @@ describe("global authentication lifecycle", () => {
       },
     ];
     useMessageStore().byConversation = { "1": [] };
+    useTurnStore().updateUsage("1", "10", {
+      input_tokens: 10,
+      output_tokens: 5,
+      total_tokens: 15,
+    });
     const stop = vi.spyOn(useConversationStreamStore(), "stop");
     const replace = vi.spyOn(router, "replace");
     const lifecycle = createAuthLifecycle(router, { snapshots });
@@ -72,6 +78,7 @@ describe("global authentication lifecycle", () => {
     expect(session.status).toBe("anonymous");
     expect(useConversationStore().items).toEqual([]);
     expect(useMessageStore().byConversation).toEqual({});
+    expect(useTurnStore().totalUsageForConversation("1")).toBeNull();
     expect(storage.values.has("pilot:stream:v1:42:1")).toBe(false);
     expect(storage.values.has("pilot:stream:v1:42:2")).toBe(false);
     expect(storage.values.get("pilot:stream:v1:99:1")).toBe("other user");

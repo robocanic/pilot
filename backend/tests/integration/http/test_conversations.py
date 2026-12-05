@@ -6,24 +6,28 @@ import base64
 import hashlib
 import json
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
-from backend.app.agent import AgentStatus
+from backend.app.agent import AgentStatus, TurnUsage
 from backend.app.db import (
     AsyncSessionFactory,
     Conversation,
     ConversationRepository,
+    CreateAssistantMessage,
     CreateConversation,
+    CreateTurn,
     CreateUserMessage,
     Message,
     MessageRepository,
     RecordStatus,
+    TurnRepository,
     UserRepository,
     session_scope,
 )
 from backend.tests.support.users import ensure_test_user
-from httpx import AsyncClient
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
 
 pytestmark = pytest.mark.asyncio
@@ -257,3 +261,150 @@ async def test_conversation_cursor_is_stable_when_timestamps_match(
             break
 
     assert seen == list(reversed(ids))
+
+
+async def test_list_conversation_turns_enforces_isolation_and_aggregates_total_usage(
+    http_client: AsyncClient,
+    http_app: FastAPI,
+    http_session_factory: AsyncSessionFactory,
+) -> None:
+    created = await http_client.post("/api/v1/conversations", json={"title": "Turns"})
+    assert created.status_code == 201
+    conv_id = int(created.json()["id"])
+
+    empty = await http_client.get(f"/api/v1/conversations/{conv_id}/turns")
+    assert empty.status_code == 200
+    assert empty.json() == {"items": [], "total_usage": None}
+
+    async with session_scope(http_session_factory) as session:
+        messages = MessageRepository(session)
+        turns = TurnRepository(session)
+        u1 = await messages.create_user(
+            1,
+            conv_id,
+            CreateUserMessage(sequence_no=1, content="q1", client_message_id=uuid4()),
+        )
+        t1 = await turns.create_running(
+            1,
+            conv_id,
+            CreateTurn(
+                turn_no=1,
+                parent_turn_id=None,
+                request_message_id=u1.id,
+                attempt_no=1,
+                is_active=True,
+                provider="openai_chat_completions",
+                model="test-model",
+            ),
+        )
+        # Running turn with no usage yet must produce total_usage=None (never {0,0,0})
+
+    no_usage_resp = await http_client.get(f"/api/v1/conversations/{conv_id}/turns")
+    assert no_usage_resp.status_code == 200
+    assert len(no_usage_resp.json()["items"]) == 1
+    assert no_usage_resp.json()["items"][0]["usage"] is None
+    assert no_usage_resp.json()["total_usage"] is None
+
+    async with session_scope(http_session_factory) as session:
+        messages = MessageRepository(session)
+        turns = TurnRepository(session)
+        a1 = await messages.create_assistant(
+            1,
+            conv_id,
+            CreateAssistantMessage(
+                sequence_no=2,
+                request_message_id=u1.id,
+                turn_id=t1.id,
+                content="a1",
+            ),
+        )
+        await turns.record_model_step(
+            1,
+            conv_id,
+            t1.id,
+            first_token_at=None,
+            step_usage=TurnUsage(input_tokens=10, output_tokens=4, total_tokens=14),
+        )
+        await turns.mark_completed(
+            1,
+            conv_id,
+            t1.id,
+            final_message_id=a1.id,
+            first_token_at=None,
+        )
+        u2 = await messages.create_user(
+            1,
+            conv_id,
+            CreateUserMessage(sequence_no=3, content="q2", client_message_id=uuid4()),
+        )
+        t2 = await turns.create_running(
+            1,
+            conv_id,
+            CreateTurn(
+                turn_no=2,
+                parent_turn_id=t1.id,
+                request_message_id=u2.id,
+                attempt_no=1,
+                is_active=True,
+                provider="openai_chat_completions",
+                model="test-model",
+            ),
+        )
+        a2 = await messages.create_assistant(
+            1,
+            conv_id,
+            CreateAssistantMessage(
+                sequence_no=4,
+                request_message_id=u2.id,
+                turn_id=t2.id,
+                content="a2",
+            ),
+        )
+        await turns.record_model_step(
+            1,
+            conv_id,
+            t2.id,
+            first_token_at=None,
+            step_usage=TurnUsage(input_tokens=20, output_tokens=8, total_tokens=28),
+        )
+        await turns.mark_completed(
+            1,
+            conv_id,
+            t2.id,
+            final_message_id=a2.id,
+            first_token_at=None,
+        )
+
+    resp = await http_client.get(f"/api/v1/conversations/{conv_id}/turns")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["items"]) == 2
+    assert [item["turn_no"] for item in body["items"]] == ["1", "2"]
+    assert body["items"][0]["parent_turn_id"] is None
+    assert body["items"][1]["parent_turn_id"] == body["items"][0]["id"]
+    assert body["items"][0]["final_message_id"] == str(a1.id)
+    assert body["items"][1]["final_message_id"] == str(a2.id)
+    assert body["total_usage"] == {
+        "input_tokens": 30,
+        "output_tokens": 12,
+        "total_tokens": 42,
+    }
+
+    async with AsyncClient(
+        transport=ASGITransport(app=http_app),
+        base_url="http://testserver",
+        headers={"Origin": "http://127.0.0.1:8000"},
+    ) as other_client:
+        registered = await other_client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "other-turns@example.com",
+                "display_name": "Other Turns User",
+                "password": "correct horse battery staple",
+            },
+        )
+        assert registered.status_code == 201
+        hidden = await other_client.get(f"/api/v1/conversations/{conv_id}/turns")
+        missing = await other_client.get("/api/v1/conversations/999999/turns")
+        assert hidden.status_code == missing.status_code == 404
+        assert hidden.json()["error"]["code"] == missing.json()["error"]["code"]

@@ -72,7 +72,7 @@ def http_session_factory(http_engine: AsyncEngine) -> AsyncSessionFactory:
 async def clean_http_tables(http_engine: AsyncEngine) -> AsyncIterator[None]:
     async with http_engine.begin() as connection:
         await connection.execute(
-            text("TRUNCATE TABLE messages, conversations, users RESTART IDENTITY CASCADE")
+            text("TRUNCATE TABLE turns, messages, conversations, users RESTART IDENTITY CASCADE")
         )
     yield
 

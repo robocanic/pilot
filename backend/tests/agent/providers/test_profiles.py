@@ -7,6 +7,7 @@ from backend.app.agent.providers import (
     create_provider_registry,
     get_profile_capabilities,
     list_profile_capabilities,
+    resolve_stream_usage,
 )
 
 
@@ -34,6 +35,26 @@ def test_all_profiles_have_explicit_conservative_capabilities() -> None:
     assert "strict" in get_profile_capabilities(
         CompatibilityProfile.CUSTOM
     ).unsupported_optional_parameters
+    assert get_profile_capabilities(CompatibilityProfile.OPENAI).supports_stream_usage is True
+    assert get_profile_capabilities(CompatibilityProfile.DEEPSEEK).supports_stream_usage is True
+    assert get_profile_capabilities(CompatibilityProfile.QWEN).supports_stream_usage is True
+    assert get_profile_capabilities(CompatibilityProfile.CUSTOM).supports_stream_usage is False
+
+
+def test_resolve_stream_usage_respects_profile_defaults_and_overrides() -> None:
+    assert resolve_stream_usage(CompatibilityProfile.OPENAI, None) is True
+    assert resolve_stream_usage(CompatibilityProfile.DEEPSEEK, None) is True
+    assert resolve_stream_usage(CompatibilityProfile.QWEN, None) is True
+    assert resolve_stream_usage(CompatibilityProfile.CUSTOM, None) is False
+    assert resolve_stream_usage(CompatibilityProfile.CUSTOM, True) is True
+    assert resolve_stream_usage(CompatibilityProfile.OPENAI, False) is False
+
+
+def test_resolve_stream_usage_rejects_unknown_profile() -> None:
+    with pytest.raises(ProviderConfigurationError) as caught:
+        resolve_stream_usage("unknown", True)  # type: ignore[arg-type]
+
+    assert caught.value.code == "unknown_compatibility_profile"
 
 
 @pytest.mark.parametrize(

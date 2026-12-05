@@ -251,6 +251,7 @@ class LLMSettings(_SettingsGroup):
     compatibility_profile: CompatibilityProfile
     model: str = Field(min_length=1, max_length=200)
     connection: LLMConnectionSettings
+    stream_usage: bool | None = None
 
 
 class AgentLoopSettings(_SettingsGroup):

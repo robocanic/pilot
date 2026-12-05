@@ -30,6 +30,7 @@ import {
   reduceStreamEvent,
   type StreamEffect,
 } from "./stream-reducer";
+import { useTurnStore } from "./turns";
 
 export type ConnectionState =
   | "disconnected"
@@ -100,7 +101,9 @@ export const useConversationStreamStore = defineStore("conversationStream", {
       });
       const messages = useMessageStore();
       const conversations = useConversationStore();
+      const turns = useTurnStore();
       messages.acceptUserMessage(result.user_message);
+      turns.upsertTurn(result.turn);
       conversations.current = result.conversation;
       conversations.upsert(result.conversation);
       this.start(
@@ -109,6 +112,7 @@ export const useConversationStreamStore = defineStore("conversationStream", {
         result.user_message.id,
         result.conversation.events_url,
         runtime,
+        result.turn.id,
       );
     },
     start(
@@ -117,6 +121,7 @@ export const useConversationStreamStore = defineStore("conversationStream", {
       requestMessageId: EntityId,
       eventsUrl: string,
       runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
+      turnId: EntityId | null = null,
     ): void {
       this.stop();
       runtime.snapshots.clear(userId, conversationId);
@@ -125,6 +130,7 @@ export const useConversationStreamStore = defineStore("conversationStream", {
         conversationId,
         requestMessageId,
         INITIAL_REDIS_STREAM_ID,
+        turnId,
       );
       runtime.snapshots.save(userId, this.stream);
       this.open(eventsUrl, runtime);
@@ -135,16 +141,25 @@ export const useConversationStreamStore = defineStore("conversationStream", {
       requestMessageId: EntityId,
       eventsUrl: string,
       runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
+      turnId: EntityId | null = null,
     ): void {
       this.stop();
       this.activeUserId = userId;
       this.stream =
-        runtime.snapshots.restore(userId, conversationId, requestMessageId) ??
+        runtime.snapshots.restore(userId, conversationId, requestMessageId, turnId) ??
         createConversationStreamState(
           conversationId,
           requestMessageId,
           INITIAL_REDIS_STREAM_ID,
+          turnId,
         );
+      if (this.stream.usage !== null) {
+        useTurnStore().updateUsage(
+          this.stream.conversationId,
+          this.stream.requestMessageId,
+          this.stream.usage,
+        );
+      }
       this.open(eventsUrl, runtime);
     },
     open(
@@ -186,11 +201,19 @@ export const useConversationStreamStore = defineStore("conversationStream", {
         return;
       }
       try {
+        const previousUsage = this.stream.usage;
         const reduction = reduceStreamEvent(this.stream, parseIncomingSseEvent(incoming));
         if (!reduction.changed) {
           return;
         }
         this.stream = reduction.state;
+        if (this.stream.usage !== null && this.stream.usage !== previousUsage) {
+          useTurnStore().updateUsage(
+            this.stream.conversationId,
+            this.stream.requestMessageId,
+            this.stream.usage,
+          );
+        }
         const clearsSnapshot = reduction.effects.some(
           (effect) => effect.type === "clear_snapshot",
         );
@@ -211,20 +234,24 @@ export const useConversationStreamStore = defineStore("conversationStream", {
       if (this.stream === null) {
         return;
       }
+      const conversationId = this.stream.conversationId;
       const messages = useMessageStore();
       const conversations = useConversationStore();
+      let shouldReloadMessages = false;
+      let shouldReloadConversation = false;
+      let shouldReloadTurns = false;
       for (const effect of effects) {
         switch (effect.type) {
           case "persist_message":
             messages.acceptPersistedMessage(effect.message);
             break;
           case "reload_messages":
-            void messages.loadAll(this.stream.conversationId, runtime.api).catch(
-              (error: unknown) => {
-                this.transportError =
-                  error instanceof Error ? error.message : "Unable to reload messages.";
-              },
-            );
+            shouldReloadMessages = true;
+            shouldReloadTurns = true;
+            break;
+          case "reload_conversation":
+            shouldReloadConversation = true;
+            shouldReloadTurns = true;
             break;
           case "close_stream":
             this.closeSubscription();
@@ -236,6 +263,11 @@ export const useConversationStreamStore = defineStore("conversationStream", {
             break;
         }
       }
+      this.syncAfterResetOrCompletion(conversationId, runtime, {
+        messages: shouldReloadMessages,
+        conversation: shouldReloadConversation,
+        turns: shouldReloadTurns,
+      });
     },
     handleCorruptEvent(
       error: unknown,
@@ -244,6 +276,7 @@ export const useConversationStreamStore = defineStore("conversationStream", {
       if (this.stream === null || this.activeUserId === null) {
         return;
       }
+      const conversationId = this.stream.conversationId;
       const message =
         error instanceof ValidationError
           ? error.message
@@ -256,11 +289,49 @@ export const useConversationStreamStore = defineStore("conversationStream", {
         tools: [],
       };
       this.transportError = message;
-      runtime.snapshots.clear(this.activeUserId, this.stream.conversationId);
+      runtime.snapshots.clear(this.activeUserId, conversationId);
       this.closeSubscription();
-      void useMessageStore()
-        .loadAll(this.stream.conversationId, runtime.api)
-        .catch(() => undefined);
+      this.syncAfterResetOrCompletion(conversationId, runtime, {
+        messages: true,
+        conversation: true,
+        turns: true,
+      });
+    },
+    syncAfterResetOrCompletion(
+      conversationId: EntityId,
+      runtime: ConversationStreamRuntime,
+      options: Readonly<{
+        messages: boolean;
+        conversation: boolean;
+        turns: boolean;
+      }>,
+    ): void {
+      if (options.messages) {
+        void useMessageStore()
+          .loadAll(conversationId, runtime.api)
+          .catch((error: unknown) => {
+            this.transportError =
+              error instanceof Error ? error.message : "Unable to reload messages.";
+          });
+      }
+      if (options.conversation) {
+        void useConversationStore()
+          .refresh(conversationId, runtime.api)
+          .catch((error: unknown) => {
+            this.transportError =
+              error instanceof Error
+                ? error.message
+                : "Unable to reload conversation.";
+          });
+      }
+      if (options.turns) {
+        void useTurnStore()
+          .loadForConversation(conversationId, runtime.api)
+          .catch((error: unknown) => {
+            this.transportError =
+              error instanceof Error ? error.message : "Unable to reload turns.";
+          });
+      }
     },
     closeSubscription(): void {
       this.subscription?.close();

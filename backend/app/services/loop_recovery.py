@@ -2,15 +2,21 @@
 
 from backend.app.agent import (
     AgentExecutionContext,
+    AgentStatus,
     BaseMessagePersistence,
-    MessageRole,
 )
 from backend.app.db import (
     AsyncSessionFactory,
+    ConversationRecord,
     ConversationRepository,
-    MessageRepository,
+    TurnRecord,
+    TurnRepository,
+    UserRepository,
     session_scope,
 )
+
+_RECOVERY_ERROR_CODE = "server_restarted"
+_RECOVERY_ERROR_MESSAGE = "The server restarted before the Agent Loop completed."
 
 
 class LoopRecoveryError(RuntimeError):
@@ -22,7 +28,7 @@ class LoopRecoveryError(RuntimeError):
 
 
 class LoopRecoveryService:
-    """Repair stale running Conversations during lifespan startup."""
+    """Repair stale running Turns and orphan Conversations during lifespan startup."""
 
     def __init__(
         self,
@@ -35,72 +41,71 @@ class LoopRecoveryService:
     async def recover_user(self, user_id: int) -> int:
         """Fail all stale loops for a user and return the repaired count."""
         async with session_scope(self._session_factory) as session:
-            running = await ConversationRepository(session).list_running_for_recovery(user_id)
-        repaired = 0
-        for conversation in running:
-            request_message_id = await self._latest_request_message_id(
-                user_id,
-                conversation.id,
+            running_turns = await TurnRepository(session).list_running_for_recovery(
+                user_id
             )
-            await self._persistence.fail_and_repair(
-                AgentExecutionContext(
-                    user_id=user_id,
-                    conversation_id=conversation.id,
-                    request_message_id=request_message_id,
-                ),
-                "server_restarted",
-                "The server restarted before the Agent Loop completed.",
-            )
-            repaired += 1
+        repaired = await self._repair_running_turns(running_turns)
+        async with session_scope(self._session_factory) as session:
+            orphan_conversations = await ConversationRepository(
+                session
+            ).list_running_for_recovery(user_id)
+        repaired += await self._repair_orphan_conversations(orphan_conversations)
         return repaired
 
     async def recover_all_users(self) -> int:
         """Repair all users without exposing a cross-tenant HTTP operation."""
         async with session_scope(self._session_factory) as session:
-            running = await ConversationRepository(session).list_all_running_for_recovery()
+            running_turns = await TurnRepository(session).list_all_running_for_recovery()
+        repaired = await self._repair_running_turns(running_turns)
+        async with session_scope(self._session_factory) as session:
+            orphan_conversations = await ConversationRepository(
+                session
+            ).list_all_running_for_recovery()
+        repaired += await self._repair_orphan_conversations(orphan_conversations)
+        return repaired
+
+    async def _repair_running_turns(
+        self,
+        running_turns: tuple[TurnRecord, ...],
+    ) -> int:
         repaired = 0
-        for conversation in running:
-            request_message_id = await self._latest_request_message_id(
-                conversation.user_id,
-                conversation.id,
-            )
+        for turn in running_turns:
             await self._persistence.fail_and_repair(
                 AgentExecutionContext(
-                    user_id=conversation.user_id,
-                    conversation_id=conversation.id,
-                    request_message_id=request_message_id,
+                    user_id=turn.user_id,
+                    conversation_id=turn.conversation_id,
+                    request_message_id=turn.request_message_id,
+                    turn_id=turn.id,
                 ),
-                "server_restarted",
-                "The server restarted before the Agent Loop completed.",
+                _RECOVERY_ERROR_CODE,
+                _RECOVERY_ERROR_MESSAGE,
             )
             repaired += 1
         return repaired
 
-    async def _latest_request_message_id(
+    async def _repair_orphan_conversations(
         self,
-        user_id: int,
-        conversation_id: int,
+        orphan_conversations: tuple[ConversationRecord, ...],
     ) -> int:
-        async with session_scope(self._session_factory) as session:
-            repository = MessageRepository(session)
-            cursor: int | None = None
-            latest_user_id: int | None = None
-            while True:
-                page = await repository.list_normal_for_conversation(
-                    user_id,
-                    conversation_id,
-                    sequence_cursor=cursor,
-                    limit=1_000,
+        repaired = 0
+        for conversation in orphan_conversations:
+            async with session_scope(self._session_factory) as session:
+                users = UserRepository(session)
+                conversations = ConversationRepository(session)
+                if await users.lock_normal_by_id(conversation.user_id) is None:
+                    continue
+                locked = await conversations.lock_normal_for_user(
+                    conversation.user_id,
+                    conversation.id,
                 )
-                for message in page:
-                    if message.role is MessageRole.USER:
-                        latest_user_id = message.id
-                if len(page) < 1_000:
-                    break
-                cursor = page[-1].sequence_no
-        if latest_user_id is None:
-            raise LoopRecoveryError(
-                "recovery_request_message_missing",
-                "A stale Agent Loop has no triggering user message.",
-            )
-        return latest_user_id
+                if locked is None or locked.agent_status is not AgentStatus.RUNNING:
+                    continue
+                updated = await conversations.mark_failed(
+                    conversation.user_id,
+                    conversation.id,
+                    error_code=_RECOVERY_ERROR_CODE,
+                    error_message=_RECOVERY_ERROR_MESSAGE,
+                )
+                if updated is not None:
+                    repaired += 1
+        return repaired

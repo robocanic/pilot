@@ -13,6 +13,7 @@ RESERVED_CONTEXT_FIELDS = frozenset(
         "user_id",
         "conversation_id",
         "request_message_id",
+        "turn_id",
     }
 )
 

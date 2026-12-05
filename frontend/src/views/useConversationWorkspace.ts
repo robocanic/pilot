@@ -15,12 +15,19 @@ import {
   useConversationStreamStore,
   useMessageStore,
   useSessionStore,
+  useTurnStore,
 } from "@/stores";
-import type { ConversationResponse, ConversationSummary, EntityId } from "@/types";
+import type {
+  ConversationResponse,
+  ConversationSummary,
+  EntityId,
+  TurnUsage,
+} from "@/types";
 
 export type WorkspaceStatus = Readonly<{
-  kind: "running" | "reconnecting" | "failed" | "error";
+  kind: "running" | "reconnecting" | "recovery" | "failed" | "error";
   message: string;
+  actionLabel?: string;
 }>;
 
 export type ConversationWorkspace = Readonly<{
@@ -30,6 +37,8 @@ export type ConversationWorkspace = Readonly<{
   activeRequestMessageId: ComputedRef<EntityId | null>;
   streamingMessages: ComputedRef<readonly StreamingAssistant[]>;
   tools: ComputedRef<readonly ToolDisplay[]>;
+  turnUsageByRequestId: ComputedRef<Readonly<Record<EntityId, TurnUsage>>>;
+  conversationTokenUsage: ComputedRef<TurnUsage | null>;
   loadingConversations: ComputedRef<boolean>;
   loadingMessages: ComputedRef<boolean>;
   hasMoreConversations: ComputedRef<boolean>;
@@ -46,6 +55,7 @@ export type ConversationWorkspace = Readonly<{
   removeConversation: (conversationId: EntityId) => Promise<void>;
   loadMore: () => Promise<void>;
   sendMessage: (content: string) => Promise<void>;
+  recoverStream: () => Promise<void>;
   disconnect: () => void;
 }>;
 
@@ -56,6 +66,7 @@ export function useConversationWorkspace(
   const session = useSessionStore();
   const conversations = useConversationStore();
   const messageStore = useMessageStore();
+  const turns = useTurnStore();
   const stream = useConversationStreamStore();
   const streaming = useConversationStreaming();
   const actionError = ref<string | null>(null);
@@ -68,6 +79,12 @@ export function useConversationWorkspace(
     () => stream.stream?.streamingMessages ?? [],
   );
   const tools = computed(() => stream.stream?.tools ?? []);
+  const turnUsageByRequestId = computed<Readonly<Record<EntityId, TurnUsage>>>(() =>
+    currentId.value === null ? {} : turns.usageByRequestMessageId(currentId.value),
+  );
+  const conversationTokenUsage = computed<TurnUsage | null>(() =>
+    currentId.value === null ? null : turns.totalUsageForConversation(currentId.value),
+  );
   const loadingMessages = computed(() => {
     const id = currentId.value;
     return id !== null && messageStore.loadingConversationIds.includes(id);
@@ -98,12 +115,27 @@ export function useConversationWorkspace(
       stream.stream?.phase === "failed" ||
       conversations.current?.agent_status === "failed"
     ) {
+      const message =
+        conversations.current?.agent_status === "failed"
+          ? conversations.current.last_error?.message ??
+            stream.stream?.error?.message ??
+            "上一次回复未能完成，你可以重新发送消息。"
+          : stream.stream?.error?.message ??
+            conversations.current?.last_error?.message ??
+            "上一次回复未能完成，你可以重新发送消息。";
       return {
         kind: "failed",
-        message:
-          stream.stream?.error?.message ??
-          conversations.current?.last_error?.message ??
-          "上一次回复未能完成，你可以重新发送消息。",
+        message,
+      };
+    }
+    if (
+      stream.stream?.phase === "reset" &&
+      conversations.current?.agent_status === "running"
+    ) {
+      return {
+        kind: "recovery",
+        message: "实时流已中断，回复可能仍在后台进行。点击重新连接以同步最新状态。",
+        actionLabel: "重新连接流",
       };
     }
     if (stream.isRunning || conversations.current?.agent_status === "running") {
@@ -244,6 +276,14 @@ export function useConversationWorkspace(
     }
   }
 
+  async function recoverStream(): Promise<void> {
+    const id = currentId.value;
+    if (id === null) {
+      return;
+    }
+    await openConversation(id);
+  }
+
   function invalidateNavigation(): void {
     latestNavigationToken += 1;
     streaming.disconnect();
@@ -258,6 +298,8 @@ export function useConversationWorkspace(
     ),
     streamingMessages,
     tools,
+    turnUsageByRequestId,
+    conversationTokenUsage,
     loadingConversations: computed(() => conversations.loading),
     loadingMessages,
     hasMoreConversations: computed(() => conversations.nextCursor !== null),
@@ -274,6 +316,7 @@ export function useConversationWorkspace(
     removeConversation,
     loadMore,
     sendMessage,
+    recoverStream,
     disconnect: invalidateNavigation,
   };
 }

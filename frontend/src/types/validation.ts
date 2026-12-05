@@ -48,6 +48,13 @@ export function readNullableString(value: unknown, path: string): string | null 
   return value === null ? null : readString(value, path);
 }
 
+export function readBoolean(value: unknown, path: string): boolean {
+  if (typeof value !== "boolean") {
+    throw new ValidationError(`${path} must be a boolean`);
+  }
+  return value;
+}
+
 export function readInteger(value: unknown, path: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) {
     throw new ValidationError(`${path} must be a safe integer`);

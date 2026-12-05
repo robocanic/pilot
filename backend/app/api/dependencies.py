@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
@@ -10,15 +9,14 @@ from typing import cast, override
 from uuid import uuid4
 
 from backend.app.agent import (
+    AgentExecutionContext,
     AgentStatus,
     BaseAgentEventSink,
+    BaseAgentEventSinkFactory,
     BaseAgentLoopLauncher,
     BaseCompletionIdFactory,
     BaseConversationStreamAccess,
     ConversationStreamState,
-    MessageRole,
-    OutboundAgentEvent,
-    OutboundStreamEvent,
 )
 from backend.app.api.security import (
     mark_clear_session_cookie,
@@ -31,13 +29,9 @@ from backend.app.common.config import Settings
 from backend.app.common.errors import AppError
 from backend.app.db import (
     AsyncSessionFactory,
-    ConversationRepository,
-    Message,
-    RecordStatus,
     UserRecord,
     session_scope,
 )
-from backend.app.schemas import AgentEventType
 from backend.app.services.authentication import (
     AuthenticatedSession,
     AuthenticationRequired,
@@ -45,13 +39,10 @@ from backend.app.services.authentication import (
 )
 from backend.app.services.conversations import ConversationService
 from backend.app.services.message_submission import MessageSubmissionService
-from backend.app.services.streaming import (
-    ConversationEventStore,
-    RedisAgentEventSink,
-)
+from backend.app.services.streaming import RedisAgentEventSink
 from fastapi import FastAPI, Request
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import text
 
 CurrentUserIdDependency = Callable[[Request], Awaitable[int]]
 CurrentSessionDependency = Callable[[Request], Awaitable[AuthenticatedSession | int]]
@@ -169,6 +160,8 @@ def get_message_submission_service(request: Request) -> MessageSubmissionService
         launcher,
         max_active_loops_per_user=settings.agent.loop.max_active_loops_per_user,
         max_message_length=settings.agent.messages.max_message_length,
+        provider_name=settings.llm.provider.value,
+        model_name=settings.llm.model,
     )
 
 
@@ -193,28 +186,47 @@ class RepositoryConversationStreamAccess(BaseConversationStreamAccess):
         conversation_id: int,
     ) -> ConversationStreamState | None:
         async with session_scope(self._session_factory) as session:
-            conversation = await ConversationRepository(session).get_normal_for_user(
-                user_id,
-                conversation_id,
+            result = await session.execute(
+                text(
+                    """
+                    SELECT
+                        c.agent_status,
+                        t.id AS turn_id,
+                        t.request_message_id
+                    FROM conversations AS c
+                    LEFT JOIN LATERAL (
+                        SELECT id, request_message_id
+                        FROM turns
+                        WHERE user_id = :user_id
+                            AND conversation_id = c.id
+                            AND status = 'normal'
+                            AND is_active = TRUE
+                        ORDER BY turn_no DESC, id DESC
+                        LIMIT 1
+                    ) AS t ON TRUE
+                    WHERE c.id = :conversation_id
+                        AND c.user_id = :user_id
+                        AND c.status = 'normal'
+                    """
+                ),
+                {
+                    "user_id": user_id,
+                    "conversation_id": conversation_id,
+                },
             )
-            if conversation is None:
+            row = result.mappings().one_or_none()
+            if row is None:
                 return None
-            request_message_id = await session.scalar(
-                select(Message.id)
-                .where(
-                    Message.user_id == user_id,
-                    Message.conversation_id == conversation_id,
-                    Message.role == MessageRole.USER,
-                    Message.status == RecordStatus.NORMAL,
-                )
-                .order_by(Message.sequence_no.desc())
-                .limit(1)
-            )
+            turn_id = row["turn_id"]
+            request_message_id = row["request_message_id"]
             return ConversationStreamState(
                 user_id=user_id,
                 conversation_id=conversation_id,
-                request_message_id=request_message_id,
-                agent_status=AgentStatus(conversation.agent_status),
+                request_message_id=(
+                    int(request_message_id) if request_message_id is not None else None
+                ),
+                turn_id=int(turn_id) if turn_id is not None else None,
+                agent_status=AgentStatus(str(row["agent_status"])),
             )
 
 
@@ -226,8 +238,8 @@ class UUIDCompletionIdFactory(BaseCompletionIdFactory):
         return f"chatcmpl_agent_{uuid4().hex}"
 
 
-class TaskScopedRedisAgentEventSink(BaseAgentEventSink):
-    """Route each Agent task to exactly one conversation-scoped Redis sink."""
+class RedisAgentEventSinkFactory(BaseAgentEventSinkFactory):
+    """Create one turn-scoped Redis event sink per Agent execution context."""
 
     def __init__(
         self,
@@ -236,67 +248,23 @@ class TaskScopedRedisAgentEventSink(BaseAgentEventSink):
         event_ttl_seconds: int,
         stream_maxlen: int,
     ) -> None:
+        if event_ttl_seconds <= 0:
+            raise ValueError("event_ttl_seconds must be positive")
+        if stream_maxlen <= 0:
+            raise ValueError("stream_maxlen must be positive")
         self._redis = redis
         self._event_ttl_seconds = event_ttl_seconds
         self._stream_maxlen = stream_maxlen
-        self._bindings: dict[asyncio.Task[object], _TaskSinkBinding] = {}
 
     @override
-    async def append(self, event: OutboundStreamEvent) -> str:
-        task = cast(asyncio.Task[object] | None, asyncio.current_task())
-        if task is None:
-            raise RuntimeError("Agent events require an owning asyncio Task")
-        binding = self._bindings.get(task)
-        if binding is None:
-            conversation_id = _started_conversation_id(event)
-            await ConversationEventStore(
-                self._redis,
-                conversation_id=conversation_id,
-                event_ttl_seconds=self._event_ttl_seconds,
-            ).clear()
-            binding = _TaskSinkBinding(
-                conversation_id=conversation_id,
-                sink=RedisAgentEventSink(
-                    self._redis,
-                    conversation_id=conversation_id,
-                    event_ttl_seconds=self._event_ttl_seconds,
-                    stream_maxlen=self._stream_maxlen,
-                ),
-            )
-            self._bindings[task] = binding
-            task.add_done_callback(self._release_task)
-        _validate_bound_conversation(event, binding.conversation_id)
-        return await binding.sink.append(event)
-
-    def _release_task(self, task: asyncio.Task[object]) -> None:
-        self._bindings.pop(task, None)
-
-
-class _TaskSinkBinding:
-    def __init__(
+    def for_context(
         self,
-        *,
-        conversation_id: int,
-        sink: RedisAgentEventSink,
-    ) -> None:
-        self.conversation_id = conversation_id
-        self.sink = sink
-
-
-def _started_conversation_id(event: OutboundStreamEvent) -> int:
-    value = event.root
-    if (
-        not isinstance(value, OutboundAgentEvent)
-        or value.data.type is not AgentEventType.LOOP_STARTED
-    ):
-        raise RuntimeError("The first Agent event must be agent.loop.started")
-    return int(value.data.conversation_id)
-
-
-def _validate_bound_conversation(
-    event: OutboundStreamEvent,
-    conversation_id: int,
-) -> None:
-    value = event.root
-    if isinstance(value, OutboundAgentEvent) and int(value.data.conversation_id) != conversation_id:
-        raise RuntimeError("An Agent task cannot write another conversation stream")
+        context: AgentExecutionContext,
+    ) -> BaseAgentEventSink:
+        return RedisAgentEventSink(
+            self._redis,
+            conversation_id=context.conversation_id,
+            turn_id=context.turn_id,
+            event_ttl_seconds=self._event_ttl_seconds,
+            stream_maxlen=self._stream_maxlen,
+        )

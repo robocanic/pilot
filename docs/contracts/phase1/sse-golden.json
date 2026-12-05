@@ -44,17 +44,24 @@
     "schema_version": 1,
     "conversation_id": "123",
     "request_message_id": "456",
+    "turn_id": "789",
     "type": "agent.message.persisted",
     "created_at": "2026-07-25T12:00:01Z",
     "data": {
       "message_kind": "assistant",
       "completion_id": "chatcmpl_agent_01",
       "tool_call_id": null,
+      "usage": {
+        "input_tokens": 120,
+        "output_tokens": 45,
+        "total_tokens": 165
+      },
       "message": {
         "id": "457",
         "conversation_id": "123",
         "sequence_no": "2",
         "request_message_id": "456",
+        "turn_id": "789",
         "role": "assistant",
         "content": null,
         "tool_calls": [
@@ -75,17 +82,20 @@
     "schema_version": 1,
     "conversation_id": "123",
     "request_message_id": "456",
+    "turn_id": "789",
     "type": "agent.message.persisted",
     "created_at": "2026-07-25T12:00:02Z",
     "data": {
       "message_kind": "tool",
       "completion_id": null,
       "tool_call_id": "call_slow",
+      "usage": null,
       "message": {
         "id": "458",
         "conversation_id": "123",
         "sequence_no": "3",
         "request_message_id": "456",
+        "turn_id": "789",
         "role": "tool",
         "content": "{\"ok\":true}",
         "tool_calls": null,
@@ -93,10 +103,40 @@
       }
     }
   },
+  "loop_completed": {
+    "schema_version": 1,
+    "conversation_id": "123",
+    "request_message_id": "456",
+    "turn_id": "789",
+    "type": "agent.loop.completed",
+    "created_at": "2026-07-25T12:00:03Z",
+    "data": {
+      "final_message_id": "459",
+      "usage": {
+        "input_tokens": 120,
+        "output_tokens": 45,
+        "total_tokens": 165
+      }
+    }
+  },
+  "loop_failed": {
+    "schema_version": 1,
+    "conversation_id": "123",
+    "request_message_id": "456",
+    "turn_id": "789",
+    "type": "agent.loop.failed",
+    "created_at": "2026-07-25T12:00:03Z",
+    "data": {
+      "code": "agent_execution_failed",
+      "message": "Agent execution failed.",
+      "usage": null
+    }
+  },
   "stream_reset": {
     "schema_version": 1,
     "conversation_id": "123",
     "request_message_id": "456",
+    "turn_id": "789",
     "type": "agent.stream.reset",
     "created_at": "2026-07-25T12:00:03Z",
     "data": {

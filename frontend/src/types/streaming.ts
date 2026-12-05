@@ -2,8 +2,10 @@ import {
   type EntityId,
   type MessageRole,
   parseEntityId,
+  parseNullableTurnUsage,
   parsePublicToolCall,
   type PublicToolCall,
+  type TurnUsage,
   validateMessageRole,
 } from "./api";
 import {
@@ -80,6 +82,7 @@ export type PublicStreamMessage = Readonly<{
   conversation_id: EntityId;
   sequence_no: string;
   request_message_id: EntityId;
+  turn_id: EntityId;
   role: Exclude<MessageRole, "user">;
   content: string | null;
   tool_calls: readonly PublicToolCall[] | null;
@@ -90,6 +93,7 @@ type AgentEnvelopeBase<Type extends AgentEventType, Data> = Readonly<{
   schema_version: 1;
   conversation_id: EntityId;
   request_message_id: EntityId;
+  turn_id: EntityId;
   type: Type;
   created_at: string;
   data: Data;
@@ -100,20 +104,25 @@ export type AgentLoopStarted = AgentEnvelopeBase<
   Readonly<{ provider: string; model: string }>
 >;
 
-export type AgentMessagePersisted = AgentEnvelopeBase<
-  "agent.message.persisted",
+export type MessagePersistedData =
   | Readonly<{
       message_kind: "assistant";
       completion_id: CompletionId;
       tool_call_id: null;
+      usage: TurnUsage | null;
       message: PublicStreamMessage & Readonly<{ role: "assistant" }>;
     }>
   | Readonly<{
       message_kind: "tool";
       completion_id: null;
       tool_call_id: string;
+      usage: null;
       message: PublicStreamMessage & Readonly<{ role: "tool" }>;
-    }>
+    }>;
+
+export type AgentMessagePersisted = AgentEnvelopeBase<
+  "agent.message.persisted",
+  MessagePersistedData
 >;
 
 export type AgentToolStarted = AgentEnvelopeBase<
@@ -136,14 +145,25 @@ export type AgentToolFailed = AgentEnvelopeBase<
   }>
 >;
 
+export type LoopCompletedData = Readonly<{
+  final_message_id: EntityId;
+  usage: TurnUsage | null;
+}>;
+
 export type AgentLoopCompleted = AgentEnvelopeBase<
   "agent.loop.completed",
-  Readonly<{ final_message_id: EntityId }>
+  LoopCompletedData
 >;
+
+export type LoopFailedData = Readonly<{
+  code: string;
+  message: string;
+  usage: TurnUsage | null;
+}>;
 
 export type AgentLoopFailed = AgentEnvelopeBase<
   "agent.loop.failed",
-  Readonly<{ code: string; message: string }>
+  LoopFailedData
 >;
 
 export type AgentStreamReset = AgentEnvelopeBase<
@@ -300,6 +320,7 @@ function parseStreamMessage(value: unknown, path: string): PublicStreamMessage {
       "conversation_id",
       "sequence_no",
       "request_message_id",
+      "turn_id",
       "role",
       "content",
       "tool_calls",
@@ -314,13 +335,22 @@ function parseStreamMessage(value: unknown, path: string): PublicStreamMessage {
     record.request_message_id,
     `${path}.request_message_id`,
   );
+  const turnId = parseEntityId(record.turn_id, `${path}.turn_id`);
   const toolCalls =
     record.tool_calls === null
       ? null
       : readArray(record.tool_calls, `${path}.tool_calls`).map((item, index) =>
           parsePublicToolCall(item, `${path}.tool_calls[${index}]`),
         );
-  validateMessageRole(role, content, toolCalls, toolCallId, requestMessageId, path);
+  validateMessageRole(
+    role,
+    content,
+    toolCalls,
+    toolCallId,
+    requestMessageId,
+    turnId,
+    path,
+  );
   const sequenceNo = readString(record.sequence_no, `${path}.sequence_no`);
   if (!SEQUENCE_PATTERN.test(sequenceNo)) {
     throw new ValidationError(`${path}.sequence_no must be a positive decimal string`);
@@ -330,6 +360,7 @@ function parseStreamMessage(value: unknown, path: string): PublicStreamMessage {
     conversation_id: parseEntityId(record.conversation_id, `${path}.conversation_id`),
     sequence_no: sequenceNo,
     request_message_id: requestMessageId,
+    turn_id: turnId,
     role,
     content,
     tool_calls: toolCalls,
@@ -341,6 +372,7 @@ type CommonEnvelope = Readonly<{
   schema_version: 1;
   conversation_id: EntityId;
   request_message_id: EntityId;
+  turn_id: EntityId;
   created_at: string;
 }>;
 
@@ -355,6 +387,7 @@ function parseCommonEnvelope(record: UnknownRecord): CommonEnvelope {
       record.request_message_id,
       "agent event.request_message_id",
     ),
+    turn_id: parseEntityId(record.turn_id, "agent event.turn_id"),
     created_at: readDateTime(record.created_at, "agent event.created_at"),
   };
 }
@@ -363,7 +396,15 @@ export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
   const record = readRecord(value, "agent event");
   assertOnlyKeys(
     record,
-    ["schema_version", "conversation_id", "request_message_id", "type", "created_at", "data"],
+    [
+      "schema_version",
+      "conversation_id",
+      "request_message_id",
+      "turn_id",
+      "type",
+      "created_at",
+      "data",
+    ],
     "agent event",
   );
   const type = readLiteral(record.type, AGENT_EVENT_TYPES, "agent event.type");
@@ -429,7 +470,7 @@ export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
         },
       };
     case "agent.loop.completed":
-      assertOnlyKeys(data, ["final_message_id"], "agent event.data");
+      assertOnlyKeys(data, ["final_message_id", "usage"], "agent event.data");
       return {
         ...common,
         type,
@@ -438,16 +479,18 @@ export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
             data.final_message_id,
             "agent event.data.final_message_id",
           ),
+          usage: parseNullableTurnUsage(data.usage, "agent event.data.usage"),
         },
       };
     case "agent.loop.failed":
-      assertOnlyKeys(data, ["code", "message"], "agent event.data");
+      assertOnlyKeys(data, ["code", "message", "usage"], "agent event.data");
       return {
         ...common,
         type,
         data: {
           code: readNonEmptyString(data.code, "agent event.data.code"),
           message: readNonEmptyString(data.message, "agent event.data.message"),
+          usage: parseNullableTurnUsage(data.usage, "agent event.data.usage"),
         },
       };
     case "agent.stream.reset":
@@ -472,7 +515,7 @@ function parseMessagePersisted(
 ): AgentMessagePersisted {
   assertOnlyKeys(
     data,
-    ["message_kind", "completion_id", "tool_call_id", "message"],
+    ["message_kind", "completion_id", "tool_call_id", "usage", "message"],
     "agent event.data",
   );
   const kind = readLiteral(
@@ -495,12 +538,16 @@ function parseMessagePersisted(
           "agent event.data.completion_id",
         ),
         tool_call_id: null,
+        usage: parseNullableTurnUsage(data.usage, "agent event.data.usage"),
         message: { ...message, role: "assistant" },
       },
     };
   }
   if (message.role !== "tool" || data.completion_id !== null) {
     throw new ValidationError("tool persisted event discriminator is inconsistent");
+  }
+  if (data.usage !== null) {
+    throw new ValidationError("tool persisted event usage must be null");
   }
   const toolCallId = readNonEmptyString(
     data.tool_call_id,
@@ -516,6 +563,7 @@ function parseMessagePersisted(
       message_kind: kind,
       completion_id: null,
       tool_call_id: toolCallId,
+      usage: null,
       message: { ...message, role: "tool" },
     },
   };

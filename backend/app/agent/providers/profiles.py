@@ -23,7 +23,10 @@ _PROFILE_CAPABILITIES = MappingProxyType(
             supports_streaming=True,
             supports_function_tools=True,
             supports_reasoning_continuation=False,
-            allowed_request_parameters=_COMMON_REQUEST_PARAMETERS,
+            supports_stream_usage=True,
+            allowed_request_parameters=(
+                _COMMON_REQUEST_PARAMETERS | {"stream_options"}
+            ),
             allowed_provider_state_fields=frozenset(),
             unsupported_optional_parameters=frozenset(
                 {"reasoning_content", "provider_specific_extra_body"}
@@ -34,8 +37,9 @@ _PROFILE_CAPABILITIES = MappingProxyType(
             supports_streaming=True,
             supports_function_tools=True,
             supports_reasoning_continuation=True,
+            supports_stream_usage=True,
             allowed_request_parameters=(
-                _COMMON_REQUEST_PARAMETERS | {"reasoning_content"}
+                _COMMON_REQUEST_PARAMETERS | {"reasoning_content", "stream_options"}
             ),
             allowed_provider_state_fields=frozenset(
                 {"compatibility_profile", "reasoning_content"}
@@ -49,7 +53,10 @@ _PROFILE_CAPABILITIES = MappingProxyType(
             supports_streaming=True,
             supports_function_tools=True,
             supports_reasoning_continuation=False,
-            allowed_request_parameters=_COMMON_REQUEST_PARAMETERS,
+            supports_stream_usage=True,
+            allowed_request_parameters=(
+                _COMMON_REQUEST_PARAMETERS | {"stream_options"}
+            ),
             allowed_provider_state_fields=frozenset(),
             unsupported_optional_parameters=frozenset(
                 {"enable_thinking", "incremental_output", "reasoning_content"}
@@ -60,6 +67,7 @@ _PROFILE_CAPABILITIES = MappingProxyType(
             supports_streaming=True,
             supports_function_tools=True,
             supports_reasoning_continuation=False,
+            supports_stream_usage=False,
             allowed_request_parameters=_COMMON_REQUEST_PARAMETERS,
             allowed_provider_state_fields=frozenset(),
             unsupported_optional_parameters=frozenset(
@@ -67,6 +75,7 @@ _PROFILE_CAPABILITIES = MappingProxyType(
                     "enable_thinking",
                     "parallel_tool_calls",
                     "reasoning_content",
+                    "stream_options",
                     "strict",
                 }
             ),
@@ -89,3 +98,14 @@ def get_profile_capabilities(
 
 def list_profile_capabilities() -> tuple[ProviderProfileCapabilities, ...]:
     return tuple(_PROFILE_CAPABILITIES.values())
+
+
+def resolve_stream_usage(
+    profile: CompatibilityProfile,
+    override: bool | None,
+) -> bool:
+    """Resolve effective stream_usage from profile capability or explicit override."""
+    capabilities = get_profile_capabilities(profile)
+    if override is not None:
+        return override
+    return capabilities.supports_stream_usage

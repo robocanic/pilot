@@ -7,6 +7,7 @@ import {
   useConversationStreamStore,
   useMessageStore,
   useSessionStore,
+  useTurnStore,
 } from "@/stores";
 import type { EntityId } from "@/types";
 
@@ -22,6 +23,7 @@ export function useConversationStreaming(): ConversationStreamingFacade {
   const session = useSessionStore();
   const conversations = useConversationStore();
   const messages = useMessageStore();
+  const turns = useTurnStore();
   const stream = useConversationStreamStore();
 
   const currentMessages = computed<readonly DisplayMessage[]>(() =>
@@ -50,7 +52,10 @@ export function useConversationStreaming(): ConversationStreamingFacade {
   async function selectConversation(conversationId: EntityId): Promise<void> {
     stream.stop();
     const conversation = await conversations.select(conversationId);
-    await messages.loadAll(conversationId);
+    await Promise.all([
+      messages.loadAll(conversationId),
+      turns.loadForConversation(conversationId),
+    ]);
     if (conversation.agent_status !== "running") {
       return;
     }
@@ -59,12 +64,14 @@ export function useConversationStreaming(): ConversationStreamingFacade {
     if (user === null || requestMessageId === null) {
       throw new Error("A running conversation is missing its local session context.");
     }
+    const activeTurn = turns.latestActiveTurn(conversationId, requestMessageId);
     stream.resume(
       user.id,
       conversationId,
       requestMessageId,
       conversation.events_url,
       defaultConversationStreamRuntime,
+      activeTurn?.id ?? null,
     );
   }
 

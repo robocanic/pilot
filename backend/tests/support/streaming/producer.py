@@ -2,8 +2,7 @@
 
 from collections.abc import Sequence
 
-from backend.app.agent import OutboundStreamEvent
-from backend.app.services import RedisAgentEventSink
+from backend.app.agent import BaseAgentEventSink, OutboundStreamEvent
 
 
 class FixtureEventProducer:
@@ -11,7 +10,7 @@ class FixtureEventProducer:
 
     def __init__(
         self,
-        sink: RedisAgentEventSink,
+        sink: BaseAgentEventSink,
         events: Sequence[OutboundStreamEvent],
     ) -> None:
         self._sink = sink

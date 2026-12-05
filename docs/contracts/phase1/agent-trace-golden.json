@@ -14,11 +14,170 @@
     "final_assistant_persisted",
     "after_agent"
   ],
+  "after_model_middleware_order": [
+    "LimitMiddleware.aafter_model",
+    "MessagePersistenceMiddleware.aafter_model"
+  ],
   "successful_terminal_order": [
     "agent.loop.completed",
     "[DONE]"
   ],
+  "terminal_commit_order": [
+    "agent.loop.completed",
+    "[DONE]",
+    "release_task_registry_active_slot",
+    "complete_turn"
+  ],
   "failed_terminal_order": [
     "agent.loop.failed"
+  ],
+  "persisted_messages": [
+    {
+      "id": "456",
+      "conversation_id": "123",
+      "sequence_no": "1",
+      "request_message_id": null,
+      "turn_id": null,
+      "role": "user",
+      "content": "你好",
+      "tool_calls": null,
+      "tool_call_id": null
+    },
+    {
+      "id": "457",
+      "conversation_id": "123",
+      "sequence_no": "2",
+      "request_message_id": "456",
+      "turn_id": "789",
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_slow",
+          "type": "function",
+          "function": {
+            "name": "slow_tool",
+            "arguments": "{\"value\":1}"
+          }
+        }
+      ],
+      "tool_call_id": null
+    },
+    {
+      "id": "458",
+      "conversation_id": "123",
+      "sequence_no": "3",
+      "request_message_id": "456",
+      "turn_id": "789",
+      "role": "tool",
+      "content": "{\"ok\":true}",
+      "tool_calls": null,
+      "tool_call_id": "call_slow"
+    },
+    {
+      "id": "459",
+      "conversation_id": "123",
+      "sequence_no": "4",
+      "request_message_id": "456",
+      "turn_id": "789",
+      "role": "assistant",
+      "content": "完成",
+      "tool_calls": null,
+      "tool_call_id": null
+    }
+  ],
+  "events": [
+    {
+      "schema_version": 1,
+      "conversation_id": "123",
+      "request_message_id": "456",
+      "turn_id": "789",
+      "type": "agent.message.persisted",
+      "created_at": "2026-07-25T12:00:01Z",
+      "data": {
+        "message_kind": "assistant",
+        "completion_id": "chatcmpl_agent_01",
+        "tool_call_id": null,
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 45,
+          "total_tokens": 165
+        },
+        "message": {
+          "id": "457",
+          "conversation_id": "123",
+          "sequence_no": "2",
+          "request_message_id": "456",
+          "turn_id": "789",
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_slow",
+              "type": "function",
+              "function": {
+                "name": "slow_tool",
+                "arguments": "{\"value\":1}"
+              }
+            }
+          ],
+          "tool_call_id": null
+        }
+      }
+    },
+    {
+      "schema_version": 1,
+      "conversation_id": "123",
+      "request_message_id": "456",
+      "turn_id": "789",
+      "type": "agent.message.persisted",
+      "created_at": "2026-07-25T12:00:02Z",
+      "data": {
+        "message_kind": "tool",
+        "completion_id": null,
+        "tool_call_id": "call_slow",
+        "usage": null,
+        "message": {
+          "id": "458",
+          "conversation_id": "123",
+          "sequence_no": "3",
+          "request_message_id": "456",
+          "turn_id": "789",
+          "role": "tool",
+          "content": "{\"ok\":true}",
+          "tool_calls": null,
+          "tool_call_id": "call_slow"
+        }
+      }
+    },
+    {
+      "schema_version": 1,
+      "conversation_id": "123",
+      "request_message_id": "456",
+      "turn_id": "789",
+      "type": "agent.loop.completed",
+      "created_at": "2026-07-25T12:00:03Z",
+      "data": {
+        "final_message_id": "459",
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 45,
+          "total_tokens": 165
+        }
+      }
+    },
+    {
+      "schema_version": 1,
+      "conversation_id": "123",
+      "request_message_id": "456",
+      "turn_id": "789",
+      "type": "agent.loop.failed",
+      "created_at": "2026-07-25T12:00:03Z",
+      "data": {
+        "code": "agent_execution_failed",
+        "message": "Agent execution failed.",
+        "usage": null
+      }
+    }
   ]
 }

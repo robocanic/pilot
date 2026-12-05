@@ -4,6 +4,7 @@ import {
   type FinishReason,
   parseCompletionId,
   parseEntityId,
+  parseNullableTurnUsage,
   parseRedisStreamId,
   type RedisStreamId,
   ValidationError,
@@ -74,6 +75,7 @@ export class StreamSnapshotRepository {
     userId: EntityId,
     conversationId: EntityId,
     requestMessageId: EntityId,
+    expectedTurnId: EntityId | null = null,
   ): ConversationStreamState | null {
     const key = streamSnapshotKey(userId, conversationId);
     const raw = this.#storage.get(key);
@@ -85,10 +87,16 @@ export class StreamSnapshotRepository {
       const state = parseStreamSnapshot(value);
       if (
         state.conversationId !== conversationId ||
-        state.requestMessageId !== requestMessageId
+        state.requestMessageId !== requestMessageId ||
+        (expectedTurnId !== null &&
+          state.turnId !== null &&
+          state.turnId !== expectedTurnId)
       ) {
         this.#storage.remove(key);
         return null;
+      }
+      if (expectedTurnId !== null && state.turnId === null) {
+        return { ...state, turnId: expectedTurnId };
       }
       return state;
     } catch (error: unknown) {
@@ -127,6 +135,7 @@ function encodeStreamSnapshot(state: ConversationStreamState): object {
     schema_version: SNAPSHOT_SCHEMA_VERSION,
     conversation_id: state.conversationId,
     request_message_id: state.requestMessageId,
+    turn_id: state.turnId,
     last_event_id: state.lastEventId,
     seen_event_ids: state.seenEventIds,
     streaming_messages: state.streamingMessages.map((message) => ({
@@ -149,6 +158,7 @@ function encodeStreamSnapshot(state: ConversationStreamState): object {
       message_id: tool.messageId,
       error: tool.error,
     })),
+    usage: state.usage,
     phase: state.phase,
     error: state.error,
     loop_completed: state.loopCompleted,
@@ -164,10 +174,12 @@ export function parseStreamSnapshot(value: unknown): ConversationStreamState {
       "schema_version",
       "conversation_id",
       "request_message_id",
+      "turn_id",
       "last_event_id",
       "seen_event_ids",
       "streaming_messages",
       "tools",
+      "usage",
       "phase",
       "error",
       "loop_completed",
@@ -184,6 +196,10 @@ export function parseStreamSnapshot(value: unknown): ConversationStreamState {
       record.request_message_id,
       "stream snapshot.request_message_id",
     ),
+    turnId:
+      record.turn_id === null
+        ? null
+        : parseEntityId(record.turn_id, "stream snapshot.turn_id"),
     lastEventId: parseRedisStreamId(record.last_event_id, "stream snapshot.last_event_id"),
     seenEventIds: readArray(record.seen_event_ids, "stream snapshot.seen_event_ids").map(
       (item, index) =>
@@ -196,6 +212,7 @@ export function parseStreamSnapshot(value: unknown): ConversationStreamState {
     tools: readArray(record.tools, "stream snapshot.tools").map((item, index) =>
       parseToolDisplay(item, index),
     ),
+    usage: parseNullableTurnUsage(record.usage, "stream snapshot.usage"),
     phase: readLiteral(
       record.phase,
       ["running", "completing", "completed", "failed", "reset"],

@@ -11,6 +11,7 @@ from backend.app.api.dependencies import (
     require_authenticated_write,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
+from backend.app.api.v1.conversations import turn_response_from_record
 from backend.app.db import UserRecord
 from backend.app.schemas.common import EntityId
 from backend.app.schemas.conversation import ConversationResponse
@@ -55,7 +56,11 @@ def build_messages_router() -> APIRouter:
         )
         return MessageSubmissionResponse(
             conversation=ConversationResponse.from_record(result.conversation),
-            user_message=MessageResponse.from_record(result.user_message),
+            user_message=MessageResponse.from_record(
+                result.user_message,
+                turn_id=result.user_message.turn_id,
+            ),
+            turn=turn_response_from_record(result.turn),
         )
 
     document_error_responses(

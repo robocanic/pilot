@@ -161,6 +161,7 @@ describe("conversation stream reducer", () => {
     const completed = parseIncomingSseEvent(
       derivedAgentEvent("1-0", "agent.loop.completed", {
         final_message_id: "457",
+        usage: null,
       }),
     );
     const first = reduceStreamEvent(initialState(), completed);
@@ -193,9 +194,147 @@ describe("conversation stream reducer", () => {
     expect(state.streamingMessages).toEqual([]);
     expect(reset.effects.map((effect) => effect.type)).toEqual([
       "reload_messages",
+      "reload_conversation",
       "close_stream",
       "clear_snapshot",
     ]);
+  });
+
+  it("updates live usage on assistant persisted, loop completed, and loop failed", () => {
+    const turnId = parseEntityId("789", "turn");
+    let state = createConversationStreamState(
+      parseEntityId("123", "conversation"),
+      parseEntityId("456", "request message"),
+      INITIAL_REDIS_STREAM_ID,
+      turnId,
+    );
+    expect(state.turnId).toBe("789");
+    expect(state.usage).toBeNull();
+
+    state = reduceStreamEvent(
+      state,
+      parseIncomingSseEvent(
+        derivedAgentEvent("1-0", "agent.message.persisted", {
+          message_kind: "assistant",
+          completion_id: "chatcmpl_agent_01",
+          tool_call_id: null,
+          usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+          message: {
+            id: "457",
+            conversation_id: "123",
+            sequence_no: "2",
+            request_message_id: "456",
+            turn_id: "789",
+            role: "assistant",
+            content: "partial",
+            tool_calls: null,
+            tool_call_id: null,
+          },
+        }),
+      ),
+    ).state;
+    expect(state.usage).toEqual({
+      input_tokens: 10,
+      output_tokens: 5,
+      total_tokens: 15,
+    });
+
+    state = reduceStreamEvent(
+      state,
+      parseIncomingSseEvent(
+        derivedAgentEvent("2-0", "agent.message.persisted", {
+          message_kind: "assistant",
+          completion_id: "chatcmpl_agent_02",
+          tool_call_id: null,
+          usage: null,
+          message: {
+            id: "458",
+            conversation_id: "123",
+            sequence_no: "3",
+            request_message_id: "456",
+            turn_id: "789",
+            role: "assistant",
+            content: "more",
+            tool_calls: null,
+            tool_call_id: null,
+          },
+        }),
+      ),
+    ).state;
+    expect(state.usage).toEqual({
+      input_tokens: 10,
+      output_tokens: 5,
+      total_tokens: 15,
+    });
+
+    state = reduceStreamEvent(
+      state,
+      parseIncomingSseEvent(
+        derivedAgentEvent("3-0", "agent.loop.completed", {
+          final_message_id: "458",
+          usage: { input_tokens: 30, output_tokens: 12, total_tokens: 42 },
+        }),
+      ),
+    ).state;
+    expect(state.usage).toEqual({
+      input_tokens: 30,
+      output_tokens: 12,
+      total_tokens: 42,
+    });
+
+    const failed = reduceStreamEvent(
+      initialState(),
+      parseIncomingSseEvent(
+        derivedAgentEvent("4-0", "agent.loop.failed", {
+          code: "provider_unavailable",
+          message: "Failed.",
+          usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 },
+        }),
+      ),
+    ).state;
+    expect(failed.usage).toEqual({
+      input_tokens: 20,
+      output_tokens: 8,
+      total_tokens: 28,
+    });
+  });
+
+  it("adopts turn_id on cold resume and rejects mismatched turn_id events", () => {
+    let state = initialState();
+    expect(state.turnId).toBeNull();
+
+    state = reduceStreamEvent(
+      state,
+      parseIncomingSseEvent(
+        derivedAgentEvent("1-0", "agent.loop.started", {
+          provider: "openai_chat_completions",
+          model: "scripted-test-model",
+        }),
+      ),
+    ).state;
+    expect(state.turnId).toBe("789");
+
+    const mismatched = derivedAgentEvent("2-0", "agent.loop.completed", {
+      final_message_id: "459",
+      usage: null,
+    });
+    const wrongTurnPayload = JSON.parse(mismatched.data) as Record<string, unknown>;
+    wrongTurnPayload.turn_id = "790";
+    expect(() =>
+      reduceStreamEvent(
+        state,
+        parseIncomingSseEvent({
+          ...mismatched,
+          data: JSON.stringify(wrongTurnPayload),
+        }),
+      ),
+    ).toThrow("does not belong");
+
+    const adoptedOnPersisted = reduceStreamEvent(
+      initialState(),
+      parseIncomingSseEvent(goldenAgentEvent("3-0", "assistant_persisted")),
+    ).state;
+    expect(adoptedOnPersisted.turnId).toBe("789");
   });
 
   it("ends a fatally failed loop without waiting for [DONE]", () => {
@@ -205,6 +344,7 @@ describe("conversation stream reducer", () => {
         derivedAgentEvent("1-0", "agent.loop.failed", {
           code: "provider_unavailable",
           message: "The model provider is unavailable.",
+          usage: null,
         }),
       ),
     );

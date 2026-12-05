@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Literal, override
 
 from backend.app.agent.context import ContextBuildError, build_context
 from backend.app.agent.contracts import (
     BaseAgentEventSink,
+    BaseAgentEventSinkFactory,
     BaseChatModelAdapter,
     BaseCompletionIdFactory,
     BaseMessagePersistence,
@@ -66,6 +69,7 @@ from backend.app.schemas import (
     ToolCompletedData,
     ToolFailedData,
     ToolStartedData,
+    TurnUsageResponse,
 )
 from langchain.agents.middleware.types import InputAgentState
 from langchain_core.messages import (
@@ -75,6 +79,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _STREAM_MODES: tuple[Literal["messages", "updates", "custom"], ...] = (
     "messages",
     "updates",
@@ -114,7 +119,7 @@ class AgentRunner:
         persistence: BaseMessagePersistence,
         tool_registry: BaseToolRegistry,
         tool_executor: BaseToolExecutor,
-        event_sink: BaseAgentEventSink,
+        event_sink_factory: BaseAgentEventSinkFactory,
         completion_id_factory: BaseCompletionIdFactory,
         clock: BaseClock,
         agent_factory: AgentFactory,
@@ -122,15 +127,21 @@ class AgentRunner:
         context_message_limit: int,
         max_model_calls: int,
         max_tool_calls: int,
+        cancel_repair_timeout_seconds: float = 5.0,
     ) -> None:
         if context_message_limit < 1:
             raise ValueError("context_message_limit must be positive")
+        if (
+            not math.isfinite(cancel_repair_timeout_seconds)
+            or cancel_repair_timeout_seconds <= 0
+        ):
+            raise ValueError("cancel_repair_timeout_seconds must be positive")
         self._provider_adapter = provider_adapter
         self._provider_config = provider_config
         self._persistence = persistence
         self._tool_registry = tool_registry
         self._tool_executor = tool_executor
-        self._event_sink = event_sink
+        self._event_sink_factory = event_sink_factory
         self._completion_id_factory = completion_id_factory
         self._clock = clock
         self._agent_factory = agent_factory
@@ -138,10 +149,20 @@ class AgentRunner:
         self._context_message_limit = context_message_limit
         self._max_model_calls = max_model_calls
         self._max_tool_calls = max_tool_calls
+        self._cancel_repair_timeout_seconds = cancel_repair_timeout_seconds
 
-    async def run(self, context: AgentExecutionContext) -> None:
+    async def run(
+        self,
+        context: AgentExecutionContext,
+        *,
+        on_before_complete: Callable[[], None] | None = None,
+    ) -> None:
         """Execute one already-claimed Agent Loop through its terminal state."""
-        outbound = _OutboundWriter(self._event_sink)
+        outbound = _OutboundWriter(
+            self._event_sink_factory.for_context(context),
+            context=context,
+        )
+        first_token_at: datetime | None = None
         try:
             await outbound.append(self._loop_started(context))
             persisted_context = await self._persistence.load_context(context)
@@ -168,12 +189,19 @@ class AgentRunner:
                 context,
                 completion_tracker,
                 tool_execution,
+                first_token_at_getter=lambda: first_token_at,
             )
+            # LangChain's create_agent runs awrap_model_call outer-to-inner and
+            # aafter_model inner-to-outer. Placing persistence before limits
+            # ensures LimitMiddleware.aafter_model runs BEFORE
+            # MessagePersistenceMiddleware.aafter_model so over-limit tool
+            # calls are rejected before any DB write, while
+            # LimitMiddleware.awrap_model_call still guards every model call.
             graph = self._agent_factory.build(
                 model=model,
                 tools=tools,
                 system_prompt=self._system_prompt,
-                middleware=(limits, persistence, tool_execution),
+                middleware=(persistence, limits, tool_execution),
             )
             completion_window: _CompletionWindow | None = None
             async for raw_item in graph.astream(
@@ -197,6 +225,22 @@ class AgentRunner:
                         completion_tracker.start(completion_window.completion_id)
                     if message.id is not None:
                         completion_tracker.observe(message.id)
+                    chunk = _to_openai_chunk(
+                        message,
+                        completion_window,
+                        model=self._provider_config.model,
+                    )
+                    if chunk is not None:
+                        if first_token_at is None and (
+                            chunk.choices[0].delta.content is not None
+                            or chunk.choices[0].delta.tool_calls is not None
+                        ):
+                            first_token_at = self._clock.now()
+                        await outbound.append(
+                            OutboundStreamEvent(
+                                root=OutboundChatCompletion(data=chunk)
+                            )
+                        )
                     if message.chunk_position == "last":
                         if message.id is None:
                             raise AgentPersistenceError(
@@ -205,18 +249,6 @@ class AgentRunner:
                             )
                         completion_tracker.finish(message.id)
                         completion_window = None
-                        continue
-                    chunk = _to_openai_chunk(
-                        message,
-                        completion_window,
-                        model=self._provider_config.model,
-                    )
-                    if chunk is not None:
-                        await outbound.append(
-                            OutboundStreamEvent(
-                                root=OutboundChatCompletion(data=chunk)
-                            )
-                        )
                 elif mode == "custom":
                     internal = InternalAgentEvent.model_validate(payload)
                     await outbound.append(
@@ -237,30 +269,78 @@ class AgentRunner:
                     "agent_final_message_missing",
                     "The Agent Loop ended without a final assistant message.",
                 )
+            completed_usage = (
+                TurnUsageResponse.from_domain(persistence.cumulative_usage)
+                if persistence.cumulative_usage is not None
+                else None
+            )
             await outbound.append(
                 self._agent_event(
                     context,
                     AgentEventType.LOOP_COMPLETED,
                     LoopCompletedData(
-                        final_message_id=str(persistence.final_message_id)
+                        final_message_id=str(persistence.final_message_id),
+                        usage=completed_usage,
                     ),
                 )
             )
             await outbound.append(
                 OutboundStreamEvent(root=OutboundDone())
             )
+            if on_before_complete is not None:
+                on_before_complete()
+            await self._persistence.complete_turn(
+                context,
+                final_message_id=persistence.final_message_id,
+                first_token_at=first_token_at,
+            )
         except asyncio.CancelledError:
-            await self._repair_cancelled(context)
+            await self._repair_cancelled(context, first_token_at=first_token_at)
             raise
         except Exception as exc:
             code, safe_message = _map_fatal_error(exc)
+            _LOGGER.error(
+                "Agent loop failed "
+                "(conversation_id=%s, turn_id=%s, request_message_id=%s, "
+                "error_code=%s, exception_type=%s)",
+                context.conversation_id,
+                context.turn_id,
+                context.request_message_id,
+                code,
+                type(exc).__name__,
+                extra={
+                    "conversation_id": context.conversation_id,
+                    "turn_id": context.turn_id,
+                    "request_message_id": context.request_message_id,
+                    "error_code": code,
+                    "exception_type": type(exc).__name__,
+                },
+            )
             try:
-                await self._persistence.fail_and_repair(
+                failed_usage = await self._persistence.fail_and_repair(
                     context,
                     code,
                     safe_message,
+                    first_token_at=first_token_at,
                 )
             except Exception as repair_exc:
+                _LOGGER.error(
+                    "Agent loop fatal persistence repair failed "
+                    "(conversation_id=%s, turn_id=%s, request_message_id=%s, "
+                    "error_code=%s, exception_type=%s)",
+                    context.conversation_id,
+                    context.turn_id,
+                    context.request_message_id,
+                    code,
+                    type(repair_exc).__name__,
+                    extra={
+                        "conversation_id": context.conversation_id,
+                        "turn_id": context.turn_id,
+                        "request_message_id": context.request_message_id,
+                        "error_code": code,
+                        "exception_type": type(repair_exc).__name__,
+                    },
+                )
                 raise AgentRunnerFatalError(
                     "The Agent fatal boundary could not repair persistence."
                 ) from repair_exc
@@ -268,21 +348,62 @@ class AgentRunner:
                 self._agent_event(
                     context,
                     AgentEventType.LOOP_FAILED,
-                    LoopFailedData(code=code, message=safe_message),
+                    LoopFailedData(
+                        code=code,
+                        message=safe_message,
+                        usage=(
+                            TurnUsageResponse.from_domain(failed_usage)
+                            if failed_usage is not None
+                            else None
+                        ),
+                    ),
                 )
             )
 
-    async def _repair_cancelled(self, context: AgentExecutionContext) -> None:
+    async def _repair_cancelled(
+        self,
+        context: AgentExecutionContext,
+        *,
+        first_token_at: datetime | None,
+    ) -> None:
         try:
-            await self._persistence.fail_and_repair(
-                context,
-                "agent_cancelled",
-                "The Agent Loop was cancelled during application shutdown.",
+            async with asyncio.timeout(self._cancel_repair_timeout_seconds):
+                await self._persistence.fail_and_repair(
+                    context,
+                    "agent_cancelled",
+                    "The Agent Loop was cancelled during application shutdown.",
+                    first_token_at=first_token_at,
+                )
+        except TimeoutError as exc:
+            _LOGGER.error(
+                "Cancelled agent loop persistence repair timed out "
+                "(conversation_id=%s, turn_id=%s, request_message_id=%s, exception_type=%s)",
+                context.conversation_id,
+                context.turn_id,
+                context.request_message_id,
+                type(exc).__name__,
+                extra={
+                    "conversation_id": context.conversation_id,
+                    "turn_id": context.turn_id,
+                    "request_message_id": context.request_message_id,
+                    "exception_type": type(exc).__name__,
+                },
             )
         except Exception as exc:
-            raise AgentRunnerFatalError(
-                "The cancelled Agent Loop could not repair persistence."
-            ) from exc
+            _LOGGER.error(
+                "Cancelled agent loop persistence repair failed "
+                "(conversation_id=%s, turn_id=%s, request_message_id=%s, exception_type=%s)",
+                context.conversation_id,
+                context.turn_id,
+                context.request_message_id,
+                type(exc).__name__,
+                extra={
+                    "conversation_id": context.conversation_id,
+                    "turn_id": context.turn_id,
+                    "request_message_id": context.request_message_id,
+                    "exception_type": type(exc).__name__,
+                },
+            )
 
     def _loop_started(
         self,
@@ -307,8 +428,14 @@ class AgentRunner:
             persisted = value.message
             if persisted.role is MessageRole.ASSISTANT:
                 message_kind: Literal["assistant", "tool"] = "assistant"
+                usage = (
+                    TurnUsageResponse.from_domain(value.usage)
+                    if value.usage is not None
+                    else None
+                )
             elif persisted.role is MessageRole.TOOL:
                 message_kind = "tool"
+                usage = None
             else:
                 raise AgentPersistenceError(
                     "agent_persisted_message_invalid",
@@ -321,6 +448,7 @@ class AgentRunner:
                     message_kind=message_kind,
                     completion_id=value.completion_id,
                     tool_call_id=persisted.tool_call_id,
+                    usage=usage,
                     message=_public_message(persisted),
                 ),
             )
@@ -382,6 +510,7 @@ class AgentRunner:
                 data=AgentEventEnvelope(
                     conversation_id=str(context.conversation_id),
                     request_message_id=str(context.request_message_id),
+                    turn_id=str(context.turn_id),
                     type=event_type,
                     created_at=self._clock.now(),
                     data=data,
@@ -393,8 +522,14 @@ class AgentRunner:
 class _OutboundWriter:
     """One-way degraded EventSink behavior frozen by P02."""
 
-    def __init__(self, sink: BaseAgentEventSink) -> None:
+    def __init__(
+        self,
+        sink: BaseAgentEventSink,
+        *,
+        context: AgentExecutionContext,
+    ) -> None:
         self._sink = sink
+        self._context = context
         self.degraded = False
 
     async def append(self, event: OutboundStreamEvent) -> None:
@@ -404,8 +539,22 @@ class _OutboundWriter:
             await self._sink.append(event)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             self.degraded = True
+            _LOGGER.warning(
+                "Agent event sink degraded "
+                "(conversation_id=%s, turn_id=%s, request_message_id=%s, exception_type=%s)",
+                self._context.conversation_id,
+                self._context.turn_id,
+                self._context.request_message_id,
+                type(exc).__name__,
+                extra={
+                    "conversation_id": self._context.conversation_id,
+                    "turn_id": self._context.turn_id,
+                    "request_message_id": self._context.request_message_id,
+                    "exception_type": type(exc).__name__,
+                },
+            )
 
 
 class _CompletionWindow:
@@ -561,6 +710,11 @@ def _public_message(message: PersistedMessage) -> PublicMessage:
             "agent_persisted_message_invalid",
             "An Agent message omitted its request identifier.",
         )
+    if message.turn_id is None:
+        raise AgentPersistenceError(
+            "agent_persisted_message_invalid",
+            "An Agent message omitted its turn identifier.",
+        )
     if message.role is MessageRole.ASSISTANT:
         public_role: Literal["assistant", "tool"] = "assistant"
     elif message.role is MessageRole.TOOL:
@@ -575,6 +729,7 @@ def _public_message(message: PersistedMessage) -> PublicMessage:
         conversation_id=str(message.conversation_id),
         sequence_no=str(message.sequence_no),
         request_message_id=str(message.request_message_id),
+        turn_id=str(message.turn_id),
         role=public_role,
         content=message.content,
         tool_calls=tool_calls,

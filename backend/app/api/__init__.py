@@ -2,9 +2,9 @@
 
 from backend.app.api.dependencies import (
     BaseCurrentUserProvider,
+    RedisAgentEventSinkFactory,
     RepositoryConversationStreamAccess,
     SessionCurrentUserProvider,
-    TaskScopedRedisAgentEventSink,
     UUIDCompletionIdFactory,
     configure_http_api,
     get_authenticated_session,
@@ -16,9 +16,9 @@ from backend.app.api.router import api_router, build_api_router
 __all__ = [
     "BaseCurrentUserProvider",
     "ErrorEnvelopeRoute",
+    "RedisAgentEventSinkFactory",
     "RepositoryConversationStreamAccess",
     "SessionCurrentUserProvider",
-    "TaskScopedRedisAgentEventSink",
     "UUIDCompletionIdFactory",
     "api_router",
     "build_api_router",

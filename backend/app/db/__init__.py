@@ -7,15 +7,18 @@ from backend.app.db.entities import (
     CreateAssistantMessage,
     CreateConversation,
     CreateToolMessage,
+    CreateTurn,
     CreateUserMessage,
     MessageRecord,
+    TurnRecord,
     UnmatchedToolCall,
     UserRecord,
 )
-from backend.app.db.models import Conversation, Message, User
+from backend.app.db.models import Conversation, Message, Turn, User
 from backend.app.db.repositories import (
     ConversationRepository,
     MessageRepository,
+    TurnRepository,
     UserRepository,
 )
 from backend.app.db.session import (
@@ -35,11 +38,15 @@ __all__ = [
     "CreateAssistantMessage",
     "CreateConversation",
     "CreateToolMessage",
+    "CreateTurn",
     "CreateUserMessage",
     "Message",
     "MessageRecord",
     "MessageRepository",
     "RecordStatus",
+    "Turn",
+    "TurnRecord",
+    "TurnRepository",
     "UnmatchedToolCall",
     "User",
     "UserRecord",

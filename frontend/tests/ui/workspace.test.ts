@@ -7,6 +7,8 @@ import {
   parseConversationResponse,
   parseEntityId,
   parseMessageSubmissionResponse,
+  parseRedisStreamId,
+  type TurnResponse,
 } from "@/types";
 import { useConversationWorkspace } from "@/views";
 
@@ -111,6 +113,7 @@ describe("conversation workspace orchestration", () => {
       .spyOn(harness.conversations, "select")
       .mockResolvedValue(conversation);
     vi.spyOn(harness.messages, "loadAll").mockResolvedValue();
+    vi.spyOn(harness.turns, "loadForConversation").mockResolvedValue();
     harness.conversations.current = null;
     await workspace.openConversation(conversation.id);
     expect(select).toHaveBeenCalledWith(conversation.id);
@@ -263,6 +266,7 @@ describe("conversation workspace orchestration", () => {
         return selected;
       });
     vi.spyOn(harness.messages, "loadAll").mockResolvedValue();
+    vi.spyOn(harness.turns, "loadForConversation").mockResolvedValue();
     const stop = vi.spyOn(harness.stream, "stop");
 
     const openingA = workspace.openConversation(conversationA.id);
@@ -282,6 +286,160 @@ describe("conversation workspace orchestration", () => {
     expect(harness.messages.loadAll).toHaveBeenCalledWith(conversationB.id);
     expect(stop.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(workspace.actionError.value).toBeNull();
+  });
+
+  it("updates conversation cumulative token usage live and ignores null-usage turns", async () => {
+    const harness = createFakeStoreHarness();
+    const router = createAppRouter(createMemoryHistory());
+    const conversation = parseConversationResponse(
+      loadHttpGolden().conversation_detail,
+    );
+    await router.push(`/c/${conversation.id}`);
+    const workspace = useConversationWorkspace(router, router.currentRoute.value);
+    harness.conversations.current = conversation;
+    harness.conversations.items = [conversation];
+
+    const firstRequestId = parseEntityId("456", "first request");
+    const secondRequestId = parseEntityId("500", "second request");
+    const turn1: TurnResponse = {
+      id: parseEntityId("700", "turn 1"),
+      conversation_id: conversation.id,
+      turn_no: "1",
+      parent_turn_id: null,
+      request_message_id: firstRequestId,
+      attempt_no: 1,
+      is_active: true,
+      turn_status: "completed",
+      final_message_id: null,
+      provider: "openai",
+      model: "gpt-test",
+      model_calls: 1,
+      tool_calls: 0,
+      usage: null,
+      error: null,
+      started_at: "2026-07-26T00:00:00Z",
+      first_token_at: null,
+      finished_at: "2026-07-26T00:00:01Z",
+    };
+    harness.turns.upsertTurn(turn1);
+
+    expect(workspace.conversationTokenUsage.value).toBeNull();
+    expect(workspace.turnUsageByRequestId.value).toEqual({});
+
+    harness.turns.updateUsage(conversation.id, secondRequestId, {
+      input_tokens: 100,
+      output_tokens: 50,
+      total_tokens: 150,
+    });
+
+    expect(workspace.conversationTokenUsage.value).toEqual({
+      input_tokens: 100,
+      output_tokens: 50,
+      total_tokens: 150,
+    });
+    expect(workspace.turnUsageByRequestId.value).toEqual({
+      [secondRequestId]: {
+        input_tokens: 100,
+        output_tokens: 50,
+        total_tokens: 150,
+      },
+    });
+  });
+
+  it("surfaces explicit recovery status and reconnect action when reset leaves conversation running", async () => {
+    const harness = createFakeStoreHarness();
+    const router = createAppRouter(createMemoryHistory());
+    const conversation = {
+      ...parseConversationResponse(loadHttpGolden().conversation_detail),
+      agent_status: "running" as const,
+    };
+    await router.push(`/c/${conversation.id}`);
+    const workspace = useConversationWorkspace(router, router.currentRoute.value);
+    harness.conversations.current = conversation;
+    harness.conversations.items = [conversation];
+    const eventId = parseRedisStreamId("2-0", "eventId");
+    harness.stream.stream = {
+      conversationId: conversation.id,
+      requestMessageId: parseEntityId("456", "request"),
+      turnId: parseEntityId("789", "turn"),
+      lastEventId: eventId,
+      seenEventIds: [eventId],
+      streamingMessages: [],
+      tools: [],
+      usage: null,
+      phase: "reset",
+      error: {
+        code: "stream_missing",
+        message: "The live stream was reset; messages were reloaded.",
+      },
+      loopCompleted: false,
+      receivedDone: false,
+    };
+
+    expect(workspace.status.value).toEqual({
+      kind: "recovery",
+      message: "实时流已中断，回复可能仍在后台进行。点击重新连接以同步最新状态。",
+      actionLabel: "重新连接流",
+    });
+
+    const idleConversation = {
+      ...conversation,
+      agent_status: "idle" as const,
+    };
+    const select = vi
+      .spyOn(harness.conversations, "select")
+      .mockImplementation(async () => {
+        harness.conversations.current = idleConversation;
+        return idleConversation;
+      });
+    vi.spyOn(harness.messages, "loadAll").mockResolvedValue();
+    vi.spyOn(harness.turns, "loadForConversation").mockResolvedValue();
+
+    await workspace.recoverStream();
+
+    expect(select).toHaveBeenCalledWith(conversation.id);
+    expect(workspace.status.value).toBeNull();
+    expect(workspace.inputEnabled.value).toBe(true);
+  });
+
+  it("prefers conversation last_error.message over generic stream reset text when failed", async () => {
+    const harness = createFakeStoreHarness();
+    const router = createAppRouter(createMemoryHistory());
+    const conversation = {
+      ...parseConversationResponse(loadHttpGolden().conversation_detail),
+      agent_status: "failed" as const,
+      last_error: {
+        code: "agent_model_failed",
+        message: "Authoritative provider failure message.",
+      },
+    };
+    await router.push(`/c/${conversation.id}`);
+    const workspace = useConversationWorkspace(router, router.currentRoute.value);
+    harness.conversations.current = conversation;
+    harness.conversations.items = [conversation];
+    const eventId = parseRedisStreamId("2-0", "eventId");
+    harness.stream.stream = {
+      conversationId: conversation.id,
+      requestMessageId: parseEntityId("456", "request"),
+      turnId: parseEntityId("789", "turn"),
+      lastEventId: eventId,
+      seenEventIds: [eventId],
+      streamingMessages: [],
+      tools: [],
+      usage: null,
+      phase: "reset",
+      error: {
+        code: "terminal_stream_missing",
+        message: "The live stream was reset; messages were reloaded.",
+      },
+      loopCompleted: false,
+      receivedDone: false,
+    };
+
+    expect(workspace.status.value).toEqual({
+      kind: "failed",
+      message: "Authoritative provider failure message.",
+    });
   });
 });
 

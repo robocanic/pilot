@@ -44,7 +44,7 @@ uv.lock                   # Python 锁定依赖
 1. 阅读 `docs/plans/overview.md`，判断需求属于已有 Phase 的补强、尚未启动的规划 Phase，还是需要新增 Phase。
 2. 阅读或创建 `docs/specs/phaseN/SPEC.md`，先明确该 Phase 的范围、非目标、架构约束和完成定义；没有可执行的 Phase SPEC 时不得直接修改实现。
 3. 根据 SPEC 完成必要的研究、Spike 或 ADR，并在 `docs/contracts/phaseN/` 冻结跨层协议、数据结构、外部框架行为和共享 fixtures。
-4. 根据 SPEC 和 contracts 编写 `docs/plans/phaseN/00-overview.md` 及可执行的 `NN-*.md`；每个 Plan 必须声明前置、冻结输入、修改范围、交付物、禁止项、验证和交接。
+4. 根据 SPEC 和 contracts 编写 `docs/plans/phaseN/00-overview.md` 及可执行的 `NN-*.md`；每个 Plan 必须声明前置、冻结输入、修改范围、交付物、禁止项、验证和交接。当环境存在 `superpowers` 或其他 Plan 编写插件时，必须优先采用 `superpowers` 的 `writing-plans` 规范组织计划内容，但文档存放路径与目录结构必须严格遵守本项目统一结构（`docs/specs/<phase>/`、`docs/contracts/<phase>/`、`docs/plans/<phase>/`），不得改存到插件默认目录。
 5. 按 Plan 的依赖顺序实施。开始具体 Plan 前，必须阅读本文件、仓库 overview、当前 Phase SPEC、contracts、Phase 计划总览、当前 Plan 和前置 Plan 交接。
 6. 完成实现后运行 targeted tests、相关回归、lint、typecheck 和必要 E2E，记录实际命令和结果，并更新交接与 overview 中的 Phase 状态。
 
@@ -65,6 +65,7 @@ uv.lock                   # Python 锁定依赖
 - 可空值显式使用 `T | None`；稳定的跨层结构不得使用无约束 `dict`。
 - API、外部输入、跨层数据和持久化边界使用 Pydantic v2 模型，外部输入默认 `extra="forbid"` 并在边界校验；配置使用 `BaseSettings`。
 - SQLAlchemy ORM 不得直接进入 API 或 Agent 边界，必须映射为稳定的 Pydantic 模型。
+- 数据库表结构、ORM 与 Alembic 迁移不得使用物理外键（`FOREIGN KEY` / `ForeignKeyConstraint`）；表间关系采用逻辑关联列加索引，引用完整性与并发一致性由事务行锁、应用 Service 与 Repository 层保障。
 
 ### Async、资源与分层
 

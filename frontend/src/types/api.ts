@@ -1,9 +1,11 @@
 import {
   assertOnlyKeys,
   readArray,
+  readBoolean,
   readDateTime,
   readLiteral,
   readNonEmptyString,
+  readNonNegativeInteger,
   readNullableString,
   readPositiveInteger,
   readRecord,
@@ -15,6 +17,7 @@ import {
 export type EntityId = string;
 export type OpaqueCursor = string;
 export type AgentStatus = "idle" | "running" | "failed";
+export type TurnStatus = "running" | "completed" | "failed";
 export type RecordStatus = "normal" | "deleted";
 export type UserRole = "user" | "admin";
 export type MessageRole = "user" | "assistant" | "tool";
@@ -86,6 +89,38 @@ export type PublicToolCall = Readonly<{
   }>;
 }>;
 
+export type TurnUsage = Readonly<{
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}>;
+
+export type TurnResponse = Readonly<{
+  id: EntityId;
+  conversation_id: EntityId;
+  turn_no: string;
+  parent_turn_id: EntityId | null;
+  request_message_id: EntityId;
+  attempt_no: number;
+  is_active: boolean;
+  turn_status: TurnStatus;
+  final_message_id: EntityId | null;
+  provider: string;
+  model: string;
+  model_calls: number;
+  tool_calls: number;
+  usage: TurnUsage | null;
+  error: ConversationError | null;
+  started_at: string;
+  first_token_at: string | null;
+  finished_at: string | null;
+}>;
+
+export type TurnListResponse = Readonly<{
+  items: readonly TurnResponse[];
+  total_usage: TurnUsage | null;
+}>;
+
 export type MessageResponse = Readonly<{
   id: EntityId;
   conversation_id: EntityId;
@@ -95,6 +130,7 @@ export type MessageResponse = Readonly<{
   tool_calls: readonly PublicToolCall[] | null;
   tool_call_id: string | null;
   request_message_id: EntityId | null;
+  turn_id: EntityId | null;
   created_at: string;
 }>;
 
@@ -124,6 +160,7 @@ export type MessageCreate = Readonly<{
 export type MessageSubmissionResponse = Readonly<{
   conversation: ConversationResponse;
   user_message: MessageResponse;
+  turn: TurnResponse;
 }>;
 
 const ENTITY_ID_PATTERN = /^[1-9][0-9]*$/u;
@@ -249,6 +286,96 @@ export function parsePublicToolCall(value: unknown, path: string): PublicToolCal
   };
 }
 
+export function parseTurnUsage(value: unknown, path = "usage"): TurnUsage {
+  const record = readRecord(value, path);
+  assertOnlyKeys(record, ["input_tokens", "output_tokens", "total_tokens"], path);
+  return {
+    input_tokens: readNonNegativeInteger(record.input_tokens, `${path}.input_tokens`),
+    output_tokens: readNonNegativeInteger(record.output_tokens, `${path}.output_tokens`),
+    total_tokens: readNonNegativeInteger(record.total_tokens, `${path}.total_tokens`),
+  };
+}
+
+export function parseNullableTurnUsage(value: unknown, path = "usage"): TurnUsage | null {
+  return value === null ? null : parseTurnUsage(value, path);
+}
+
+function readNullableDateTime(value: unknown, path: string): string | null {
+  return value === null ? null : readDateTime(value, path);
+}
+
+export function parseTurnResponse(value: unknown, path = "turn"): TurnResponse {
+  const record = readRecord(value, path);
+  assertOnlyKeys(
+    record,
+    [
+      "id",
+      "conversation_id",
+      "turn_no",
+      "parent_turn_id",
+      "request_message_id",
+      "attempt_no",
+      "is_active",
+      "turn_status",
+      "final_message_id",
+      "provider",
+      "model",
+      "model_calls",
+      "tool_calls",
+      "usage",
+      "error",
+      "started_at",
+      "first_token_at",
+      "finished_at",
+    ],
+    path,
+  );
+  return {
+    id: parseEntityId(record.id, `${path}.id`),
+    conversation_id: parseEntityId(record.conversation_id, `${path}.conversation_id`),
+    turn_no: parseSequenceNumber(record.turn_no, `${path}.turn_no`),
+    parent_turn_id:
+      record.parent_turn_id === null
+        ? null
+        : parseEntityId(record.parent_turn_id, `${path}.parent_turn_id`),
+    request_message_id: parseEntityId(
+      record.request_message_id,
+      `${path}.request_message_id`,
+    ),
+    attempt_no: readPositiveInteger(record.attempt_no, `${path}.attempt_no`),
+    is_active: readBoolean(record.is_active, `${path}.is_active`),
+    turn_status: readLiteral(
+      record.turn_status,
+      ["running", "completed", "failed"],
+      `${path}.turn_status`,
+    ),
+    final_message_id:
+      record.final_message_id === null
+        ? null
+        : parseEntityId(record.final_message_id, `${path}.final_message_id`),
+    provider: readNonEmptyString(record.provider, `${path}.provider`),
+    model: readNonEmptyString(record.model, `${path}.model`),
+    model_calls: readNonNegativeInteger(record.model_calls, `${path}.model_calls`),
+    tool_calls: readNonNegativeInteger(record.tool_calls, `${path}.tool_calls`),
+    usage: parseNullableTurnUsage(record.usage, `${path}.usage`),
+    error: parseConversationError(record.error, `${path}.error`),
+    started_at: readDateTime(record.started_at, `${path}.started_at`),
+    first_token_at: readNullableDateTime(record.first_token_at, `${path}.first_token_at`),
+    finished_at: readNullableDateTime(record.finished_at, `${path}.finished_at`),
+  };
+}
+
+export function parseTurnListResponse(value: unknown): TurnListResponse {
+  const record = readRecord(value, "turn list");
+  assertOnlyKeys(record, ["items", "total_usage"], "turn list");
+  return {
+    items: readArray(record.items, "turn list.items").map((item, index) =>
+      parseTurnResponse(item, `turn list.items[${index}]`),
+    ),
+    total_usage: parseNullableTurnUsage(record.total_usage, "turn list.total_usage"),
+  };
+}
+
 export function parseMessageResponse(
   value: unknown,
   path = "message",
@@ -265,6 +392,7 @@ export function parseMessageResponse(
       "tool_calls",
       "tool_call_id",
       "request_message_id",
+      "turn_id",
       "created_at",
     ],
     path,
@@ -276,13 +404,23 @@ export function parseMessageResponse(
     record.request_message_id === null
       ? null
       : parseEntityId(record.request_message_id, `${path}.request_message_id`);
+  const turnId =
+    record.turn_id === null ? null : parseEntityId(record.turn_id, `${path}.turn_id`);
   const toolCalls =
     record.tool_calls === null
       ? null
       : readArray(record.tool_calls, `${path}.tool_calls`).map((item, index) =>
           parsePublicToolCall(item, `${path}.tool_calls[${index}]`),
         );
-  validateMessageRole(role, content, toolCalls, toolCallId, requestMessageId, path);
+  validateMessageRole(
+    role,
+    content,
+    toolCalls,
+    toolCallId,
+    requestMessageId,
+    turnId,
+    path,
+  );
   return {
     id: parseEntityId(record.id, `${path}.id`),
     conversation_id: parseEntityId(record.conversation_id, `${path}.conversation_id`),
@@ -292,6 +430,7 @@ export function parseMessageResponse(
     tool_calls: toolCalls,
     tool_call_id: toolCallId,
     request_message_id: requestMessageId,
+    turn_id: turnId,
     created_at: readDateTime(record.created_at, `${path}.created_at`),
   };
 }
@@ -302,6 +441,7 @@ export function validateMessageRole(
   toolCalls: readonly PublicToolCall[] | null,
   toolCallId: string | null,
   requestMessageId: EntityId | null,
+  turnId: EntityId | null,
   path: string,
 ): void {
   if (role === "user") {
@@ -309,7 +449,8 @@ export function validateMessageRole(
       content === null ||
       toolCalls !== null ||
       toolCallId !== null ||
-      requestMessageId !== null
+      requestMessageId !== null ||
+      turnId !== null
     ) {
       throw new ValidationError(`${path} has invalid user message fields`);
     }
@@ -317,6 +458,9 @@ export function validateMessageRole(
   }
   if (requestMessageId === null) {
     throw new ValidationError(`${path} requires request_message_id`);
+  }
+  if (turnId === null) {
+    throw new ValidationError(`${path} requires turn_id`);
   }
   if (role === "assistant") {
     if (toolCallId !== null || (content === null && (toolCalls === null || toolCalls.length === 0))) {
@@ -353,7 +497,7 @@ export function parseMessageListResponse(value: unknown): MessageListResponse {
 
 export function parseMessageSubmissionResponse(value: unknown): MessageSubmissionResponse {
   const record = readRecord(value, "message submission");
-  assertOnlyKeys(record, ["conversation", "user_message"], "message submission");
+  assertOnlyKeys(record, ["conversation", "user_message", "turn"], "message submission");
   const conversation = parseConversationResponse(
     record.conversation,
     "message submission.conversation",
@@ -362,14 +506,17 @@ export function parseMessageSubmissionResponse(value: unknown): MessageSubmissio
     record.user_message,
     "message submission.user_message",
   );
+  const turn = parseTurnResponse(record.turn, "message submission.turn");
   if (
     conversation.agent_status !== "running" ||
     conversation.id !== userMessage.conversation_id ||
-    userMessage.role !== "user"
+    userMessage.role !== "user" ||
+    turn.conversation_id !== conversation.id ||
+    turn.request_message_id !== userMessage.id
   ) {
     throw new ValidationError("message submission has inconsistent entities");
   }
-  return { conversation, user_message: userMessage };
+  return { conversation, user_message: userMessage, turn };
 }
 
 export function parseBootstrapResponse(value: unknown): BootstrapResponse {

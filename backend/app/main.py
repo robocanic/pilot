@@ -13,12 +13,15 @@ from backend.app.agent import (
 )
 from backend.app.agent.factory import AgentFactory
 from backend.app.agent.middleware import RepositoryMessagePersistence
-from backend.app.agent.providers import create_provider_registry
+from backend.app.agent.providers import (
+    create_provider_registry,
+    resolve_stream_usage,
+)
 from backend.app.agent.runner import AgentRunner, BaseClock, SystemClock
 from backend.app.agent.tools import ToolRegistry, create_web_fetch_tool
 from backend.app.api import (
+    RedisAgentEventSinkFactory,
     RepositoryConversationStreamAccess,
-    TaskScopedRedisAgentEventSink,
     UUIDCompletionIdFactory,
     build_api_router,
     configure_http_api,
@@ -133,8 +136,9 @@ def create_app(
     persistence = RepositoryMessagePersistence(
         session_factory,
         runtime.provider_adapter,
+        context_message_limit=resolved_settings.agent.messages.context_message_limit,
     )
-    event_sink = TaskScopedRedisAgentEventSink(
+    event_sink_factory = RedisAgentEventSinkFactory(
         redis,
         event_ttl_seconds=resolved_settings.events.redis_stream.ttl_seconds,
         stream_maxlen=resolved_settings.events.redis_stream.maxlen,
@@ -145,7 +149,7 @@ def create_app(
         persistence=persistence,
         tool_registry=runtime.tool_registry,
         tool_executor=runtime.tool_executor,
-        event_sink=event_sink,
+        event_sink_factory=event_sink_factory,
         completion_id_factory=runtime.completion_id_factory,
         clock=runtime.clock,
         agent_factory=runtime.agent_factory,
@@ -242,4 +246,8 @@ def _provider_config(settings: Settings) -> ProviderConfig:
         api_key=connection.api_key,
         request_timeout_seconds=connection.request_timeout_seconds,
         max_retries=connection.max_retries,
+        stream_usage=resolve_stream_usage(
+            settings.llm.compatibility_profile,
+            settings.llm.stream_usage,
+        ),
     )

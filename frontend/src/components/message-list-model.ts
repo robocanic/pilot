@@ -4,7 +4,7 @@ import type {
   ToolDisplay,
   ToolDisplayStatus,
 } from "@/stores";
-import type { EntityId, PublicToolCall } from "@/types";
+import type { EntityId, PublicToolCall, TurnUsage } from "@/types";
 
 export type MessageListUserEntry = Readonly<{
   kind: "user";
@@ -42,6 +42,7 @@ export type MessageListAgentLoopEntry = Readonly<{
   requestMessageId: string;
   items: readonly MessageListAgentLoopItem[];
   streaming: boolean;
+  usage: TurnUsage | null;
 }>;
 
 export type MessageListEntry =
@@ -58,6 +59,7 @@ export function buildMessageListEntries(
   streamingMessages: readonly StreamingAssistant[],
   liveTools: readonly ToolDisplay[],
   activeRequestMessageId: EntityId | null = null,
+  turnUsageByRequestId: Readonly<Record<EntityId, TurnUsage>> = {},
 ): readonly MessageListEntry[] {
   const persistedResults = new Map<string, DisplayMessage>();
   for (const message of messages) {
@@ -81,6 +83,7 @@ export function buildMessageListEntries(
       requestMessageId,
       items: [],
       streaming: false,
+      usage: turnUsageByRequestId[requestMessageId] ?? null,
     };
     loopsByRequestId.set(requestMessageId, loop);
     entries.push(loop);
@@ -219,6 +222,7 @@ type MutableAgentLoopEntry = {
   requestMessageId: string;
   items: MessageListAgentLoopItem[];
   streaming: boolean;
+  usage: TurnUsage | null;
 };
 
 export function parsePersistedToolError(

@@ -8,10 +8,17 @@ from backend.app.agent import (
     PersistedMessage,
     PersistedToolCall,
     ToolCallFunction,
+    TurnUsage,
     build_context,
+)
+from backend.app.agent.middleware.message_persistence import (
+    RepositoryMessagePersistence,
+    extract_step_usage,
 )
 from backend.app.agent.providers import OpenAIChatCompletionsAdapter
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages.ai import UsageMetadata
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 ADAPTER = OpenAIChatCompletionsAdapter(CompatibilityProfile.CUSTOM)
 
@@ -38,6 +45,7 @@ def assistant(
     sequence_no: int,
     *,
     tool_ids: tuple[str, ...] = (),
+    turn_id: int = 1,
 ) -> PersistedMessage:
     return PersistedMessage(
         id=message_id,
@@ -57,6 +65,7 @@ def assistant(
             or None
         ),
         request_message_id=1,
+        turn_id=turn_id,
     )
 
 
@@ -66,6 +75,7 @@ def tool(
     tool_call_id: str,
     *,
     request_message_id: int = 1,
+    turn_id: int = 1,
 ) -> PersistedMessage:
     return PersistedMessage(
         id=message_id,
@@ -76,6 +86,7 @@ def tool(
         content=f"tool-{message_id}",
         tool_call_id=tool_call_id,
         request_message_id=request_message_id,
+        turn_id=turn_id,
     )
 
 
@@ -130,6 +141,13 @@ def test_build_context_maps_roles_and_preserves_sequence() -> None:
         ),
         (
             [
+                assistant(2, 2, tool_ids=("call_1",), turn_id=1),
+                tool(3, 3, "call_1", turn_id=2),
+            ],
+            "tool_turn_mismatch",
+        ),
+        (
+            [
                 assistant(2, 2, tool_ids=("call_1", "call_2")),
                 tool(3, 3, "call_2"),
                 tool(4, 4, "call_1"),
@@ -181,3 +199,76 @@ def test_oversized_latest_tool_group_is_dropped_whole() -> None:
     )
 
     assert result == ()
+
+
+def test_extract_step_usage_returns_none_when_absent() -> None:
+    message = AIMessage(content="hello")
+    assert extract_step_usage(message) is None
+
+
+def test_extract_step_usage_parses_valid_usage_metadata() -> None:
+    message = AIMessage(
+        content="hello",
+        usage_metadata=UsageMetadata(
+            input_tokens=12,
+            output_tokens=8,
+            total_tokens=20,
+        ),
+    )
+    assert extract_step_usage(message) == TurnUsage(
+        input_tokens=12,
+        output_tokens=8,
+        total_tokens=20,
+    )
+
+
+def test_extract_step_usage_accepts_zero_token_counts() -> None:
+    message = AIMessage(
+        content="hello",
+        usage_metadata=UsageMetadata(
+            input_tokens=0,
+            output_tokens=0,
+            total_tokens=0,
+        ),
+    )
+    assert extract_step_usage(message) == TurnUsage(
+        input_tokens=0,
+        output_tokens=0,
+        total_tokens=0,
+    )
+
+
+@pytest.mark.parametrize(
+    "raw_usage",
+    [
+        {"input_tokens": -1, "output_tokens": 5, "total_tokens": 4},
+        {"input_tokens": 10, "output_tokens": -2, "total_tokens": 8},
+        {"input_tokens": 10, "output_tokens": 5, "total_tokens": -1},
+        {"input_tokens": True, "output_tokens": 5, "total_tokens": 6},
+        {"input_tokens": 10, "output_tokens": False, "total_tokens": 10},
+        {"input_tokens": "10", "output_tokens": 5, "total_tokens": 15},
+        {"input_tokens": 10},
+    ],
+)
+def test_extract_step_usage_rejects_invalid_usage_metadata(
+    raw_usage: dict[str, object],
+) -> None:
+    message = AIMessage(content="hello")
+    object.__setattr__(message, "usage_metadata", raw_usage)
+    assert extract_step_usage(message) is None
+
+
+def test_extract_step_usage_computes_total_when_omitted() -> None:
+    message = AIMessage(content="hello")
+    object.__setattr__(message, "usage_metadata", {"input_tokens": 10, "output_tokens": 5})
+    assert extract_step_usage(message) == TurnUsage(
+        input_tokens=10,
+        output_tokens=5,
+        total_tokens=15,
+    )
+
+
+def test_repository_persistence_rejects_non_positive_context_message_limit() -> None:
+    factory: async_sessionmaker[AsyncSession] = async_sessionmaker()
+    with pytest.raises(ValueError, match="context_message_limit"):
+        RepositoryMessagePersistence(factory, ADAPTER, context_message_limit=0)

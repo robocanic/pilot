@@ -1,8 +1,10 @@
 import { createSSRApp, defineComponent, h, type App as VueApp } from "vue";
+import { createMemoryHistory } from "vue-router";
 import { renderToString, type SSRContext } from "vue/server-renderer";
 import { describe, expect, it } from "vitest";
 
 import {
+  AppAgentLoop,
   AppConversationItem,
   AppMessageBubble,
   AppMessageList,
@@ -10,6 +12,7 @@ import {
   AppToolCallCard,
 } from "@/components";
 import { ApiClient, EventStreamClient } from "@/api";
+import { createAppRouter } from "@/router";
 import {
   ConversationStreamRuntime,
   StreamSnapshotRepository,
@@ -17,7 +20,8 @@ import {
   type ToolDisplay,
   useConversationStreamStore,
 } from "@/stores";
-import { parseEntityId } from "@/types";
+import { parseConversationResponse, parseEntityId, type TurnResponse } from "@/types";
+import { ConversationWorkspaceView } from "@/views";
 
 import {
   createFakeStoreHarness,
@@ -31,6 +35,7 @@ import {
   derivedToolChunkEvent,
   goldenDefaultEvent,
   goldenAgentEvent,
+  loadHttpGolden,
 } from "../streaming/fixtures";
 
 const userId = parseEntityId("1", "user");
@@ -89,12 +94,24 @@ const DropdownItemStub = defineComponent({
   },
 });
 
+const XSenderStub = defineComponent({
+  name: "XSender",
+  setup(_props, { slots }) {
+    return () =>
+      h("div", { class: "x-sender-stub" }, [
+        slots["action-list"]?.(),
+        slots.footer?.(),
+      ]);
+  },
+});
+
 function registerUiStubs(app: VueApp): VueApp {
   app.component("Bubble", BubbleStub);
   app.component("ElDrawer", DrawerStub);
   app.component("ElDropdown", DropdownStub);
   app.component("ElDropdownMenu", DropdownMenuStub);
   app.component("ElDropdownItem", DropdownItemStub);
+  app.component("XSender", XSenderStub);
   return app;
 }
 
@@ -377,6 +394,143 @@ describe("conversation UI rendering", () => {
     );
     expect(html).not.toContain("right-rail");
   });
+
+  it("renders per-turn token usage when present and hides it when null", async () => {
+    const withUsage = await renderToString(
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(AppAgentLoop, {
+              requestMessageId,
+              items: [
+                {
+                  kind: "assistant",
+                  key: "message:457",
+                  messageId: "457",
+                  content: "Hello",
+                  streaming: false,
+                },
+              ],
+              streaming: false,
+              usage: {
+                input_tokens: 120,
+                output_tokens: 45,
+                total_tokens: 165,
+              },
+            }),
+        }),
+      ),
+    );
+    const withoutUsage = await renderToString(
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(AppAgentLoop, {
+              requestMessageId,
+              items: [
+                {
+                  kind: "assistant",
+                  key: "message:457",
+                  messageId: "457",
+                  content: "Hello",
+                  streaming: false,
+                },
+              ],
+              streaming: false,
+              usage: null,
+            }),
+        }),
+      ),
+    );
+
+    expect(withUsage).toContain('data-testid="turn-token-usage"');
+    expect(withUsage).toContain('aria-live="off"');
+    expect(withUsage).toContain("165");
+    expect(withUsage).toContain("120");
+    expect(withUsage).toContain("45");
+    expect(withoutUsage).not.toContain('data-testid="turn-token-usage"');
+  });
+
+  it("forwards turnUsageByRequestId in AppMessageList only to matching turns", async () => {
+    const secondRequestId = parseEntityId("500", "second request message");
+    const messages: readonly DisplayMessage[] = [
+      displayMessage("456", "1", "user", "First", null),
+      displayMessage("457", "2", "assistant", "First reply", null),
+      displayMessage("500", "3", "user", "Second", null),
+      {
+        ...displayMessage("501", "4", "assistant", "Second reply", null),
+        request_message_id: secondRequestId,
+      },
+    ];
+    const html = await renderToString(
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(AppMessageList, {
+              messages,
+              streamingMessages: [],
+              tools: [],
+              turnUsageByRequestId: {
+                [requestMessageId]: {
+                  input_tokens: 80,
+                  output_tokens: 20,
+                  total_tokens: 100,
+                },
+              },
+              loading: false,
+            }),
+        }),
+      ),
+    );
+
+    expect(countOccurrences(html, 'data-testid="turn-token-usage"')).toBe(1);
+    expect(html).toContain("100");
+    expect(html).toContain("80");
+    expect(html).toContain("20");
+  });
+
+  it("renders conversation cumulative token usage in workspace header and hides it when null", async () => {
+    const harness = createFakeStoreHarness();
+    const router = createAppRouter(createMemoryHistory());
+    await router.push(`/c/${conversationId}`);
+    const conversation = parseConversationResponse(
+      loadHttpGolden().conversation_detail,
+    );
+    harness.conversations.current = conversation;
+    harness.conversations.items = [conversation];
+    harness.turns.upsertTurn(
+      turnRecord("700", "1", requestMessageId, null),
+    );
+
+    const emptyUsageHtml = await renderToString(
+      registerUiStubs(
+        createSSRApp(ConversationWorkspaceView)
+          .use(harness.pinia)
+          .use(router),
+      ),
+    );
+    expect(emptyUsageHtml).not.toContain('data-testid="conversation-token-usage"');
+
+    const secondRequestId = parseEntityId("500", "second request message");
+    harness.turns.updateUsage(conversation.id, secondRequestId, {
+      input_tokens: 100,
+      output_tokens: 50,
+      total_tokens: 150,
+    });
+
+    const liveUsageHtml = await renderToString(
+      registerUiStubs(
+        createSSRApp(ConversationWorkspaceView)
+          .use(harness.pinia)
+          .use(router),
+      ),
+    );
+    expect(liveUsageHtml).toContain('data-testid="conversation-token-usage"');
+    expect(liveUsageHtml).toContain('aria-live="off"');
+    expect(liveUsageHtml).toContain("150");
+    expect(liveUsageHtml).toContain("100");
+    expect(liveUsageHtml).toContain("50");
+  });
 });
 
 function displayMessage(
@@ -427,4 +581,32 @@ function toolDisplay(
 
 function countOccurrences(value: string, needle: string): number {
   return value.split(needle).length - 1;
+}
+
+function turnRecord(
+  id: string,
+  turnNo: string,
+  reqMessageId: string,
+  usage: TurnResponse["usage"],
+): TurnResponse {
+  return {
+    id: parseEntityId(id, "turn"),
+    conversation_id: conversationId,
+    turn_no: turnNo,
+    parent_turn_id: null,
+    request_message_id: reqMessageId,
+    attempt_no: 1,
+    is_active: true,
+    turn_status: "completed",
+    final_message_id: null,
+    provider: "openai",
+    model: "gpt-test",
+    model_calls: 1,
+    tool_calls: 0,
+    usage,
+    error: null,
+    started_at: "2026-07-26T00:00:00Z",
+    first_token_at: null,
+    finished_at: "2026-07-26T00:00:01Z",
+  };
 }

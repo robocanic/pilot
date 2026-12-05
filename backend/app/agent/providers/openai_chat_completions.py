@@ -23,6 +23,7 @@ from langchain_core.messages import (
     BaseMessage,
     BaseMessageChunk,
     HumanMessage,
+    InvalidToolCall,
     ToolCall,
     ToolMessage,
 )
@@ -64,6 +65,8 @@ class _ProfiledChatOpenAI(ChatOpenAI):
     ) -> dict[str, object]:
         capabilities = get_profile_capabilities(self._compatibility_profile)
         forbidden = capabilities.unsupported_optional_parameters.intersection(kwargs)
+        if self.stream_usage:
+            forbidden = forbidden - {"stream_options"}
         if forbidden:
             raise ProviderConfigurationError(
                 "unsupported_provider_parameter",
@@ -150,7 +153,7 @@ class OpenAIChatCompletionsAdapter(BaseChatModelAdapter):
                 "request_timeout": config.request_timeout_seconds,
                 "max_retries": config.max_retries,
                 "streaming": True,
-                "stream_usage": False,
+                "stream_usage": config.stream_usage,
                 "use_responses_api": False,
             }
             model: _ProfiledChatOpenAI
@@ -188,11 +191,11 @@ class OpenAIChatCompletionsAdapter(BaseChatModelAdapter):
                 id=str(message.id),
             )
 
-        tool_calls = self._restore_tool_calls(message)
+        tool_calls, invalid_tool_calls = self._restore_tool_calls(message)
         additional_kwargs: dict[str, object] = {}
         reasoning = (
             self._restore_reasoning_content(message.provider_state)
-            if tool_calls
+            if (tool_calls or invalid_tool_calls)
             else None
         )
         if reasoning is not None:
@@ -201,15 +204,15 @@ class OpenAIChatCompletionsAdapter(BaseChatModelAdapter):
             content=message.content or "",
             id=str(message.id),
             tool_calls=tool_calls,
+            invalid_tool_calls=invalid_tool_calls,
             additional_kwargs=additional_kwargs,
         )
 
     @override
     def extract_provider_state(self, message: AIMessage) -> ProviderState | None:
         capabilities = get_profile_capabilities(self.profile)
-        if (
-            not capabilities.supports_reasoning_continuation
-            or not message.tool_calls
+        if not capabilities.supports_reasoning_continuation or not (
+            message.tool_calls or message.invalid_tool_calls
         ):
             return None
         reasoning = message.additional_kwargs.get(_REASONING_STATE_FIELD)
@@ -225,18 +228,25 @@ class OpenAIChatCompletionsAdapter(BaseChatModelAdapter):
     def _restore_tool_calls(
         self,
         message: PersistedMessage,
-    ) -> list[ToolCall]:
+    ) -> tuple[list[ToolCall], list[InvalidToolCall]]:
         restored: list[ToolCall] = []
+        invalid: list[InvalidToolCall] = []
         for tool_call in message.tool_calls or ():
             try:
                 arguments = _TOOL_ARGUMENTS.validate_json(
                     tool_call.function.arguments
                 )
-            except ValidationError as exc:
-                raise ProviderConfigurationError(
-                    "invalid_tool_arguments",
-                    "Persisted tool arguments are not a JSON object.",
-                ) from exc
+            except ValidationError:
+                invalid.append(
+                    InvalidToolCall(
+                        name=tool_call.function.name,
+                        args=tool_call.function.arguments,
+                        id=tool_call.id,
+                        error=None,
+                        type="invalid_tool_call",
+                    )
+                )
+                continue
             restored.append(
                 ToolCall(
                     name=tool_call.function.name,
@@ -245,7 +255,7 @@ class OpenAIChatCompletionsAdapter(BaseChatModelAdapter):
                     type="tool_call",
                 )
             )
-        return restored
+        return restored, invalid
 
     def _restore_reasoning_content(
         self,

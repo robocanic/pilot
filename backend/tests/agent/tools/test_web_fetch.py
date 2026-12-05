@@ -18,7 +18,7 @@ from backend.app.main import _build_default_agent_runtime
 from pydantic import JsonValue, TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
-_CONTEXT = AgentExecutionContext(user_id=1, conversation_id=2, request_message_id=3)
+_CONTEXT = AgentExecutionContext(user_id=1, conversation_id=2, request_message_id=3, turn_id=4)
 
 
 async def public_resolver(host: str, port: int) -> Sequence[str]:

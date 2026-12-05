@@ -226,6 +226,43 @@ describe("message list tool trace model", () => {
       "message:501",
     ]);
   });
+
+  it("populates turn usage on each agent loop from turnUsageByRequestId and defaults missing turns to null", () => {
+    const secondRequestId = parseEntityId("500", "second request message");
+    const entries = buildMessageListEntries(
+      [
+        message("456", "1", "user", "First request", null),
+        message("457", "2", "assistant", "First answer", null),
+        message("500", "3", "user", "Second request", null),
+        message(
+          "501",
+          "4",
+          "assistant",
+          "Second answer",
+          null,
+          null,
+          secondRequestId,
+        ),
+      ],
+      [],
+      [],
+      null,
+      {
+        [requestMessageId]: {
+          input_tokens: 120,
+          output_tokens: 45,
+          total_tokens: 165,
+        },
+      },
+    );
+
+    expect(expectAgentLoop(entries[1]).usage).toEqual({
+      input_tokens: 120,
+      output_tokens: 45,
+      total_tokens: 165,
+    });
+    expect(expectAgentLoop(entries[3]).usage).toBeNull();
+  });
 });
 
 describe("persisted Tool error parser", () => {

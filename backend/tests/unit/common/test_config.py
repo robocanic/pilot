@@ -336,3 +336,45 @@ def test_config_example_contains_only_obvious_api_key_placeholder() -> None:
     assert value == "replace-with-provider-api-key"
     assert isinstance(value, str)
     assert not value.startswith(("sk-", "AIza", "xai-"))
+
+
+def _load_example_settings(
+    tmp_path: Path,
+    *,
+    llm_overrides: dict[str, object] | None = None,
+    agent_loop_overrides: dict[str, object] | None = None,
+) -> Settings:
+    example_path = Path(__file__).parents[3] / "config.example.yaml"
+    document: object = yaml.safe_load(example_path.read_text(encoding="utf-8"))
+    assert isinstance(document, dict)
+    if llm_overrides is not None:
+        llm = document["llm"]
+        assert isinstance(llm, dict)
+        llm.update(llm_overrides)
+    if agent_loop_overrides is not None:
+        agent = document["agent"]
+        assert isinstance(agent, dict)
+        loop = agent["loop"]
+        assert isinstance(loop, dict)
+        loop.update(agent_loop_overrides)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return Settings.load(config_file=config_path)
+
+
+def test_llm_stream_usage_defaults_to_none_and_accepts_explicit_booleans(tmp_path: Path) -> None:
+    default_settings = _load_example_settings(tmp_path)
+    assert default_settings.llm.stream_usage is None
+    assert (
+        _load_example_settings(tmp_path, llm_overrides={"stream_usage": True}).llm.stream_usage
+        is True
+    )
+    assert (
+        _load_example_settings(tmp_path, llm_overrides={"stream_usage": False}).llm.stream_usage
+        is False
+    )
+
+
+def test_agent_loop_settings_reject_unknown_timeout_key(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError):
+        _load_example_settings(tmp_path, agent_loop_overrides={"max_loop_duration_seconds": 300})

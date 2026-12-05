@@ -5,6 +5,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Annotated
 
+from backend.app.agent import TurnUsage
 from backend.app.api.dependencies import (
     get_conversation_service,
     get_current_user,
@@ -12,7 +13,7 @@ from backend.app.api.dependencies import (
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
 from backend.app.common.errors import AppError
-from backend.app.db import UserRecord
+from backend.app.db import TurnRecord, UserRecord
 from backend.app.schemas.common import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -31,6 +32,12 @@ from backend.app.schemas.conversation import (
     ConversationUpdate,
 )
 from backend.app.schemas.message import MessageListResponse, MessageResponse
+from backend.app.schemas.turn import (
+    TurnError,
+    TurnListResponse,
+    TurnResponse,
+    TurnUsageResponse,
+)
 from backend.app.services.conversations import ConversationService
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 
@@ -167,12 +174,34 @@ def build_conversations_router() -> APIRouter:
             limit=limit,
         )
         return MessageListResponse(
-            items=tuple(MessageResponse.from_record(item) for item in page.items),
+            items=tuple(
+                MessageResponse.from_record(item, turn_id=item.turn_id)
+                for item in page.items
+            ),
             next_cursor=(
                 encode_message_cursor(page.next_sequence_no)
                 if page.next_sequence_no is not None
                 else None
             ),
+        )
+
+    @router.get(
+        "/conversations/{conversation_id}/turns",
+        response_model=TurnListResponse,
+        tags=["turns"],
+    )
+    async def list_turns(
+        conversation_id: ConversationIdPath,
+        user: Annotated[UserRecord, Depends(get_current_user)],
+        service: Annotated[ConversationService, Depends(get_conversation_service)],
+    ) -> TurnListResponse:
+        turns = await service.list_active_turns(
+            user_id=user.id,
+            conversation_id=int(conversation_id),
+        )
+        return TurnListResponse(
+            items=tuple(turn_response_from_record(turn) for turn in turns),
+            total_usage=_aggregate_turn_usage(turns),
         )
 
     document_error_responses(
@@ -184,6 +213,55 @@ def build_conversations_router() -> APIRouter:
         HTTPStatus.SERVICE_UNAVAILABLE,
     )
     return router
+
+
+def turn_response_from_record(record: TurnRecord) -> TurnResponse:
+    error = (
+        TurnError(code=record.error_code, message=record.error_message)
+        if record.error_code is not None and record.error_message is not None
+        else None
+    )
+    usage = (
+        TurnUsageResponse.from_domain(record.usage)
+        if record.usage is not None
+        else None
+    )
+    return TurnResponse(
+        id=str(record.id),
+        conversation_id=str(record.conversation_id),
+        turn_no=str(record.turn_no),
+        parent_turn_id=(
+            str(record.parent_turn_id) if record.parent_turn_id is not None else None
+        ),
+        request_message_id=str(record.request_message_id),
+        attempt_no=record.attempt_no,
+        is_active=record.is_active,
+        turn_status=record.turn_status,
+        final_message_id=(
+            str(record.final_message_id)
+            if record.final_message_id is not None
+            else None
+        ),
+        provider=record.provider,
+        model=record.model,
+        model_calls=record.model_calls,
+        tool_calls=record.tool_calls,
+        usage=usage,
+        error=error,
+        started_at=record.started_at,
+        first_token_at=record.first_token_at,
+        finished_at=record.finished_at,
+    )
+
+
+def _aggregate_turn_usage(turns: tuple[TurnRecord, ...]) -> TurnUsageResponse | None:
+    total: TurnUsage | None = None
+    for turn in turns:
+        usage = turn.usage
+        if usage is None:
+            continue
+        total = usage if total is None else total.add(usage)
+    return TurnUsageResponse.from_domain(total) if total is not None else None
 
 
 def _invalid_cursor() -> AppError:

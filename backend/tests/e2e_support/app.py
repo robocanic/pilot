@@ -45,16 +45,18 @@ from backend.app.db import AsyncSessionFactory, session_scope
 from backend.app.main import AgentRuntimeComponents, create_app
 from backend.tests.fakes.llm import (
     FakeChatModelAdapter,
+    ScriptedFailure,
     ScriptedStep,
     ScriptedStreamingChatModel,
     ScriptedTextResponse,
     ScriptedToolCall,
     ScriptedToolResponse,
+    ScriptedUsage,
 )
 from backend.tests.fakes.tools import FakeToolArguments
 from fastapi import APIRouter, FastAPI, Response, status
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk
 from pydantic import (
     AnyHttpUrl,
@@ -88,13 +90,15 @@ class E2EScenarioState:
         self.release_final_chunk.clear()
         self.tool_completed.clear()
         self.tool_call_count = 0
+        if self.model is not None:
+            self.model.reset_state()
 
 
 class BarrierStreamingChatModel(ScriptedStreamingChatModel):
-    """Pause after publishing the first chunk of the final model response."""
+    """Deterministic prompt-routed E2E chat model with optional chunk barriers."""
 
     _scenario: E2EScenarioState = PrivateAttr()
-    _paused: bool = PrivateAttr(default=False)
+    _paused_message_ids: set[str] = PrivateAttr(default_factory=set)
 
     def __init__(
         self,
@@ -104,6 +108,30 @@ class BarrierStreamingChatModel(ScriptedStreamingChatModel):
     ) -> None:
         super().__init__(script=script)
         self._scenario = scenario
+        self._paused_message_ids = set()
+
+    def reset_state(self) -> None:
+        self.call_count = 0
+        self.observed_messages.clear()
+        self._paused_message_ids.clear()
+
+    @override
+    def _next_step(
+        self,
+        messages: list[BaseMessage],
+    ) -> ScriptedToolResponse | ScriptedTextResponse:
+        self.observed_messages.append(tuple(messages))
+        self.call_count += 1
+        step = _select_e2e_step(
+            messages,
+            call_number=self.call_count,
+            default_script=self.script,
+        )
+        if isinstance(step, ScriptedFailure):
+            raise RuntimeError(step.message)
+        if not isinstance(step, ScriptedToolResponse | ScriptedTextResponse):
+            raise AssertionError("scripted E2E model received an invalid step")
+        return step
 
     @override
     async def _astream(
@@ -120,10 +148,92 @@ class BarrierStreamingChatModel(ScriptedStreamingChatModel):
             **kwargs,
         ):
             yield chunk
-            if self.call_count == 2 and not self._paused:
-                self._paused = True
+            message_id = chunk.message.id
+            if (
+                isinstance(message_id, str)
+                and _should_pause_after_first_chunk(message_id)
+                and message_id not in self._paused_message_ids
+            ):
+                self._paused_message_ids.add(message_id)
                 self._scenario.final_chunk_paused.set()
                 await self._scenario.release_final_chunk.wait()
+
+
+def _latest_turn_context(messages: list[BaseMessage]) -> tuple[str, int]:
+    latest_human_index = -1
+    latest_prompt = ""
+    for index, message in enumerate(messages):
+        if isinstance(message, HumanMessage):
+            latest_human_index = index
+            latest_prompt = (
+                message.content if isinstance(message.content, str) else ""
+            )
+    if latest_human_index < 0:
+        return ("", 0)
+    tool_results_after_human = sum(
+        1
+        for message in messages[latest_human_index + 1 :]
+        if isinstance(message, ToolMessage)
+    )
+    return (latest_prompt.strip(), tool_results_after_human)
+
+
+def _select_e2e_step(
+    messages: list[BaseMessage],
+    *,
+    call_number: int,
+    default_script: tuple[ScriptedStep, ...],
+) -> ScriptedStep:
+    prompt, tool_results = _latest_turn_context(messages)
+    if prompt == "trigger-failure":
+        return ScriptedFailure(message="scripted e2e failure")
+    if prompt == "no-usage":
+        return ScriptedTextResponse(
+            message_id=f"e2e-no-usage-{call_number}",
+            chunks=("Reply without ", "usage metadata."),
+            usage=None,
+        )
+    if prompt == "multi-step-usage":
+        if tool_results == 0:
+            return ScriptedToolResponse(
+                message_id=f"e2e-multi-step-tool-{call_number}",
+                calls=(
+                    ScriptedToolCall(
+                        id=f"call-e2e-multi-{call_number}",
+                        name="echo",
+                        argument_fragments=('{"value":', '"turn1"}'),
+                    ),
+                ),
+                usage=ScriptedUsage(input_tokens=100, output_tokens=20),
+            )
+        return ScriptedTextResponse(
+            message_id=f"e2e-multi-step-final-{call_number}",
+            chunks=("Turn 1 complete: ", "step two done."),
+            usage=ScriptedUsage(input_tokens=150, output_tokens=30),
+        )
+    if prompt == "turn-two-usage":
+        return ScriptedTextResponse(
+            message_id=f"e2e-turn-two-{call_number}",
+            chunks=("Turn 2 ", "immediate reply."),
+            usage=ScriptedUsage(input_tokens=80, output_tokens=40),
+        )
+    if prompt == "turn-after-failure":
+        return ScriptedTextResponse(
+            message_id=f"e2e-recovered-{call_number}",
+            chunks=("Recovered ", "successfully."),
+            usage=ScriptedUsage(input_tokens=45, output_tokens=15),
+        )
+    if not default_script:
+        raise AssertionError("scripted E2E model requires a default script")
+    if tool_results == 0:
+        return default_script[0]
+    return default_script[1] if len(default_script) > 1 else default_script[-1]
+
+
+def _should_pause_after_first_chunk(message_id: str) -> bool:
+    return message_id == "e2e-final-response" or message_id.startswith(
+        "e2e-multi-step-final-"
+    )
 
 
 class E2EScenarioStatus(BaseModel):
@@ -159,10 +269,12 @@ def create_e2e_app() -> FastAPI:
                         argument_fragments=('{"value":', '"browser"}'),
                     ),
                 ),
+                usage=ScriptedUsage(input_tokens=10, output_tokens=5),
             ),
             ScriptedTextResponse(
                 message_id="e2e-final-response",
                 chunks=("Final answer ", "after refresh."),
+                usage=ScriptedUsage(input_tokens=15, output_tokens=8),
             ),
         ),
         scenario=scenario,
@@ -225,7 +337,10 @@ async def _reset_test_data(application: FastAPI) -> None:
     )
     async with session_scope(session_factory) as session:
         await session.execute(
-            text("TRUNCATE TABLE messages, conversations, users RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE TABLE turns, messages, conversations, users "
+                "RESTART IDENTITY CASCADE"
+            )
         )
     redis = cast(Redis, application.state.redis)
     await redis.flushdb()
@@ -251,6 +366,13 @@ def _install_control_routes(
     @router.post("/release", response_model=E2EScenarioStatus)
     async def release_final_chunk() -> E2EScenarioStatus:
         scenario.release_final_chunk.set()
+        return await get_status()
+
+    @router.post("/reset", response_model=E2EScenarioStatus)
+    async def reset_scenario() -> E2EScenarioStatus:
+        scenario.release_final_chunk.set()
+        scenario.reset()
+        await _reset_test_data(application)
         return await get_status()
 
     @router.post("/revoke-sessions", status_code=status.HTTP_204_NO_CONTENT)

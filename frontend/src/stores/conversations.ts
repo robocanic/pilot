@@ -82,6 +82,17 @@ export const useConversationStore = defineStore("conversations", {
       this.updateInPlace(conversation);
       return conversation;
     },
+    async refresh(
+      conversationId: EntityId,
+      api: ApiClient = apiClient,
+    ): Promise<ConversationResponse | null> {
+      const conversation = await api.getConversation(conversationId);
+      this.upsert(conversation);
+      if (this.current?.id === conversationId) {
+        this.current = conversation;
+      }
+      return conversation;
+    },
     async rename(
       conversationId: EntityId,
       input: ConversationUpdate,

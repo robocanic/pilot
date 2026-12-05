@@ -1,10 +1,15 @@
 """Public Phase 1 SSE schemas."""
 
+from __future__ import annotations
+
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+
+if TYPE_CHECKING:
+    from backend.app.agent.models import TurnUsage
 
 
 class FrozenSchema(BaseModel):
@@ -94,18 +99,33 @@ class PublicToolCall(FrozenSchema):
     function: PublicToolCallFunction
 
 
+class TurnUsageResponse(FrozenSchema):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+
+    @classmethod
+    def from_domain(cls, usage: TurnUsage) -> Self:
+        return cls(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            total_tokens=usage.total_tokens,
+        )
+
+
 class PublicMessage(FrozenSchema):
     id: str
     conversation_id: str
     sequence_no: str
     request_message_id: str
+    turn_id: str = Field(pattern=r"^[1-9][0-9]*$")
     role: Literal["assistant", "tool"]
     content: str | None
     tool_calls: tuple[PublicToolCall, ...] | None = None
     tool_call_id: str | None = None
 
     @model_validator(mode="after")
-    def validate_role_fields(self) -> "PublicMessage":
+    def validate_role_fields(self) -> PublicMessage:
         if self.role == "assistant" and self.tool_call_id is not None:
             raise ValueError("assistant messages cannot have tool_call_id")
         if self.role == "tool" and (self.tool_call_id is None or self.tool_calls is not None):
@@ -117,17 +137,21 @@ class MessagePersistedData(FrozenSchema):
     message_kind: Literal["assistant", "tool"]
     completion_id: str | None = None
     tool_call_id: str | None = None
+    usage: TurnUsageResponse | None = None
     message: PublicMessage
 
     @model_validator(mode="after")
-    def validate_discriminator(self) -> "MessagePersistedData":
+    def validate_discriminator(self) -> MessagePersistedData:
         if self.message_kind != self.message.role:
             raise ValueError("message_kind must match message.role")
         if self.message_kind == "assistant":
             if self.completion_id is None or self.tool_call_id is not None:
                 raise ValueError("assistant persisted events require only completion_id")
-        elif self.tool_call_id is None or self.completion_id is not None:
-            raise ValueError("tool persisted events require only tool_call_id")
+        else:
+            if self.tool_call_id is None or self.completion_id is not None:
+                raise ValueError("tool persisted events require only tool_call_id")
+            if self.usage is not None:
+                raise ValueError("tool persisted events cannot include usage")
         return self
 
 
@@ -148,11 +172,13 @@ class ToolFailedData(ToolCompletedData):
 
 class LoopCompletedData(FrozenSchema):
     final_message_id: str
+    usage: TurnUsageResponse | None = None
 
 
 class LoopFailedData(FrozenSchema):
     code: str
     message: str
+    usage: TurnUsageResponse | None = None
 
 
 class StreamResetData(FrozenSchema):
@@ -176,12 +202,13 @@ class AgentEventEnvelope(FrozenSchema):
     schema_version: Literal[1] = 1
     conversation_id: str = Field(pattern=r"^[1-9][0-9]*$")
     request_message_id: str = Field(pattern=r"^[1-9][0-9]*$")
+    turn_id: str = Field(pattern=r"^[1-9][0-9]*$")
     type: AgentEventType
     created_at: datetime
     data: AgentEventData
 
     @model_validator(mode="after")
-    def validate_event_data(self) -> "AgentEventEnvelope":
+    def validate_event_data(self) -> AgentEventEnvelope:
         expected: dict[AgentEventType, type[FrozenSchema]] = {
             AgentEventType.LOOP_STARTED: LoopStartedData,
             AgentEventType.MESSAGE_PERSISTED: MessagePersistedData,

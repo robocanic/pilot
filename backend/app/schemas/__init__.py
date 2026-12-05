@@ -23,6 +23,7 @@ from backend.app.schemas.sse import (
     ToolCompletedData,
     ToolFailedData,
     ToolStartedData,
+    TurnUsageResponse,
 )
 
 __all__ = [
@@ -48,4 +49,5 @@ __all__ = [
     "ToolCompletedData",
     "ToolFailedData",
     "ToolStartedData",
+    "TurnUsageResponse",
 ]

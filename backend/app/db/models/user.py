@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from backend.app.db.base import AuditMixin, Base, UserRole, enum_values
 from sqlalchemy import BigInteger, Identity, String
 from sqlalchemy.dialects.postgresql import ENUM as PostgreSQLEnum
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-
-if TYPE_CHECKING:
-    from backend.app.db.models.conversation import Conversation
-    from backend.app.db.models.message import Message
+from sqlalchemy.orm import Mapped, mapped_column
 
 
 class User(AuditMixin, Base):
@@ -35,13 +29,4 @@ class User(AuditMixin, Base):
         ),
         nullable=False,
         server_default=UserRole.USER.value,
-    )
-
-    conversations: Mapped[list[Conversation]] = relationship(
-        back_populates="user",
-        lazy="raise",
-    )
-    messages: Mapped[list[Message]] = relationship(
-        back_populates="user",
-        lazy="raise",
     )

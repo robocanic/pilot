@@ -15,6 +15,7 @@ def test_disabled_launcher_fails_closed() -> None:
             user_id=1,
             conversation_id=2,
             request_message_id=3,
+            turn_id=4,
         )
     )
 

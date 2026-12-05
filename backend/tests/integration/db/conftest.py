@@ -49,7 +49,7 @@ def session_factory(database_engine: AsyncEngine) -> AsyncSessionFactory:
 async def clean_business_tables(database_engine: AsyncEngine) -> AsyncIterator[None]:
     async with database_engine.begin() as connection:
         await connection.execute(
-            text("TRUNCATE TABLE messages, conversations, users RESTART IDENTITY CASCADE")
+            text("TRUNCATE TABLE messages, turns, conversations, users RESTART IDENTITY CASCADE")
         )
     yield
 

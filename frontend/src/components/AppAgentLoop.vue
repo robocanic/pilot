@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
+import type { TurnUsage } from "@/types";
+
 import type {
   MessageListAgentLoopItem,
   MessageListAssistantItem,
@@ -9,11 +11,17 @@ import type {
 import AppMarkdown from "./AppMarkdown.vue";
 import AppToolStepGroup from "./AppToolStepGroup.vue";
 
-const props = defineProps<{
-  requestMessageId: string;
-  items: readonly MessageListAgentLoopItem[];
-  streaming: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    requestMessageId: string;
+    items: readonly MessageListAgentLoopItem[];
+    streaming: boolean;
+    usage?: TurnUsage | null;
+  }>(),
+  {
+    usage: null,
+  },
+);
 
 type AssistantSegment = Readonly<{
   kind: "assistant";
@@ -94,6 +102,16 @@ const segments = computed<readonly AgentLoopSegment[]>(() => {
           >
             正在思考<span aria-hidden="true">…</span>
           </p>
+          <footer
+            v-if="props.usage !== null"
+            class="agent-loop__usage"
+            data-testid="turn-token-usage"
+            aria-live="off"
+          >
+            {{
+              `Tokens: ${props.usage.total_tokens}（输入 ${props.usage.input_tokens} · 输出 ${props.usage.output_tokens}）`
+            }}
+          </footer>
           <span v-if="props.streaming" class="visually-hidden" role="status">
             Pilot 正在生成回复
           </span>

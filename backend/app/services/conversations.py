@@ -14,6 +14,8 @@ from backend.app.db import (
     CreateConversation,
     MessageRecord,
     MessageRepository,
+    TurnRecord,
+    TurnRepository,
     UserRepository,
     session_scope,
 )
@@ -169,6 +171,24 @@ class ConversationService:
         items = records[:limit]
         next_sequence_no = items[-1].sequence_no if len(records) > limit else None
         return MessagePage(items=items, next_sequence_no=next_sequence_no)
+
+    async def list_active_turns(
+        self,
+        *,
+        user_id: int,
+        conversation_id: int,
+    ) -> tuple[TurnRecord, ...]:
+        async with session_scope(self._session_factory) as session:
+            conversation = await ConversationRepository(session).get_normal_for_user(
+                user_id,
+                conversation_id,
+            )
+            if conversation is None:
+                raise _conversation_not_found()
+            return await TurnRepository(session).list_active_for_conversation(
+                user_id,
+                conversation_id,
+            )
 
 
 def _validate_limit(limit: int) -> None:

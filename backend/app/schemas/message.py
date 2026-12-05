@@ -9,6 +9,7 @@ from backend.app.agent import MessageRole, PersistedToolCall
 from backend.app.db import MessageRecord
 from backend.app.schemas.common import ApiModel, EntityId, SequenceNumber, UtcDatetime
 from backend.app.schemas.conversation import ConversationResponse
+from backend.app.schemas.turn import TurnResponse
 from pydantic import field_validator
 
 
@@ -33,10 +34,16 @@ class MessageResponse(ApiModel):
     tool_calls: tuple[PersistedToolCall, ...] | None
     tool_call_id: str | None
     request_message_id: EntityId | None
+    turn_id: EntityId | None
     created_at: UtcDatetime
 
     @classmethod
-    def from_record(cls, record: MessageRecord) -> Self:
+    def from_record(
+        cls,
+        record: MessageRecord,
+        *,
+        turn_id: int | None = None,
+    ) -> Self:
         return cls(
             id=str(record.id),
             conversation_id=str(record.conversation_id),
@@ -50,6 +57,7 @@ class MessageResponse(ApiModel):
                 if record.request_message_id is not None
                 else None
             ),
+            turn_id=str(turn_id) if turn_id is not None else None,
             created_at=record.created_at,
         )
 
@@ -62,3 +70,4 @@ class MessageListResponse(ApiModel):
 class MessageSubmissionResponse(ApiModel):
     conversation: ConversationResponse
     user_message: MessageResponse
+    turn: TurnResponse

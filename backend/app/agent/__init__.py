@@ -3,6 +3,7 @@
 from backend.app.agent.context import ContextBuildError, build_context
 from backend.app.agent.contracts import (
     BaseAgentEventSink,
+    BaseAgentEventSinkFactory,
     BaseAgentLoopLauncher,
     BaseChatModelAdapter,
     BaseCompletionIdFactory,
@@ -33,6 +34,8 @@ from backend.app.agent.models import (
     ToolCallFunction,
     ToolExecutionResult,
     ToolInvocation,
+    TurnStatus,
+    TurnUsage,
 )
 from backend.app.common.provider import CompatibilityProfile, ProviderName
 
@@ -41,6 +44,7 @@ __all__ = [
     "AgentLoopLaunchRequest",
     "AgentStatus",
     "BaseAgentEventSink",
+    "BaseAgentEventSinkFactory",
     "BaseAgentLoopLauncher",
     "BaseChatModelAdapter",
     "BaseCompletionIdFactory",
@@ -69,5 +73,7 @@ __all__ = [
     "ToolCallFunction",
     "ToolExecutionResult",
     "ToolInvocation",
+    "TurnStatus",
+    "TurnUsage",
     "build_context",
 ]

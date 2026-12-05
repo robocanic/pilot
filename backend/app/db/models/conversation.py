@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING
 
 from backend.app.agent import AgentStatus
 from backend.app.db.base import AuditMixin, Base, enum_values
 from sqlalchemy import (
     BigInteger,
     DateTime,
-    ForeignKey,
     Identity,
     Index,
     String,
@@ -18,11 +16,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ENUM as PostgreSQLEnum
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-
-if TYPE_CHECKING:
-    from backend.app.db.models.message import Message
-    from backend.app.db.models.user import User
+from sqlalchemy.orm import Mapped, mapped_column
 
 
 class Conversation(AuditMixin, Base):
@@ -39,11 +33,7 @@ class Conversation(AuditMixin, Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    user_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey("users.id", ondelete="RESTRICT"),
-        nullable=False,
-    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     agent_status: Mapped[AgentStatus] = mapped_column(
         PostgreSQLEnum(
@@ -64,12 +54,4 @@ class Conversation(AuditMixin, Base):
     agent_finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
-    )
-
-    user: Mapped[User] = relationship(back_populates="conversations", lazy="raise")
-    messages: Mapped[list[Message]] = relationship(
-        back_populates="conversation",
-        foreign_keys="Message.conversation_id",
-        lazy="raise",
-        order_by="Message.sequence_no",
     )

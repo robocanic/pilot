@@ -35,7 +35,12 @@ export function goldenDefaultEvent(
 
 export function goldenAgentEvent(
   eventId: string,
-  key: "assistant_persisted" | "tool_persisted" | "stream_reset",
+  key:
+    | "assistant_persisted"
+    | "tool_persisted"
+    | "loop_completed"
+    | "loop_failed"
+    | "stream_reset",
 ): IncomingSseEvent {
   const value = loadSseGolden()[key];
   const record = readRecord(value, `SSE golden.${key}`);
@@ -125,6 +130,7 @@ export function derivedAgentEvent(
       schema_version: base.schema_version,
       conversation_id: base.conversation_id,
       request_message_id: base.request_message_id,
+      turn_id: base.turn_id,
       type,
       created_at: base.created_at,
       data,

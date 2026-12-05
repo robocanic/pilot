@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, override
 
 from backend.app.agent.contracts import BaseChatModelAdapter, BaseMessagePersistence
@@ -17,6 +18,7 @@ from backend.app.agent.models import (
     ToolCallFunction,
     ToolExecutionResult,
     ToolInvocation,
+    TurnUsage,
 )
 from backend.app.db import (
     AsyncSessionFactory,
@@ -25,12 +27,13 @@ from backend.app.db import (
     CreateToolMessage,
     MessageRecord,
     MessageRepository,
+    TurnRepository,
     UserRepository,
     session_scope,
 )
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolCall
 from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -125,9 +128,14 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
         self,
         session_factory: AsyncSessionFactory,
         adapter: BaseChatModelAdapter,
+        *,
+        context_message_limit: int = 200,
     ) -> None:
+        if context_message_limit < 1:
+            raise ValueError("context_message_limit must be positive")
         self._session_factory = session_factory
         self._adapter = adapter
+        self._context_message_limit = context_message_limit
 
     @override
     async def load_context(
@@ -146,19 +154,12 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                     "agent_request_message_missing",
                     "The Agent Loop request message no longer exists.",
                 )
-            records: list[MessageRecord] = []
-            cursor: int | None = None
-            while True:
-                page = await messages.list_normal_for_conversation(
-                    context.user_id,
-                    context.conversation_id,
-                    sequence_cursor=cursor,
-                    limit=1_000,
-                )
-                records.extend(page)
-                if len(page) < 1_000:
-                    break
-                cursor = page[-1].sequence_no
+            records = await messages.list_active_context_window(
+                context.user_id,
+                context.conversation_id,
+                max_sequence_no=request.sequence_no,
+                message_limit=self._context_message_limit,
+            )
             return tuple(_to_persisted(record) for record in records)
 
     @override
@@ -167,10 +168,13 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
         context: AgentExecutionContext,
         message: AIMessage,
         completion_id: str,
-    ) -> PersistedMessage:
+        *,
+        first_token_at: datetime | None = None,
+        step_usage: TurnUsage | None = None,
+    ) -> tuple[PersistedMessage, TurnUsage | None]:
         command = self._assistant_command(context, message, completion_id)
         async with session_scope(self._session_factory) as session:
-            conversations, messages = await _lock_loop(session, context)
+            _, messages, turns = await _lock_loop(session, context)
             record = await messages.create_assistant(
                 context.user_id,
                 context.conversation_id,
@@ -183,8 +187,19 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                     }
                 ),
             )
-            del conversations
-            return _to_persisted(record)
+            updated_turn = await turns.record_model_step(
+                context.user_id,
+                context.conversation_id,
+                context.turn_id,
+                first_token_at=first_token_at,
+                step_usage=step_usage,
+            )
+            if updated_turn is None:
+                raise AgentPersistenceError(
+                    "agent_turn_missing",
+                    "The Agent Loop turn no longer exists or is not running.",
+                )
+            return _to_persisted(record), updated_turn.usage
 
     @override
     async def persist_tool_result(
@@ -194,7 +209,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
     ) -> PersistedMessage:
         context = invocation.context
         async with session_scope(self._session_factory) as session:
-            _, messages = await _lock_loop(session, context)
+            _, messages, turns = await _lock_loop(session, context)
             sequence_no = await messages.next_sequence_no_while_conversation_locked(
                 context.user_id,
                 context.conversation_id,
@@ -205,6 +220,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                 CreateToolMessage(
                     sequence_no=sequence_no,
                     request_message_id=context.request_message_id,
+                    turn_id=context.turn_id,
                     tool_call_id=invocation.tool_call_id,
                     content=result.content,
                     metadata=(
@@ -214,40 +230,51 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                     ),
                 ),
             )
+            updated_turn = await turns.increment_tool_calls(
+                context.user_id,
+                context.conversation_id,
+                context.turn_id,
+                delta=1,
+            )
+            if updated_turn is None:
+                raise AgentPersistenceError(
+                    "agent_turn_missing",
+                    "The Agent Loop turn no longer exists or is not running.",
+                )
             return _to_persisted(record)
 
     @override
-    async def persist_final_and_complete(
+    async def complete_turn(
         self,
         context: AgentExecutionContext,
-        message: AIMessage,
-        completion_id: str,
-    ) -> PersistedMessage:
-        command = self._assistant_command(context, message, completion_id)
+        *,
+        final_message_id: int,
+        first_token_at: datetime | None = None,
+    ) -> TurnUsage | None:
         async with session_scope(self._session_factory) as session:
-            conversations, messages = await _lock_loop(session, context)
-            record = await messages.create_assistant(
+            conversations, _, turns = await _lock_loop(session, context)
+            updated_turn = await turns.mark_completed(
                 context.user_id,
                 context.conversation_id,
-                command.model_copy(
-                    update={
-                        "sequence_no": await messages.next_sequence_no_while_conversation_locked(
-                            context.user_id,
-                            context.conversation_id,
-                        )
-                    }
-                ),
+                context.turn_id,
+                final_message_id=final_message_id,
+                first_token_at=first_token_at,
             )
-            updated = await conversations.mark_idle(
+            if updated_turn is None:
+                raise AgentPersistenceError(
+                    "agent_turn_missing",
+                    "The Agent Loop turn no longer exists or is not running.",
+                )
+            updated_conversation = await conversations.mark_idle(
                 context.user_id,
                 context.conversation_id,
             )
-            if updated is None:
+            if updated_conversation is None:
                 raise AgentPersistenceError(
                     "agent_conversation_missing",
                     "The Agent Loop conversation no longer exists.",
                 )
-            return _to_persisted(record)
+            return updated_turn.usage
 
     @override
     async def fail_and_repair(
@@ -255,13 +282,25 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
         context: AgentExecutionContext,
         code: str,
         message: str,
-    ) -> None:
+        *,
+        first_token_at: datetime | None = None,
+    ) -> TurnUsage | None:
         async with session_scope(self._session_factory) as session:
-            conversations, messages = await _lock_loop(session, context)
+            conversations, messages, turns = await _lock_loop(session, context)
+            updated_turn = await turns.mark_failed(
+                context.user_id,
+                context.conversation_id,
+                context.turn_id,
+                error_code=code,
+                error_message=message,
+                first_token_at=first_token_at,
+            )
+            if updated_turn is None:
+                return None
             unmatched = await messages.find_unmatched_tool_calls(
                 context.user_id,
                 context.conversation_id,
-                request_message_id=context.request_message_id,
+                turn_id=context.turn_id,
             )
             for call in unmatched:
                 sequence_no = await messages.next_sequence_no_while_conversation_locked(
@@ -274,6 +313,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                     CreateToolMessage(
                         sequence_no=sequence_no,
                         request_message_id=call.request_message_id,
+                        turn_id=call.turn_id,
                         tool_call_id=call.tool_call.id,
                         content=json.dumps(
                             {
@@ -295,17 +335,18 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                         ),
                     ),
                 )
-            updated = await conversations.mark_failed(
+            updated_conversation = await conversations.mark_failed(
                 context.user_id,
                 context.conversation_id,
                 error_code=code,
                 error_message=message,
             )
-            if updated is None:
+            if updated_conversation is None:
                 raise AgentPersistenceError(
                     "agent_conversation_missing",
                     "The Agent Loop conversation no longer exists.",
                 )
+            return updated_turn.usage
 
     def _assistant_command(
         self,
@@ -319,6 +360,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
         return CreateAssistantMessage(
             sequence_no=1,
             request_message_id=context.request_message_id,
+            turn_id=context.turn_id,
             content=content,
             tool_calls=tool_calls or None,
             provider_state=provider_state,
@@ -335,12 +377,21 @@ class MessagePersistenceMiddleware(AgentMiddleware[AgentState[None], None]):
         context: AgentExecutionContext,
         completion_tracker: ModelCompletionTracker,
         tool_execution: ToolExecutionMiddleware,
+        *,
+        first_token_at_getter: Callable[[], datetime | None] | None = None,
     ) -> None:
         self._persistence = persistence
         self._context = context
         self._completion_tracker = completion_tracker
         self._tool_execution = tool_execution
+        self._first_token_at_getter = first_token_at_getter
         self.final_message_id: int | None = None
+        self.cumulative_usage: TurnUsage | None = None
+
+    def _get_first_token_at(self) -> datetime | None:
+        if self._first_token_at_getter is None:
+            return None
+        return self._first_token_at_getter()
 
     @override
     async def aafter_model(
@@ -355,39 +406,91 @@ class MessagePersistenceMiddleware(AgentMiddleware[AgentState[None], None]):
                 "agent_invalid_model_response",
                 "The model returned an invalid assistant message.",
             )
+        recoverable_invalid = _extract_recoverable_invalid_tool_calls(message)
         completion_id = self._completion_tracker.get(message.id)
-        if message.tool_calls:
-            persisted = await self._persistence.persist_assistant(
-                self._context,
-                message,
-                completion_id,
-            )
+        persisted, usage = await self._persistence.persist_assistant(
+            self._context,
+            message,
+            completion_id,
+            first_token_at=self._get_first_token_at(),
+            step_usage=extract_step_usage(message),
+        )
+        self.cumulative_usage = usage
+        has_tool_calls = bool(message.tool_calls or recoverable_invalid)
+        if has_tool_calls:
             self._tool_execution.register_batch(message)
         else:
-            persisted = await self._persistence.persist_final_and_complete(
-                self._context,
-                message,
-                completion_id,
-            )
             self.final_message_id = persisted.id
         _write_internal_event(
             InternalAgentEvent(
                 root=InternalMessagePersisted(
                     message=persisted,
                     completion_id=completion_id,
+                    usage=usage,
                 )
             )
         )
+        if not recoverable_invalid:
+            return None
+        promoted_calls: list[ToolCall] = [
+            *message.tool_calls,
+            *(
+                ToolCall(
+                    id=tool_call_id,
+                    name=name,
+                    args={},
+                    type="tool_call",
+                )
+                for tool_call_id, name, _ in recoverable_invalid
+            ),
+        ]
+        normalized_message = message.model_copy(
+            update={
+                "tool_calls": promoted_calls,
+                "invalid_tool_calls": [],
+            }
+        )
+        return {"messages": [normalized_message]}
+
+
+def extract_step_usage(message: AIMessage) -> TurnUsage | None:
+    """Safely extract validated non-negative token usage from an AIMessage."""
+    metadata: object = message.usage_metadata
+    if not isinstance(metadata, Mapping):
         return None
+    input_tokens = _non_negative_int(metadata.get("input_tokens"))
+    output_tokens = _non_negative_int(metadata.get("output_tokens"))
+    if input_tokens is None or output_tokens is None:
+        return None
+    raw_total: object = metadata.get("total_tokens")
+    if raw_total is None:
+        total_tokens = input_tokens + output_tokens
+    else:
+        parsed_total = _non_negative_int(raw_total)
+        if parsed_total is None:
+            return None
+        total_tokens = parsed_total
+    return TurnUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+    )
+
+
+def _non_negative_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
 
 
 async def _lock_loop(
     session: AsyncSession,
     context: AgentExecutionContext,
-) -> tuple[ConversationRepository, MessageRepository]:
+) -> tuple[ConversationRepository, MessageRepository, TurnRepository]:
     users = UserRepository(session)
     conversations = ConversationRepository(session)
     messages = MessageRepository(session)
+    turns = TurnRepository(session)
     if await users.lock_normal_by_id(context.user_id) is None:
         raise AgentPersistenceError(
             "agent_user_missing",
@@ -412,7 +515,7 @@ async def _lock_loop(
             "agent_request_message_missing",
             "The Agent Loop request message no longer exists.",
         )
-    return conversations, messages
+    return conversations, messages, turns
 
 
 def _assistant_content(message: AIMessage) -> str | None:
@@ -424,14 +527,59 @@ def _assistant_content(message: AIMessage) -> str | None:
     )
 
 
+def _extract_recoverable_invalid_tool_calls(
+    message: AIMessage,
+) -> tuple[tuple[str, str, str], ...]:
+    """Validate and extract (id, name, raw_args) tuples from invalid_tool_calls."""
+    extracted: list[tuple[str, str, str]] = []
+    for invalid_call in message.invalid_tool_calls:
+        tool_call_id = invalid_call.get("id")
+        name = invalid_call.get("name")
+        raw_args = invalid_call.get("args")
+        if (
+            not isinstance(tool_call_id, str)
+            or not tool_call_id.strip()
+            or not isinstance(name, str)
+            or not name.strip()
+        ):
+            raise AgentPersistenceError(
+                "agent_invalid_tool_call",
+                "The model returned a malformed Tool Call.",
+            )
+        if raw_args is None:
+            arguments = ""
+        elif isinstance(raw_args, str):
+            arguments = raw_args
+        else:
+            raise AgentPersistenceError(
+                "agent_invalid_tool_call",
+                "The model returned a malformed Tool Call.",
+            )
+        extracted.append((tool_call_id, name, arguments))
+    return tuple(extracted)
+
+
 def _persisted_tool_calls(message: AIMessage) -> tuple[PersistedToolCall, ...]:
     calls: list[PersistedToolCall] = []
+    seen_ids: set[str] = set()
     for call in message.tool_calls:
         tool_call_id = call["id"]
-        if tool_call_id is None:
+        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
             raise AgentPersistenceError(
                 "agent_tool_call_id_missing",
                 "The model returned a Tool Call without an identifier.",
+            )
+        if tool_call_id in seen_ids:
+            raise AgentPersistenceError(
+                "agent_duplicate_tool_call_id",
+                "The model returned duplicate Tool Call identifiers.",
+            )
+        seen_ids.add(tool_call_id)
+        name = call["name"]
+        if not isinstance(name, str) or not name.strip():
+            raise AgentPersistenceError(
+                "agent_invalid_tool_call",
+                "The model returned a malformed Tool Call.",
             )
         try:
             arguments = _JSON_OBJECT.validate_python(call["args"])
@@ -444,13 +592,29 @@ def _persisted_tool_calls(message: AIMessage) -> tuple[PersistedToolCall, ...]:
             PersistedToolCall(
                 id=tool_call_id,
                 function=ToolCallFunction(
-                    name=call["name"],
+                    name=name,
                     arguments=json.dumps(
                         arguments,
                         ensure_ascii=False,
                         separators=(",", ":"),
                         sort_keys=True,
                     ),
+                ),
+            )
+        )
+    for tool_call_id, name, raw_args in _extract_recoverable_invalid_tool_calls(message):
+        if tool_call_id in seen_ids:
+            raise AgentPersistenceError(
+                "agent_duplicate_tool_call_id",
+                "The model returned duplicate Tool Call identifiers.",
+            )
+        seen_ids.add(tool_call_id)
+        calls.append(
+            PersistedToolCall(
+                id=tool_call_id,
+                function=ToolCallFunction(
+                    name=name,
+                    arguments=raw_args,
                 ),
             )
         )
@@ -468,6 +632,7 @@ def _to_persisted(record: MessageRecord) -> PersistedMessage:
         tool_calls=record.tool_calls,
         tool_call_id=record.tool_call_id,
         request_message_id=record.request_message_id,
+        turn_id=record.turn_id,
         provider_state=record.provider_state,
     )
 

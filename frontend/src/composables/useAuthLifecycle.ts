@@ -9,6 +9,7 @@ import {
   useConversationStreamStore,
   useMessageStore,
   useSessionStore,
+  useTurnStore,
 } from "@/stores";
 
 export type AuthLifecycleRuntime = Readonly<{
@@ -47,6 +48,7 @@ export function createAuthLifecycle(
     useConversationStreamStore().stop();
     useConversationStore().reset();
     useMessageStore().reset();
+    useTurnStore().clearAll();
     if (previousUserId !== null) {
       runtime.snapshots.clearUser(previousUserId);
     }

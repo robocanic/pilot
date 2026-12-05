@@ -13,9 +13,9 @@ from backend.app.db.entities import (
     MessageRecord,
     UnmatchedToolCall,
 )
-from backend.app.db.models import Message
+from backend.app.db.models import Message, Turn
 from backend.app.db.repositories.mappers import to_message_record
-from sqlalchemy import func, select, text
+from sqlalchemy import exists, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -98,6 +98,95 @@ class MessageRepository:
         ).all()
         return tuple(to_message_record(model) for model in models)
 
+    async def get_latest_user_message_id(
+        self,
+        user_id: int,
+        conversation_id: int,
+    ) -> int | None:
+        message_id = await self._session.scalar(
+            select(Message.id)
+            .where(
+                Message.user_id == user_id,
+                Message.conversation_id == conversation_id,
+                Message.status == RecordStatus.NORMAL,
+                Message.role == MessageRole.USER,
+            )
+            .order_by(Message.sequence_no.desc(), Message.id.desc())
+            .limit(1)
+        )
+        return int(message_id) if message_id is not None else None
+
+    async def list_active_context_window(
+        self,
+        user_id: int,
+        conversation_id: int,
+        *,
+        max_sequence_no: int,
+        message_limit: int,
+    ) -> tuple[MessageRecord, ...]:
+        """Load the active tail window up to max_sequence_no without splitting tool groups."""
+        if message_limit <= 0:
+            return ()
+        active_turn_exists = exists(
+            select(1).where(
+                Turn.id == Message.turn_id,
+                Turn.user_id == user_id,
+                Turn.conversation_id == conversation_id,
+                Turn.status == RecordStatus.NORMAL,
+                Turn.is_active.is_(True),
+            )
+        )
+        tail_models = (
+            await self._session.scalars(
+                select(Message)
+                .where(
+                    Message.user_id == user_id,
+                    Message.conversation_id == conversation_id,
+                    Message.status == RecordStatus.NORMAL,
+                    Message.sequence_no <= max_sequence_no,
+                    or_(Message.role == MessageRole.USER, active_turn_exists),
+                )
+                .order_by(Message.sequence_no.desc())
+                .limit(message_limit)
+            )
+        ).all()
+        if not tail_models:
+            return ()
+        ordered = list(reversed(tail_models))
+        earliest = ordered[0]
+        if earliest.role is MessageRole.TOOL and earliest.turn_id is not None:
+            owning_assistant_seq = await self._session.scalar(
+                select(Message.sequence_no)
+                .where(
+                    Message.user_id == user_id,
+                    Message.conversation_id == conversation_id,
+                    Message.status == RecordStatus.NORMAL,
+                    Message.turn_id == earliest.turn_id,
+                    Message.role == MessageRole.ASSISTANT,
+                    Message.tool_calls.is_not(None),
+                    Message.sequence_no < earliest.sequence_no,
+                )
+                .order_by(Message.sequence_no.desc())
+                .limit(1)
+            )
+            if owning_assistant_seq is not None:
+                prefix_models = (
+                    await self._session.scalars(
+                        select(Message)
+                        .where(
+                            Message.user_id == user_id,
+                            Message.conversation_id == conversation_id,
+                            Message.status == RecordStatus.NORMAL,
+                            Message.turn_id == earliest.turn_id,
+                            Message.sequence_no >= owning_assistant_seq,
+                            Message.sequence_no < earliest.sequence_no,
+                        )
+                        .order_by(Message.sequence_no.asc())
+                    )
+                ).all()
+                ordered = [*prefix_models, *ordered]
+        return tuple(to_message_record(model) for model in ordered)
+
     async def next_sequence_no_while_conversation_locked(
         self,
         user_id: int,
@@ -155,6 +244,7 @@ class MessageRepository:
                 content=command.content,
                 tool_calls=tool_calls,
                 request_message_id=command.request_message_id,
+                turn_id=command.turn_id,
                 provider_state=provider_state,
                 message_metadata=command.metadata,
             )
@@ -175,6 +265,7 @@ class MessageRepository:
                 content=command.content,
                 tool_call_id=command.tool_call_id,
                 request_message_id=command.request_message_id,
+                turn_id=command.turn_id,
                 message_metadata=command.metadata,
             )
         )
@@ -185,6 +276,7 @@ class MessageRepository:
         conversation_id: int,
         *,
         request_message_id: int | None = None,
+        turn_id: int | None = None,
     ) -> tuple[UnmatchedToolCall, ...]:
         result = await self._session.execute(
             text(
@@ -192,6 +284,7 @@ class MessageRepository:
                 SELECT
                     assistant.id AS assistant_message_id,
                     assistant.request_message_id,
+                    assistant.turn_id,
                     assistant.sequence_no AS assistant_sequence_no,
                     tool_call.ordinality - 1 AS tool_call_index,
                     tool_call.value AS tool_call
@@ -204,6 +297,7 @@ class MessageRepository:
                     AND tool_message.conversation_id = :conversation_id
                     AND tool_message.status = 'normal'
                     AND tool_message.role = 'tool'
+                    AND tool_message.turn_id = assistant.turn_id
                     AND tool_message.tool_call_id = tool_call.value ->> 'id'
                 WHERE assistant.user_id = :user_id
                     AND assistant.conversation_id = :conversation_id
@@ -215,6 +309,10 @@ class MessageRepository:
                         OR assistant.request_message_id =
                             CAST(:request_message_id AS BIGINT)
                     )
+                    AND (
+                        CAST(:turn_id AS BIGINT) IS NULL
+                        OR assistant.turn_id = CAST(:turn_id AS BIGINT)
+                    )
                     AND tool_message.id IS NULL
                 ORDER BY assistant.sequence_no, tool_call.ordinality
                 """
@@ -223,6 +321,7 @@ class MessageRepository:
                 "user_id": user_id,
                 "conversation_id": conversation_id,
                 "request_message_id": request_message_id,
+                "turn_id": turn_id,
             },
         )
         calls: list[UnmatchedToolCall] = []
@@ -231,6 +330,7 @@ class MessageRepository:
                 UnmatchedToolCall(
                     assistant_message_id=int(row["assistant_message_id"]),
                     request_message_id=int(row["request_message_id"]),
+                    turn_id=int(row["turn_id"]),
                     assistant_sequence_no=int(row["assistant_sequence_no"]),
                     tool_call_index=int(row["tool_call_index"]),
                     tool_call=PersistedToolCall.model_validate(row["tool_call"]),

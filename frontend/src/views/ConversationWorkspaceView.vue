@@ -100,9 +100,24 @@ onBeforeUnmount(() => {
     <template #header>
       <div class="workspace-header">
         <h2>{{ title }}</h2>
-        <span v-if="workspace.current.value" class="workspace-header__status">
-          {{ agentStatusLabels[workspace.current.value.agent_status] }}
-        </span>
+        <div
+          v-if="workspace.current.value || workspace.conversationTokenUsage.value !== null"
+          class="workspace-header__meta"
+        >
+          <div
+            v-if="workspace.conversationTokenUsage.value !== null"
+            class="workspace-header__usage"
+            data-testid="conversation-token-usage"
+            aria-live="off"
+          >
+            {{
+              `总计 ${workspace.conversationTokenUsage.value.total_tokens} tokens（输入 ${workspace.conversationTokenUsage.value.input_tokens} · 输出 ${workspace.conversationTokenUsage.value.output_tokens}）`
+            }}
+          </div>
+          <span v-if="workspace.current.value" class="workspace-header__status">
+            {{ agentStatusLabels[workspace.current.value.agent_status] }}
+          </span>
+        </div>
       </div>
     </template>
 
@@ -110,12 +125,15 @@ onBeforeUnmount(() => {
       v-if="workspace.status.value"
       :kind="workspace.status.value.kind"
       :message="workspace.status.value.message"
+      :action-label="workspace.status.value.actionLabel"
+      @action="workspace.recoverStream"
     />
     <AppMessageList
       :messages="workspace.messages.value"
       :active-request-message-id="workspace.activeRequestMessageId.value"
       :streaming-messages="workspace.streamingMessages.value"
       :tools="workspace.tools.value"
+      :turn-usage-by-request-id="workspace.turnUsageByRequestId.value"
       :loading="workspace.loadingMessages.value"
     />
 

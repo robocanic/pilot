@@ -43,6 +43,7 @@ def invocation(
             user_id=1,
             conversation_id=2,
             request_message_id=3,
+            turn_id=4,
         ),
     )
 
@@ -298,6 +299,7 @@ def test_batch_rejects_tool_calls_from_different_execution_contexts() -> None:
             user_id=9,
             conversation_id=9,
             request_message_id=9,
+            turn_id=9,
         ),
     )
 

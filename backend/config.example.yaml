@@ -58,6 +58,8 @@ llm:
   provider: openai_chat_completions
   compatibility_profile: custom
   model: replace-with-model-name
+  # Optional override for stream_options.include_usage; null follows compatibility_profile defaults.
+  stream_usage: null
   connection:
     base_url: https://example.invalid/v1
     api_key: replace-with-provider-api-key

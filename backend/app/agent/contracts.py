@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from datetime import datetime
 
 from backend.app.agent.models import (
     AgentExecutionContext,
@@ -13,6 +14,7 @@ from backend.app.agent.models import (
     ProviderState,
     ToolExecutionResult,
     ToolInvocation,
+    TurnUsage,
 )
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -47,8 +49,11 @@ class BaseMessagePersistence(ABC):
         context: AgentExecutionContext,
         message: AIMessage,
         completion_id: str,
-    ) -> PersistedMessage:
-        """Persist a complete non-final assistant message."""
+        *,
+        first_token_at: datetime | None = None,
+        step_usage: TurnUsage | None = None,
+    ) -> tuple[PersistedMessage, TurnUsage | None]:
+        """Persist an assistant message and return it with cumulative turn usage."""
 
     @abstractmethod
     async def persist_tool_result(
@@ -59,13 +64,14 @@ class BaseMessagePersistence(ABC):
         """Persist exactly one Tool Message."""
 
     @abstractmethod
-    async def persist_final_and_complete(
+    async def complete_turn(
         self,
         context: AgentExecutionContext,
-        message: AIMessage,
-        completion_id: str,
-    ) -> PersistedMessage:
-        """Atomically persist the final assistant message and idle status."""
+        *,
+        final_message_id: int,
+        first_token_at: datetime | None = None,
+    ) -> TurnUsage | None:
+        """Atomically complete the turn and flip conversation status to idle."""
 
     @abstractmethod
     async def fail_and_repair(
@@ -73,8 +79,10 @@ class BaseMessagePersistence(ABC):
         context: AgentExecutionContext,
         code: str,
         message: str,
-    ) -> None:
-        """Fail the loop and repair persisted dangling Tool Calls."""
+        *,
+        first_token_at: datetime | None = None,
+    ) -> TurnUsage | None:
+        """Fail the loop, repair persisted dangling Tool Calls, and return cumulative usage."""
 
 
 class BaseToolRegistry(ABC):
@@ -93,6 +101,15 @@ class BaseAgentEventSink(ABC):
     @abstractmethod
     async def append(self, event: OutboundStreamEvent) -> str:
         """Append one ordered event and return its infrastructure cursor."""
+
+
+class BaseAgentEventSinkFactory(ABC):
+    @abstractmethod
+    def for_context(
+        self,
+        context: AgentExecutionContext,
+    ) -> BaseAgentEventSink:
+        """Return an event sink scoped to a single execution context."""
 
 
 class BaseAgentLoopLauncher(ABC):

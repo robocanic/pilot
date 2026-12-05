@@ -1,19 +1,15 @@
 """Explicit application Tool registration and LangChain conversion."""
 
 from collections.abc import Sequence
-from typing import Annotated
 
 from backend.app.agent.contracts import (
     BaseToolExecutor,
     BaseToolRegistry,
 )
-from backend.app.agent.models import (
-    AgentExecutionContext,
-    ToolInvocation,
-)
+from backend.app.agent.models import AgentExecutionContext
 from backend.app.agent.tools.base import ToolDefinition, ToolRegistrationError
 from backend.app.agent.tools.executor import ToolExecutor
-from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool
+from langchain_core.tools import BaseTool, StructuredTool
 
 
 class ToolRegistry(BaseToolRegistry):
@@ -45,33 +41,18 @@ class ToolRegistry(BaseToolRegistry):
 
     def snapshot(self, context: AgentExecutionContext) -> Sequence[BaseTool]:
         """Return an immutable, insertion-ordered LangChain Tool view."""
+        del context
         return tuple(
-            self._as_langchain_tool(definition, context)
+            self._as_langchain_tool(definition)
             for definition in self._definitions.values()
         )
 
     def _as_langchain_tool(
         self,
         definition: ToolDefinition,
-        context: AgentExecutionContext,
     ) -> BaseTool:
-        async def invoke(
-            *,
-            tool_call_id: Annotated[str, InjectedToolCallId],
-            **arguments: object,
-        ) -> str:
-            validated = definition.args_schema.model_validate(arguments)
-            invocation = ToolInvocation(
-                tool_call_id=tool_call_id,
-                name=definition.name,
-                arguments=validated.model_dump_json(),
-                # LangChain injects the call ID but not its assistant-array index.
-                # Tool middleware supplies the real batch index before this handler runs.
-                index=0,
-                context=context,
-            )
-            result = await self._executor.execute(invocation)
-            return result.content
+        async def invoke(**_arguments: object) -> str:
+            raise RuntimeError("Tool must execute through ToolExecutionMiddleware.")
 
         return StructuredTool.from_function(
             coroutine=invoke,

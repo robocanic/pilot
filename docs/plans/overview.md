@@ -100,6 +100,18 @@ RBAC。具体数据模型、安全边界、HTTP 协议和完成定义以 Phase 1
 `web_fetch` Tool，供 Agent 以 HTTP GET 读取小型公开文本资源并验证同批 Tool 并行执行。
 Phase 1.2 不提供通用浏览器、JavaScript 执行、认证请求、任意重定向、二进制下载或绕过出站安全策略。
 
+### Phase 1 维护修复（`fix-phase1`）：Turn 模型、实时 Token 展示与主 Loop 竞态修复
+
+> 状态：已完成（2026-12-05，P01–P07、最终整分支审查与 7 项全仓门禁全部通过）
+>
+> SPEC：[fix-phase1 SPEC](../specs/fix-phase1/SPEC.md)
+>
+> contracts：[Phase 1 contracts](../contracts/phase1/)（已完成受控修订）
+>
+> plans：[fix-phase1 计划总览](fix-phase1/00-overview.md)
+
+在进入 Phase 2 前，针对主 Agent Loop 端到端 Review 发现做一次基线加固：引入无物理外键的 `Turn` 领域与持久化模型（并拆除存量 4 个物理外键，全库统一无物理外键；为数据分析、页面实时 Token 展示及未来任意节点重新生成打好底层结构），同时收口 `POST /messages` 与 SSE 跨轮/冷启动竞态、终态 `IDLE` 过早提交竞态、畸形 `invalid_tool_calls` 自愈、异常脱敏日志、主线窗口上下文加载与优雅退出超时。
+
 ### Phase 2：Agent 待办
 
 > 状态：规划中；启动前必须创建 `docs/specs/phase2/SPEC.md`

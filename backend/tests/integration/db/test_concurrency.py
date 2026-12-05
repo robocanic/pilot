@@ -10,11 +10,14 @@ from backend.app.db import (
     AsyncSessionFactory,
     ConversationRepository,
     CreateConversation,
+    CreateTurn,
     CreateUserMessage,
     MessageRepository,
+    TurnRepository,
     UserRepository,
 )
 from backend.tests.support.users import ensure_test_user
+from sqlalchemy.exc import IntegrityError
 
 pytestmark = pytest.mark.asyncio
 
@@ -147,3 +150,132 @@ async def test_sequence_allocation_is_serialized_by_conversation_lock(
         release_first.set()
     assert first_task.result() == 1
     assert second_task.result() == 2
+
+
+async def test_turn_no_allocation_is_serialized_by_conversation_lock(
+    session_factory: AsyncSessionFactory,
+) -> None:
+    conversation_id, _ = await _seed_two_conversations(session_factory)
+    first_created = asyncio.Event()
+    second_attempted = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def create_turn(content: str, gate: bool) -> int:
+        async with session_factory() as session, session.begin():
+            if not gate:
+                second_attempted.set()
+            await UserRepository(session).lock_normal_by_id(1)
+            await ConversationRepository(session).lock_normal_for_user(1, conversation_id)
+            messages = MessageRepository(session)
+            turns = TurnRepository(session)
+            user_message = await messages.create_user(
+                1,
+                conversation_id,
+                CreateUserMessage(
+                    sequence_no=await messages.next_sequence_no_while_conversation_locked(
+                        1,
+                        conversation_id,
+                    ),
+                    content=content,
+                    client_message_id=uuid4(),
+                ),
+            )
+            turn_no = await turns.next_turn_no_while_conversation_locked(1, conversation_id)
+            created = await turns.create_running(
+                1,
+                conversation_id,
+                CreateTurn(
+                    turn_no=turn_no,
+                    parent_turn_id=None,
+                    request_message_id=user_message.id,
+                    provider="openai",
+                    model="gpt-4o-mini",
+                ),
+            )
+            if gate:
+                await turns.mark_failed(
+                    1,
+                    conversation_id,
+                    created.id,
+                    error_code="agent_execution_failed",
+                    error_message="failed",
+                    first_token_at=None,
+                )
+                first_created.set()
+                await release_first.wait()
+            return turn_no
+
+    async with asyncio.TaskGroup() as group:
+        first_task = group.create_task(create_turn("first", True))
+        await first_created.wait()
+        second_task = group.create_task(create_turn("second", False))
+        await second_attempted.wait()
+        done, _ = await asyncio.wait({second_task}, timeout=0)
+        assert second_task not in done
+        release_first.set()
+    assert first_task.result() == 1
+    assert second_task.result() == 2
+
+
+async def test_concurrent_running_turns_for_same_conversation_rejected_by_partial_unique_index(
+    session_factory: AsyncSessionFactory,
+) -> None:
+    conversation_id, _ = await _seed_two_conversations(session_factory)
+    async with session_factory() as session, session.begin():
+        messages = MessageRepository(session)
+        user_1 = await messages.create_user(
+            1,
+            conversation_id,
+            CreateUserMessage(sequence_no=1, content="first", client_message_id=uuid4()),
+        )
+        user_2 = await messages.create_user(
+            1,
+            conversation_id,
+            CreateUserMessage(sequence_no=2, content="second", client_message_id=uuid4()),
+        )
+
+    first_inserted = asyncio.Event()
+    second_started = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def insert_first() -> int:
+        async with session_factory() as session, session.begin():
+            created = await TurnRepository(session).create_running(
+                1,
+                conversation_id,
+                CreateTurn(
+                    turn_no=1,
+                    parent_turn_id=None,
+                    request_message_id=user_1.id,
+                    provider="openai",
+                    model="gpt-4o-mini",
+                ),
+            )
+            first_inserted.set()
+            await release_first.wait()
+            return created.id
+
+    async def insert_second() -> None:
+        await first_inserted.wait()
+        async with session_factory() as session:
+            with pytest.raises(IntegrityError):
+                async with session.begin():
+                    second_started.set()
+                    await TurnRepository(session).create_running(
+                        1,
+                        conversation_id,
+                        CreateTurn(
+                            turn_no=2,
+                            parent_turn_id=None,
+                            request_message_id=user_2.id,
+                            provider="openai",
+                            model="gpt-4o-mini",
+                        ),
+                    )
+
+    first_task = asyncio.create_task(insert_first())
+    second_task = asyncio.create_task(insert_second())
+    await second_started.wait()
+    release_first.set()
+    first_id, _ = await asyncio.gather(first_task, second_task)
+    assert first_id > 0

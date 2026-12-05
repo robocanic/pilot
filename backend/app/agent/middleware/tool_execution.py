@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import override
 
 from backend.app.agent.contracts import (
@@ -18,6 +19,7 @@ from backend.app.agent.models import (
     ToolExecutionResult,
     ToolInvocation,
 )
+from backend.app.agent.tools.base import ToolErrorCode
 from backend.app.agent.tools.parallel import ParallelToolBatch, ParallelToolCoordinator
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
@@ -27,6 +29,39 @@ from langgraph.types import Command
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+_INVALID_ARGUMENTS_RESULT = ToolExecutionResult(
+    success=False,
+    content=json.dumps(
+        {
+            "error": {
+                "code": ToolErrorCode.INVALID_ARGUMENTS.value,
+                "message": "The tool arguments are invalid.",
+            }
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ),
+    error_code=ToolErrorCode.INVALID_ARGUMENTS.value,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingToolCall:
+    invocation: ToolInvocation
+    batch: ParallelToolBatch
+    is_invalid_tool_call: bool
+
+
+class _InvalidArgumentsExecutor(BaseToolExecutor):
+    """Return the canonical invalid-arguments Tool result for malformed model calls."""
+
+    @override
+    async def execute(self, invocation: ToolInvocation) -> ToolExecutionResult:
+        del invocation
+        return _INVALID_ARGUMENTS_RESULT
+
+
+_INVALID_ARGUMENTS_EXECUTOR = _InvalidArgumentsExecutor()
 
 
 class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
@@ -44,13 +79,14 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
         self._executor = executor
         self._persistence = persistence
         self._coordinator = coordinator
-        self._pending: dict[str, tuple[ToolInvocation, ParallelToolBatch]] = {}
+        self._pending: dict[str, _PendingToolCall] = {}
 
     def register_batch(self, message: AIMessage) -> None:
         invocations: list[ToolInvocation] = []
-        for index, call in enumerate(message.tool_calls):
+        invalid_ids: set[str] = set()
+        for call in message.tool_calls:
             tool_call_id = call["id"]
-            if tool_call_id is None:
+            if not isinstance(tool_call_id, str) or not tool_call_id.strip():
                 raise ToolExecutionStateError(
                     "agent_tool_call_id_missing",
                     "The model returned a Tool Call without an identifier.",
@@ -65,13 +101,50 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
                         separators=(",", ":"),
                         sort_keys=True,
                     ),
-                    index=index,
+                    index=len(invocations),
+                    context=self._context,
+                )
+            )
+        for invalid_call in message.invalid_tool_calls:
+            tool_call_id = invalid_call.get("id")
+            name = invalid_call.get("name")
+            raw_args = invalid_call.get("args")
+            if (
+                not isinstance(tool_call_id, str)
+                or not tool_call_id.strip()
+                or not isinstance(name, str)
+                or not name.strip()
+            ):
+                raise ToolExecutionStateError(
+                    "agent_invalid_tool_call",
+                    "The model returned a malformed Tool Call.",
+                )
+            if raw_args is None:
+                arguments = ""
+            elif isinstance(raw_args, str):
+                arguments = raw_args
+            else:
+                raise ToolExecutionStateError(
+                    "agent_invalid_tool_call",
+                    "The model returned a malformed Tool Call.",
+                )
+            invalid_ids.add(tool_call_id)
+            invocations.append(
+                ToolInvocation(
+                    tool_call_id=tool_call_id,
+                    name=name,
+                    arguments=arguments,
+                    index=len(invocations),
                     context=self._context,
                 )
             )
         batch = self._coordinator.register_batch(invocations)
         self._pending = {
-            invocation.tool_call_id: (invocation, batch)
+            invocation.tool_call_id: _PendingToolCall(
+                invocation=invocation,
+                batch=batch,
+                is_invalid_tool_call=invocation.tool_call_id in invalid_ids,
+            )
             for invocation in invocations
         }
 
@@ -97,11 +170,20 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
                 "agent_tool_call_unregistered",
                 "The Agent runtime scheduled an unregistered Tool Call.",
             )
-        invocation, batch = pending
-        _validate_request(request, invocation)
-        result = await batch.execute(
+        invocation = pending.invocation
+        _validate_request(
+            request,
             invocation,
-            self._executor,
+            is_invalid_tool_call=pending.is_invalid_tool_call,
+        )
+        executor = (
+            _INVALID_ARGUMENTS_EXECUTOR
+            if pending.is_invalid_tool_call
+            else self._executor
+        )
+        result = await pending.batch.execute(
+            invocation,
+            executor,
             on_start=_write_tool_started,
             commit_result=self._commit_result,
         )
@@ -157,6 +239,8 @@ class ToolExecutionStateError(RuntimeError):
 def _validate_request(
     request: ToolCallRequest,
     invocation: ToolInvocation,
+    *,
+    is_invalid_tool_call: bool,
 ) -> None:
     try:
         arguments = _JSON_OBJECT.validate_python(request.tool_call["args"])
@@ -165,6 +249,13 @@ def _validate_request(
             "agent_tool_request_invalid",
             "The Agent runtime supplied invalid Tool arguments.",
         ) from exc
+    if is_invalid_tool_call:
+        if request.tool_call["name"] != invocation.name or arguments != {}:
+            raise ToolExecutionStateError(
+                "agent_tool_request_mismatch",
+                "The Agent runtime changed a registered Tool Call.",
+            )
+        return
     normalized = json.dumps(
         arguments,
         ensure_ascii=False,

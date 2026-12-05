@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 
 import pytest
 from backend.app.agent import AgentExecutionContext, ToolExecutionResult, ToolInvocation
@@ -12,7 +13,7 @@ from backend.tests.fakes.tools import (
     recoverable_failure_tool,
     successful_tool,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 
 def context() -> AgentExecutionContext:
@@ -20,6 +21,7 @@ def context() -> AgentExecutionContext:
         user_id=1,
         conversation_id=2,
         request_message_id=3,
+        turn_id=4,
     )
 
 
@@ -70,7 +72,12 @@ async def test_model_arguments_cannot_override_server_context() -> None:
     tools = registry()
     tools.register(successful_tool(trace))
 
-    for reserved_name in ("user_id", "conversation_id", "request_message_id"):
+    for reserved_name in (
+        "user_id",
+        "conversation_id",
+        "request_message_id",
+        "turn_id",
+    ):
         result = await tools.executor.execute(
             invocation("echo", json.dumps({"value": "x", reserved_name: 999}))
         )
@@ -218,3 +225,115 @@ async def test_internal_exception_is_recoverable_and_does_not_leak_details() -> 
     assert "private fake failure" not in result.content
     assert "secret-value" not in result.content
     assert "traceback" not in result.content.lower()
+
+
+@pytest.mark.asyncio
+async def test_tool_definition_and_executor_reject_reserved_turn_id() -> None:
+    class BadArgs(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        turn_id: int
+
+    async def noop(
+        arguments: BaseModel,
+        execution_context: AgentExecutionContext,
+    ) -> ToolOutput:
+        del arguments, execution_context
+        return ToolOutput(root="ok")
+
+    with pytest.raises(ValidationError):
+        ToolDefinition(
+            name="bad",
+            description="bad",
+            args_schema=BadArgs,
+            handler=noop,
+        )
+
+    trace = ToolTrace()
+    tools = registry()
+    tools.register(successful_tool(trace))
+    result = await tools.executor.execute(
+        invocation("echo", json.dumps({"value": "x", "turn_id": 999}))
+    )
+    assert result.error_code == ToolErrorCode.INVALID_ARGUMENTS
+    assert trace.entries == []
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_logs_redacted_metadata_without_leaking_secret(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def boom(
+        arguments: BaseModel,
+        execution_context: AgentExecutionContext,
+    ) -> ToolOutput:
+        del arguments, execution_context
+        raise RuntimeError("Bearer sk-supersecret1234567890")
+
+    tools = registry()
+    tools.register(
+        ToolDefinition(
+            name="boom",
+            description="Raise an exception containing a secret.",
+            args_schema=FakeToolArguments,
+            handler=boom,
+        )
+    )
+    inv = invocation("boom", '{"value":"secret-arg-value"}', tool_call_id="call_boom")
+
+    with caplog.at_level(logging.WARNING, logger="backend.app.agent.tools.executor"):
+        result = await tools.executor.execute(inv)
+
+    assert result.error_code == ToolErrorCode.EXECUTION_FAILED.value
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.levelno == logging.ERROR
+    assert "sk-supersecret" not in caplog.text
+    assert "secret-arg-value" not in caplog.text
+    assert record.exc_info is None
+    assert record.__dict__["conversation_id"] == inv.context.conversation_id
+    assert record.__dict__["turn_id"] == inv.context.turn_id
+    assert record.__dict__["request_message_id"] == inv.context.request_message_id
+    assert record.__dict__["tool_call_id"] == inv.tool_call_id
+    assert record.__dict__["tool_name"] == inv.name
+    assert record.__dict__["error_code"] == ToolErrorCode.EXECUTION_FAILED.value
+    assert record.__dict__["exception_type"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_logs_warning_on_timeout(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def wait_forever(
+        arguments: BaseModel,
+        execution_context: AgentExecutionContext,
+    ) -> ToolOutput:
+        del arguments, execution_context
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    tools = registry(timeout=0.01)
+    tools.register(
+        ToolDefinition(
+            name="timeout_logged",
+            description="Time out for warning log verification.",
+            args_schema=FakeToolArguments,
+            handler=wait_forever,
+        )
+    )
+    inv = invocation("timeout_logged", '{"value":"x"}', tool_call_id="call_timeout")
+
+    with caplog.at_level(logging.WARNING, logger="backend.app.agent.tools.executor"):
+        result = await tools.executor.execute(inv)
+
+    assert result.error_code == ToolErrorCode.TIMEOUT.value
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert record.__dict__["conversation_id"] == inv.context.conversation_id
+    assert record.__dict__["turn_id"] == inv.context.turn_id
+    assert record.__dict__["request_message_id"] == inv.context.request_message_id
+    assert record.__dict__["tool_call_id"] == inv.tool_call_id
+    assert record.__dict__["tool_name"] == inv.name
+    assert record.__dict__["error_code"] == ToolErrorCode.TIMEOUT.value
+    assert record.__dict__["exception_type"] == "TimeoutError"

@@ -9,7 +9,7 @@ from backend.app.db.entities import (
     ConversationRecord,
     CreateConversation,
 )
-from backend.app.db.models import Conversation, Message
+from backend.app.db.models import Conversation, Message, Turn
 from backend.app.db.repositories.mappers import to_conversation_record
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -178,7 +178,7 @@ class ConversationRepository:
         user_id: int,
         conversation_id: int,
     ) -> ConversationRecord | None:
-        """Soft-delete a non-running Conversation and its Messages in this transaction."""
+        """Soft-delete a non-running Conversation, its Turns, and its Messages."""
         changed_at = func.clock_timestamp()
         conversation = await self._update_and_return(
             user_id,
@@ -188,6 +188,15 @@ class ConversationRepository:
         )
         if conversation is None:
             return None
+        await self._session.execute(
+            update(Turn)
+            .where(
+                Turn.user_id == user_id,
+                Turn.conversation_id == conversation_id,
+                Turn.status == RecordStatus.NORMAL,
+            )
+            .values(status=RecordStatus.DELETED, updated_at=changed_at)
+        )
         await self._session.execute(
             update(Message)
             .where(

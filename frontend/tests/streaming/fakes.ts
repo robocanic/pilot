@@ -12,6 +12,7 @@ import {
   useConversationStreamStore,
   useMessageStore,
   useSessionStore,
+  useTurnStore,
 } from "@/stores";
 import type { AgentEventType, IncomingSseEvent } from "@/types";
 
@@ -174,6 +175,7 @@ export function createFakeStoreHarness(): Readonly<{
   session: ReturnType<typeof useSessionStore>;
   conversations: ReturnType<typeof useConversationStore>;
   messages: ReturnType<typeof useMessageStore>;
+  turns: ReturnType<typeof useTurnStore>;
   stream: ReturnType<typeof useConversationStreamStore>;
 }> {
   const pinia = createPinia();
@@ -183,6 +185,7 @@ export function createFakeStoreHarness(): Readonly<{
     session: useSessionStore(),
     conversations: useConversationStore(),
     messages: useMessageStore(),
+    turns: useTurnStore(),
     stream: useConversationStreamStore(),
   };
 }
