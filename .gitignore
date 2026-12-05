@@ -8,6 +8,9 @@ backend/config.*.yaml
 # Local learning documents
 /docs/learn/
 
+# Git worktrees
+.worktrees/
+
 # Python
 .venv/
 __pycache__/
