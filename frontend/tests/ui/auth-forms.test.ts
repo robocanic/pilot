@@ -115,12 +115,12 @@ describe("authentication forms", () => {
       onSubmit: registerSubmit,
     });
     await trigger(findTestNode(register.root, "email-input"), "onInput", " new@example.com ");
-    await trigger(findTestNode(register.root, "name-input"), "onInput", " Pilot User ");
+    await trigger(findTestNode(register.root, "name-input"), "onInput", " Mera User ");
     await trigger(findTestNode(register.root, "password-input"), "onInput", " exact password value ");
     await trigger(findTestNode(register.root, "submit-button"), "onClick");
     expect(registerSubmit).toHaveBeenCalledWith({
       email: "new@example.com",
-      display_name: "Pilot User",
+      display_name: "Mera User",
       password: " exact password value ",
     });
   });

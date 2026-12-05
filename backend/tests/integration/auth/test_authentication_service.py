@@ -49,7 +49,7 @@ async def test_register_rotate_logout_and_login_round_trip(
     try:
         registered = await service.register(
             email=" User@Example.COM ",
-            display_name=" Pilot User ",
+            display_name=" Mera User ",
             password="a unique password phrase",
         )
         assert registered.user.email == "User@example.com"

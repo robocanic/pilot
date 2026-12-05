@@ -173,7 +173,7 @@ user
 ```powershell
 pnpm --dir frontend build
 uv run pytest backend/tests/integration/test_spa_routing*.py
-docker build -t pilot-phase1:test .
+docker build -t mera-phase1:test .
 ```
 
 路由矩阵至少覆盖：
@@ -203,7 +203,7 @@ pnpm --dir frontend test
 pnpm --dir frontend typecheck
 pnpm --dir frontend build
 pnpm --dir frontend exec playwright test e2e
-docker build -t pilot-phase1:test .
+docker build -t mera-phase1:test .
 ```
 
 随后对构建镜像执行 smoke：
@@ -246,7 +246,7 @@ docker build -t pilot-phase1:test .
 ## 实施结果
 
 > 完成日期：2026-07-26
-> 镜像：`pilot-phase1:test`
+> 镜像：`mera-phase1:test`
 > 运行形态：单 FastAPI/Uvicorn 进程，`workers=1`
 
 ### 生产接线与打包
@@ -299,7 +299,7 @@ docker compose config --quiet
 docker build \
   --build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:22-alpine \
   --build-arg PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim \
-  -t pilot-phase1:test .
+  -t mera-phase1:test .
 # passed
 ```
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 type HostResolver = Callable[[str, int], Awaitable[Sequence[str]]]
 type AsyncTransportFactory = Callable[[], httpx.AsyncBaseTransport]
 
-_USER_AGENT = "Pilot-WebFetch/1.0"
+_USER_AGENT = "Mera-WebFetch/1.0"
 _ACCEPT = "text/*, application/json, application/*+json, application/xml, application/*+xml"
 _ERROR_MESSAGES = {
     "invalid_url": "The requested URL is invalid.",

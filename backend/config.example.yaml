@@ -6,7 +6,7 @@ application:
     spa_dist_dir: backend/app/web/static
 
 database:
-  url: postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot
+  url: postgresql+asyncpg://mera:mera@127.0.0.1:5432/mera
 
 redis:
   url: redis://127.0.0.1:6379/0
@@ -16,10 +16,10 @@ auth:
     session_digest_secret: local-only-session-secret-replace-me
     csrf_derivation_secret: local-only-csrf-secret-replace-this
   cookie:
-    name: pilot_session
+    name: mera_session
     secure: false
   session:
-    namespace: "pilot:auth:session:v1:"
+    namespace: "mera:auth:session:v1:"
     idle_ttl_seconds: 43200
     absolute_ttl_seconds: 604800
     last_seen_write_interval_seconds: 300
@@ -50,7 +50,7 @@ logging:
     ERROR: red
     CRITICAL: bright_red
   file:
-    path: logs/pilot.log
+    path: logs/mera.log
     max_bytes: 10485760
     backup_count: 5
 

@@ -10,7 +10,7 @@
 
 **Spec:** [docs/specs/fix-phase1/SPEC.md](../../specs/fix-phase1/SPEC.md) (v1.0, §6)
 
-### 仓库计划元信息（Pilot 协作约束）
+### 仓库计划元信息（麦芽（Mera） 协作约束）
 
 - **状态**：`pending`
 - **前置**：P05（后端完整装配与回归）与 P06（前端流恢复与 Token UI）均完成并交接。

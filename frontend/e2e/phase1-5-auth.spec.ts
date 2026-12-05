@@ -39,7 +39,7 @@ test("register, refresh, logout, protected redirect, and login preserve user dat
   await expect(page.getByTestId("desktop-layout")).toBeVisible();
 
   const cookies = await page.context().cookies();
-  const sessionCookie = cookies.find((cookie) => cookie.name === "pilot_session");
+  const sessionCookie = cookies.find((cookie) => cookie.name === "mera_session");
   expect(sessionCookie).toMatchObject({
     httpOnly: true,
     sameSite: "Strict",
@@ -59,7 +59,7 @@ test("register, refresh, logout, protected redirect, and login preserve user dat
   await expect(page).toHaveURL(/\/login$/u);
   expect(
     (await page.context().cookies()).some(
-      (cookie) => cookie.name === "pilot_session",
+      (cookie) => cookie.name === "mera_session",
     ),
   ).toBe(false);
 
@@ -231,7 +231,7 @@ function newAccount(label: string): Account {
   const unique = crypto.randomUUID();
   return {
     email: `${label}-${unique}@example.com`,
-    password: `Pilot-${unique.slice(0, 16)}`,
+    password: `Mera-${unique.slice(0, 16)}`,
   };
 }
 

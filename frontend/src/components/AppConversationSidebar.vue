@@ -57,10 +57,10 @@ const emit = defineEmits<{
       aria-label="正在加载对话"
     >
       <span class="visually-hidden">正在加载对话…</span>
-      <span class="pilot-skeleton pilot-skeleton--row" style="width: 82%"></span>
-      <span class="pilot-skeleton pilot-skeleton--row" style="width: 68%"></span>
-      <span class="pilot-skeleton pilot-skeleton--row" style="width: 90%"></span>
-      <span class="pilot-skeleton pilot-skeleton--row" style="width: 58%"></span>
+      <span class="mera-skeleton mera-skeleton--row" style="width: 82%"></span>
+      <span class="mera-skeleton mera-skeleton--row" style="width: 68%"></span>
+      <span class="mera-skeleton mera-skeleton--row" style="width: 90%"></span>
+      <span class="mera-skeleton mera-skeleton--row" style="width: 58%"></span>
     </div>
     <div v-else-if="props.conversations.length === 0" class="conversation-sidebar__state">
       还没有历史对话

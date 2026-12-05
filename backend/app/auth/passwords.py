@@ -57,7 +57,7 @@ class BoundedArgon2PasswordHasher(BasePasswordHasher):
         )
         self._executor = ThreadPoolExecutor(
             max_workers=executor.workers,
-            thread_name_prefix="pilot-auth-password",
+            thread_name_prefix="mera-auth-password",
         )
         self._capacity = asyncio.Semaphore(executor.workers + executor.queue_size)
         self._queue_timeout = executor.queue_timeout_seconds

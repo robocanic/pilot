@@ -1,4 +1,4 @@
-# Pilot Phase 1 工程规范
+# 麦芽（Mera） Phase 1 工程规范
 
 > 状态：Implemented（维护中；含 `fix-phase1` v1.0 & v2.0 F8 受控修订）  
 > 规范版本：0.9（2026-12-05 F8 Turn-First 受控修订）  
@@ -7,7 +7,7 @@
 
 ## 1. 文档目的
 
-本文档只定义 Pilot Phase 1 的工程边界、技术架构和验收标准。跨阶段路线、阶段状态和新需求工作方式统一由 `docs/plans/overview.md` 管理。
+本文档只定义 麦芽（Mera） Phase 1 的工程边界、技术架构和验收标准。跨阶段路线、阶段状态和新需求工作方式统一由 `docs/plans/overview.md` 管理。
 
 项目暂不绑定具体业务。第一阶段实现可运行的对话脚手架以及通用 Tool Call 基础设施，并确保数据模型、Agent 运行方式和 SSE 协议可以在后续加入待办、产物及 OpenSandbox，而不需要推翻现有设计。
 
@@ -270,7 +270,7 @@ Pinia 至少包含：
 前端消息流的展示单元按 Agent Loop 组织：
 
 - user Message 仍作为独立的用户气泡。
-- 同一 `request_message_id` 下的全部 assistant Message、Tool Call 和 Tool Message 必须收敛到同一个 Pilot 回复组，组内保持 `sequence_no`、Completion 和 Tool Call 的原有顺序。
+- 同一 `request_message_id` 下的全部 assistant Message、Tool Call 和 Tool Message 必须收敛到同一个 麦芽（Mera） 回复组，组内保持 `sequence_no`、Completion 和 Tool Call 的原有顺序。
 - 当前运行中 Loop 的临时 assistant 和 Tool 状态使用 Stream State 中的 `requestMessageId` 加入同一回复组；不为展示新增 Run/Execution 业务实体。
 - 同一回复组内连续的 Tool Call 以可折叠步骤组展示，每个 Tool 仍保留 pending/started/completed/failed 状态和参数、结果详情。
 - 实时 assistant 正文使用 Element-Plus-X v2 推荐的 `MarkdownRenderer` `enable-animate` 增量动画；已持久化的历史消息不重放打字效果。
@@ -1061,10 +1061,10 @@ Phase 1 启动命令必须保持单进程，例如 Uvicorn `workers=1`；不得�
 `application`、`database`、`redis`、`auth`、`logging`、`llm`、`agent`、`events` 八个领域分组；
 字段采用 snake_case。`application.web` 保存 SPA 装配配置，`agent` 下按 `loop`、`messages`、`tools`
 聚合 Agent Runtime 配置，`events` 下按 `sse` 与 `redis_stream` 区分传输和留存配置。默认从仓库工作
-目录读取 `backend/config.yaml`，可通过 `PILOT_CONFIG_FILE` 指定其他文件。
+目录读取 `backend/config.yaml`，可通过 `MERA_CONFIG_FILE` 指定其他文件。
 
-部署环境可以使用 `PILOT_<分组>__<子分组>__<字段>` 覆盖单个 YAML 值，例如
-`PILOT_LLM__CONNECTION__API_KEY`，环境变量优先级高于 YAML。
+部署环境可以使用 `MERA_<分组>__<子分组>__<字段>` 覆盖单个 YAML 值，例如
+`MERA_LLM__CONNECTION__API_KEY`，环境变量优先级高于 YAML。
 
 要求：
 

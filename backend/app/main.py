@@ -161,7 +161,7 @@ def create_app(
     task_registry = TaskRegistry(runner)
     recovery = LoopRecoveryService(session_factory, persistence)
     app = FastAPI(
-        title="Pilot",
+        title="麦芽 (Mera)",
         debug=resolved_settings.application.debug,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",

@@ -8,8 +8,8 @@
 
 - session token：`secrets.token_bytes(32)`，无 padding base64url 编码，Cookie 字符串固定 43 ASCII 字符。
 - 解码只接受 canonical 43 字符 base64url alphabet；错误长度、字符、padding 或解码后非 32 byte 均视为无效 cookie，不访问 Redis。
-- session digest：`HMAC-SHA256(session_digest_secret, b"pilot-session-v1\0" + raw_token)`，lowercase 64-char hex。
-- Session key：`pilot:auth:session:v1:<digest_hex>`。
+- session digest：`HMAC-SHA256(session_digest_secret, b"mera-session-v1\0" + raw_token)`，lowercase 64-char hex。
+- Session key：`mera:auth:session:v1:<digest_hex>`。
 - 原始 token 或 CSRF token 不得成为 Redis key/value 或日志内容。
 
 ## 2. Session Hash schema

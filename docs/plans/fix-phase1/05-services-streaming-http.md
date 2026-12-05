@@ -10,7 +10,7 @@
 
 **Spec:** [docs/specs/fix-phase1/SPEC.md](../../specs/fix-phase1/SPEC.md) (v1.0, §2.3, §3 F1, F2, F5–F7)
 
-### 仓库计划元信息（Pilot 协作约束）
+### 仓库计划元信息（麦芽（Mera） 协作约束）
 
 - **状态**：`pending`
 - **前置**：P04（Agent Loop 核心修复）完成并交接。

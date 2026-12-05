@@ -27,7 +27,7 @@ const { theme, toggleTheme } = useTheme();
       data-testid="theme-toggle"
       @click="toggleTheme"
     >
-      <Transition name="pilot-icon-swap" mode="out-in">
+      <Transition name="mera-icon-swap" mode="out-in">
         <Sun
           v-if="theme === 'dark'"
           key="sun"

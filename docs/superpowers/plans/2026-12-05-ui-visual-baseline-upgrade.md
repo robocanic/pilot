@@ -1,6 +1,6 @@
-# Pilot Frontend Global Visual Baseline Upgrade Plan
+# 麦芽（Mera） Frontend Global Visual Baseline Upgrade Plan
 
-**Goal:** Apply the approved `DESIGN.md` ("The Quiet Commerce Workbench" — Codex/ChatGPT/Linear monochrome neutral shell + Merchant Coral `#ce411f` branded primary CTAs + full Light & Dark semantic token system) across Pilot's Vue 3 frontend without breaking any Phase 1 / 1.1 / 1.2 contracts or tests.
+**Goal:** Apply the approved `DESIGN.md` ("The Quiet Commerce Workbench" — Codex/ChatGPT/Linear monochrome neutral shell + Merchant Coral `#ce411f` branded primary CTAs + full Light & Dark semantic token system) across 麦芽（Mera）'s Vue 3 frontend without breaking any Phase 1 / 1.1 / 1.2 contracts or tests.
 
 **Architecture:** All visual constants live in `frontend/src/styles/tokens.css` (Light `:root` + Dark `[data-theme="dark"]`) bridged to Element Plus / Element-Plus-X theme variables. A small, strictly-typed `useTheme` composable manages light/dark switching, `localStorage` persistence, system preference fallback, and DOM synchronization (`data-theme` + `.dark`). Component templates receive minimal semantic/icon refinements (authored SVGs replacing unicode glyphs, brand emblem lockup, theme toggle control) while preserving all existing `data-testid`, ARIA contracts, props, and emits.
 
@@ -19,7 +19,7 @@
 ## Review Focus
 
 1. SSR / non-browser test environments (`renderToString`, Vitest node runtime) must never throw when `window`, `document`, or `localStorage` is absent.
-2. Corrupted or unexpected values in `localStorage` (`pilot-theme`) must safely fall back to system preference / `light`.
+2. Corrupted or unexpected values in `localStorage` (`mera-theme`) must safely fall back to system preference / `light`.
 3. Element Plus popovers, dropdown menus, and mobile `ElDrawer` must inherit dark mode tokens cleanly (no white-on-white or dark-on-light contrast breaks).
 4. Long streaming Markdown (tables, fenced code blocks, long URLs) must remain readable with `tabular-nums` and zero horizontal overflow on desktop and mobile (`375px`).
 5. Keyboard focus rings (`:focus-visible`) and `XSender` composer `:focus-within` must remain clearly visible in both Light and Dark modes.
@@ -44,7 +44,7 @@
 **Files:**
 - Modify: `frontend/src/styles/global.css`
 - Modify: `frontend/src/components/AppShell.vue` (theme toggle button, crisp SVG mobile menu icon)
-- Modify: `frontend/src/components/AppConversationSidebar.vue` (Pilot emblem lockup, crisp SVG plus icon, secondary full-width New Chat styling)
+- Modify: `frontend/src/components/AppConversationSidebar.vue` (麦芽（Mera） emblem lockup, crisp SVG plus icon, secondary full-width New Chat styling)
 - Modify: `frontend/src/components/AppConversationItem.vue` (clean running dot + accessible status label)
 - Modify: `frontend/src/components/AppMessageList.vue` (calm commerce-aligned empty state without eyebrow kicker)
 - Modify: `frontend/src/components/AppToolStepGroup.vue` (authored SVG status & chevron icons, Codex compact trace look)
@@ -58,8 +58,8 @@
 ### Task 3: Auth Layout, Forms, Bootstrap Page & Theme Toggle Polish
 
 **Files:**
-- Modify: `frontend/src/components/AppAuthLayout.vue` (Pilot emblem lockup + subtle top-right theme toggle)
-- Modify: `frontend/src/App.vue` (refined connecting/error card with Pilot emblem)
+- Modify: `frontend/src/components/AppAuthLayout.vue` (麦芽（Mera） emblem lockup + subtle top-right theme toggle)
+- Modify: `frontend/src/App.vue` (refined connecting/error card with 麦芽（Mera） emblem)
 - Modify: `frontend/src/styles/global.css` (auth card, focus states, dark mode Element Plus popper/drawer coverage)
 - Test: `frontend/tests/ui/rendering.test.ts` (add assertions for theme toggle button & brand emblem rendering without breaking existing tests)
 

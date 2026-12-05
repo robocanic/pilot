@@ -594,7 +594,7 @@ class ExplodingRepairPersistence(InMemoryGraphPersistence):
         first_token_at: datetime | None = None,
     ) -> TurnTerminalSummary | None:
         del context, code, message, first_token_at
-        raise RuntimeError("postgresql://pilot:secret-db-pass@127.0.0.1/pilot")
+        raise RuntimeError("postgresql://mera:secret-db-pass@127.0.0.1/mera")
 
 
 class TestAgentRunnerFailureUnit:

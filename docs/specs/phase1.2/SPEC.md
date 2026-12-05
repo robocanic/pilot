@@ -1,4 +1,4 @@
-# Pilot Phase 1.2：Web Fetch Tool 规范
+# 麦芽（Mera） Phase 1.2：Web Fetch Tool 规范
 
 > 状态：Completed（0.3 amendment，2026-08-17）
 > 规范版本：0.3

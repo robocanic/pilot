@@ -90,7 +90,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 
-_DEFAULT_DATABASE_URL = "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
+_DEFAULT_DATABASE_URL = "postgresql+asyncpg://mera:mera@127.0.0.1:5432/mera_test"
 _DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/13"
 
 
@@ -538,7 +538,7 @@ def _install_control_routes(
 def _require_test_database(url: str) -> None:
     database_name = make_url(url).database or ""
     if "test" not in database_name.lower():
-        raise RuntimeError("PILOT_E2E_DATABASE_URL must name a dedicated test database")
+        raise RuntimeError("MERA_E2E_DATABASE_URL must name a dedicated test database")
 
 
 def _settings() -> Settings:
@@ -548,14 +548,14 @@ def _settings() -> Settings:
             debug=False,
             base_url=AnyHttpUrl(
                 os.environ.get(
-                    "PILOT_E2E_BASE_URL",
+                    "MERA_E2E_BASE_URL",
                     "http://127.0.0.1:8012",
                 )
             ),
             web=ApplicationWebSettings(
                 spa_dist_dir=Path(
                     os.environ.get(
-                        "PILOT_E2E_SPA_DIST_DIR",
+                        "MERA_E2E_SPA_DIST_DIR",
                         "backend/app/web/static",
                     )
                 )
@@ -564,7 +564,7 @@ def _settings() -> Settings:
         database=DatabaseSettings(
             url=PostgresDsn(
                 os.environ.get(
-                    "PILOT_E2E_DATABASE_URL",
+                    "MERA_E2E_DATABASE_URL",
                     _DEFAULT_DATABASE_URL,
                 )
             )
@@ -572,7 +572,7 @@ def _settings() -> Settings:
         redis=RedisSettings(
             url=RedisDsn(
                 os.environ.get(
-                    "PILOT_E2E_REDIS_URL",
+                    "MERA_E2E_REDIS_URL",
                     _DEFAULT_REDIS_URL,
                 )
             )
@@ -586,7 +586,7 @@ def _settings() -> Settings:
                     "e2e-csrf-derivation-secret-at-least-32-characters"
                 ),
             ),
-            cookie=AuthCookieSettings(name="pilot_session", secure=False),
+            cookie=AuthCookieSettings(name="mera_session", secure=False),
         ),
         logging=LoggingSettings(
             level=LogLevel.INFO,

@@ -41,7 +41,7 @@ describe("authentication transport contract", () => {
     await client.login({ email: "user@example.com", password: "unchanged password" });
     await client.register({
       email: "user@example.com",
-      display_name: "Pilot User",
+      display_name: "Mera User",
       password: "unchanged password",
     });
     await client.submitConversationTurn({

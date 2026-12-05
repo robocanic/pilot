@@ -16,7 +16,7 @@ from pydantic import ValidationError
 @pytest.mark.plan01
 def test_settings_parse_a_complete_yaml_document(settings: Settings) -> None:
     assert settings.application.environment is AppEnvironment.TEST
-    assert settings.auth.cookie.name == "pilot_session"
+    assert settings.auth.cookie.name == "mera_session"
     assert str(settings.database.url).startswith("postgresql+asyncpg://")
     assert settings.llm.provider is ProviderName.OPENAI_CHAT_COMPLETIONS
     assert settings.llm.compatibility_profile is CompatibilityProfile.CUSTOM
@@ -108,7 +108,7 @@ def test_settings_reject_a_synchronous_database_driver(
 ) -> None:
     database = valid_config["database"]
     assert isinstance(database, dict)
-    database["url"] = "postgresql://pilot:pilot@127.0.0.1:5432/pilot_test"
+    database["url"] = "postgresql://mera:mera@127.0.0.1:5432/mera_test"
 
     with pytest.raises(ValidationError, match="postgresql\\+asyncpg"):
         Settings(**valid_config)
@@ -194,19 +194,19 @@ def test_settings_accept_secure_password_auth_in_production(
     assert isinstance(application, dict)
     application.update(
         environment="production",
-        base_url="https://pilot.example.com",
+        base_url="https://mera.example.com",
     )
     valid_config["auth"] = {
         "secrets": {
             "session_digest_secret": "prod-session-secret-with-at-least-32-bytes",
             "csrf_derivation_secret": "prod-csrf-secret-with-at-least-32-characters",
         },
-        "cookie": {"name": "__Host-pilot_session", "secure": True},
+        "cookie": {"name": "__Host-mera_session", "secure": True},
     }
 
     settings = Settings(**valid_config)
 
-    assert settings.auth.cookie.name == "__Host-pilot_session"
+    assert settings.auth.cookie.name == "__Host-mera_session"
 
 
 def test_settings_reject_allow_all_web_fetch_in_production(
@@ -216,14 +216,14 @@ def test_settings_reject_allow_all_web_fetch_in_production(
     assert isinstance(application, dict)
     application.update(
         environment="production",
-        base_url="https://pilot.example.com",
+        base_url="https://mera.example.com",
     )
     valid_config["auth"] = {
         "secrets": {
             "session_digest_secret": "prod-session-secret-with-at-least-32-bytes",
             "csrf_derivation_secret": "prod-csrf-secret-with-at-least-32-characters",
         },
-        "cookie": {"name": "__Host-pilot_session", "secure": True},
+        "cookie": {"name": "__Host-mera_session", "secure": True},
     }
     agent = valid_config["agent"]
     assert isinstance(agent, dict)
@@ -290,8 +290,8 @@ def test_environment_can_override_a_nested_yaml_value(
 ) -> None:
     config_path = tmp_path / "settings.yaml"
     config_path.write_text(yaml.safe_dump(valid_config), encoding="utf-8")
-    monkeypatch.setenv("PILOT_LLM__MODEL", "environment-model")
-    monkeypatch.setenv("PILOT_AGENT__TOOLS__DEFAULTS__TIMEOUT_SECONDS", "17")
+    monkeypatch.setenv("MERA_LLM__MODEL", "environment-model")
+    monkeypatch.setenv("MERA_AGENT__TOOLS__DEFAULTS__TIMEOUT_SECONDS", "17")
 
     settings = Settings.load(config_file=config_path)
 

@@ -1,4 +1,4 @@
-"""Real Redis fixtures isolated to the Pilot authentication namespace."""
+"""Real Redis fixtures isolated to the Mera authentication namespace."""
 
 from __future__ import annotations
 
@@ -17,14 +17,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
+DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://mera:mera@127.0.0.1:5432/mera_test"
 
 
 @pytest.fixture(scope="session")
 def auth_database_url() -> Iterator[str]:
-    url = os.environ.get("PILOT_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
+    url = os.environ.get("MERA_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
     if "test" not in (make_url(url).database or "").lower():
-        raise RuntimeError("PILOT_TEST_DATABASE_URL must name a dedicated test database")
+        raise RuntimeError("MERA_TEST_DATABASE_URL must name a dedicated test database")
     config = Config("backend/alembic.ini")
     config.set_main_option("sqlalchemy.url", url)
     command.upgrade(config, "head")
@@ -68,6 +68,6 @@ def auth_settings() -> AuthSettings:
 
 
 async def _clear_auth_keys(redis: Redis) -> None:
-    keys = [key async for key in redis.scan_iter(match="pilot:auth:*")]
+    keys = [key async for key in redis.scan_iter(match="mera:auth:*")]
     if keys:
         await redis.delete(*keys)

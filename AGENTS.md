@@ -1,10 +1,10 @@
-# Pilot 仓库协作规范
+# 麦芽（Mera） 仓库协作规范
 
 本文件作用于整个仓库。“必须”“不得”和“红线”均为强制约束。
 
 ## 1. 项目概览、目录结构与技术栈
 
-Pilot 是一个通用 Agent 应用。Phase 1 对话脚手架已经完成建设并作为当前维护基线；仓库路线、Phase 状态和后续能力边界以 `docs/plans/overview.md` 为准，各 Phase 的具体产品与架构以对应 SPEC 和 contracts 为准。
+麦芽（Mera） 是一个通用 Agent 应用。Phase 1 对话脚手架已经完成建设并作为当前维护基线；仓库路线、Phase 状态和后续能力边界以 `docs/plans/overview.md` 为准，各 Phase 的具体产品与架构以对应 SPEC 和 contracts 为准。
 
 主要目录：
 

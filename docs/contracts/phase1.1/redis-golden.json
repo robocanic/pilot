@@ -5,7 +5,7 @@
       "raw_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
       "cookie_base64url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
     },
-    "key_pattern": "pilot:auth:session:v1:<64-lowercase-hex-hmac>",
+    "key_pattern": "mera:auth:session:v1:<64-lowercase-hex-hmac>",
     "hash_example": {
       "schema_version": "1",
       "user_id": "42",

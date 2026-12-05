@@ -10,7 +10,7 @@
 
 **Spec:** [docs/specs/fix-phase1/SPEC.md](../../specs/fix-phase1/SPEC.md) (v1.0, §2.3, §3 F2–F7)
 
-### 仓库计划元信息（Pilot 协作约束）
+### 仓库计划元信息（麦芽（Mera） 协作约束）
 
 - **状态**：`pending`
 - **前置**：P02（PostgreSQL `turns` 与 Repositories）与 P03（Provider `stream_usage` 与 Tool 加固）均完成并交接。

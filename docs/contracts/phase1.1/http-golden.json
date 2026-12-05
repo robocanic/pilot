@@ -8,12 +8,12 @@
         "path": "/api/v1/auth/register",
         "headers": {
           "Content-Type": "application/json",
-          "Origin": "https://pilot.example.com",
+          "Origin": "https://mera.example.com",
           "Sec-Fetch-Site": "same-origin"
         },
         "json": {
           "email": " User@Example.COM ",
-          "display_name": " Pilot User ",
+          "display_name": " Mera User ",
           "password": "correct horse battery staple"
         }
       },
@@ -26,7 +26,7 @@
           "user": {
             "id": "42",
             "email": "User@example.com",
-            "display_name": "Pilot User",
+            "display_name": "Mera User",
             "role": "user"
           },
           "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -43,7 +43,7 @@
         "path": "/api/v1/auth/login",
         "headers": {
           "Content-Type": "application/json",
-          "Origin": "https://pilot.example.com"
+          "Origin": "https://mera.example.com"
         },
         "json": {
           "email": "user@example.com",
@@ -62,7 +62,7 @@
       "request": {
         "method": "GET",
         "path": "/api/v1/bootstrap",
-        "cookie": "__Host-pilot_session=<opaque>"
+        "cookie": "__Host-mera_session=<opaque>"
       },
       "response": {
         "status": 200,
@@ -78,11 +78,11 @@
         "method": "POST",
         "path": "/api/v1/auth/logout",
         "headers": {
-          "Origin": "https://pilot.example.com",
+          "Origin": "https://mera.example.com",
           "Sec-Fetch-Site": "same-origin",
           "X-CSRF-Token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         },
-        "cookie": "__Host-pilot_session=<opaque>",
+        "cookie": "__Host-mera_session=<opaque>",
         "body": null
       },
       "response": {

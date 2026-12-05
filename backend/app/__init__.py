@@ -1,4 +1,4 @@
-"""Pilot backend application package."""
+"""Mera backend application package."""
 
 from backend.app.main import create_app
 

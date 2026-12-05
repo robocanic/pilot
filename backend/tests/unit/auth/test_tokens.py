@@ -29,7 +29,7 @@ def test_token_codec_matches_frozen_base64url_and_hmac_domains() -> None:
     assert token.reveal() == encoded
     expected_digest = hmac.new(
         settings.secrets.session_digest_secret.get_secret_value().encode(),
-        b"pilot-session-v1\0" + raw,
+        b"mera-session-v1\0" + raw,
         hashlib.sha256,
     ).hexdigest()
     assert codec.digest(token).reveal() == expected_digest
@@ -37,7 +37,7 @@ def test_token_codec_matches_frozen_base64url_and_hmac_domains() -> None:
         base64.urlsafe_b64encode(
             hmac.new(
                 settings.secrets.csrf_derivation_secret.get_secret_value().encode(),
-                b"pilot-csrf-v1\0" + raw,
+                b"mera-csrf-v1\0" + raw,
                 hashlib.sha256,
             ).digest()
         )

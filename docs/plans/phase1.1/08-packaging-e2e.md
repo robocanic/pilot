@@ -69,7 +69,7 @@ pnpm --dir frontend typecheck
 pnpm --dir frontend test
 pnpm --dir frontend build
 pnpm --dir frontend exec playwright test --config=e2e/playwright.config.ts
-docker build -t pilot:phase1-1 .
+docker build -t mera:phase1-1 .
 ```
 
 Alembic命令若仓库实际入口为不同cwd形式，以现有唯一合法命令执行并在交接记录，不能复制第二套配置。E2E失败必须保存trace/screenshot但不得包含输入密码/token；必要时在artifact上传前脱敏。
@@ -104,7 +104,7 @@ Alembic命令若仓库实际入口为不同cwd形式，以现有唯一合法命�
     `pnpm --dir frontend build`：通过。
   - 使用本机 Chrome 执行 `pnpm --dir frontend exec playwright test --config=e2e/playwright.config.ts`：
     3 passed。
-  - `docker build -t pilot:phase1-1 .`：通过；镜像 runtime import 验证通过。
+  - `docker build -t mera:phase1-1 .`：通过；镜像 runtime import 验证通过。
 - 验证基础设施版本：PostgreSQL 17.10、Redis 7.4.10。
 - 已知非阻塞限制：Vite 仍报告既有主 bundle 大于 500 kB 的拆包建议；不影响本 Phase 的正确性或安全验收。
 - P01–P08、SPEC、Phase 总览与仓库路线图均已更新为 Completed；无必需遗留工作。
@@ -115,7 +115,7 @@ Alembic命令若仓库实际入口为不同cwd形式，以现有唯一合法命�
   配置、HTTP 429/Retry-After、前端错误分支与相关测试；Redis 仅保留 Session/CSRF 职责。
 - 修订后验证：后端 229 passed，前端 69 passed，Ruff、mypy、typecheck、build 均通过，Playwright 3 passed。
 - 按产品裁决删除 development 自动认证模式：移除模式开关、开发用户初始化、bootstrap 自动 Session、
-  `auth_mode` 响应字段和前端模式分支；local Cookie 改为 `pilot_session`，历史 NULL email/hash User 保留但不可认证。
+  `auth_mode` 响应字段和前端模式分支；local Cookie 改为 `mera_session`，历史 NULL email/hash User 保留但不可认证。
 - 单一认证模式修订验证：`uv run pytest -q` 229 passed；前端 69 passed；Ruff、mypy（80 个源码文件）、
   typecheck、production build 与 Compose config 均通过；使用本机 Chrome 的 Playwright 3 passed。
 - 按产品裁决删除本地常见/泄露密码黑名单资产、加载校验和拒绝逻辑；保留长度、NUL 与 Argon2id 规则。

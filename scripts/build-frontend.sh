@@ -19,7 +19,7 @@ if [[ ! -f "${frontend_dir}/package.json" ]]; then
   exit 1
 fi
 
-echo "Building the Pilot frontend..."
+echo "Building the Mera frontend..."
 pnpm --dir "${frontend_dir}" build
 
 if [[ ! -f "${dist_dir}/index.html" ]]; then

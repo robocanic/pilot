@@ -9,8 +9,8 @@
   "policies": [
     {
       "name": "production_set",
-      "base_url": "https://pilot.example.com",
-      "set_cookie": "__Host-pilot_session=<TOKEN>; Path=/; Secure; HttpOnly; SameSite=Strict",
+      "base_url": "https://mera.example.com",
+      "set_cookie": "__Host-mera_session=<TOKEN>; Path=/; Secure; HttpOnly; SameSite=Strict",
       "must_not_contain": [
         "Domain=",
         "Max-Age=",
@@ -19,7 +19,7 @@
     },
     {
       "name": "production_clear",
-      "set_cookie": "__Host-pilot_session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Strict",
+      "set_cookie": "__Host-mera_session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Strict",
       "must_not_contain": [
         "Domain="
       ]
@@ -27,7 +27,7 @@
     {
       "name": "local_http_set",
       "base_url": "http://localhost:8000",
-      "set_cookie": "pilot_session=<TOKEN>; Path=/; HttpOnly; SameSite=Strict",
+      "set_cookie": "mera_session=<TOKEN>; Path=/; HttpOnly; SameSite=Strict",
       "must_not_contain": [
         "Secure",
         "Domain=",
@@ -37,7 +37,7 @@
     },
     {
       "name": "local_http_clear",
-      "set_cookie": "pilot_session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict",
+      "set_cookie": "mera_session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict",
       "must_not_contain": [
         "Secure",
         "Domain="

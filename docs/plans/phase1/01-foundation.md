@@ -93,8 +93,8 @@ Phase 1 基线不得加入：
 
 使用 Pydantic Settings 读取 YAML。2026-08-17 P15 受控修订后，根级按 Application、Database、
 Redis、Auth、Logging、LLM、Agent、Events 分组，并在领域内部继续嵌套。默认文件为
-`config.yaml`，`PILOT_CONFIG_FILE` 可选择其他文件，
-`PILOT_<分组>__<子分组>__<字段>` 可覆盖单个配置值。
+`config.yaml`，`MERA_CONFIG_FILE` 可选择其他文件，
+`MERA_<分组>__<子分组>__<字段>` 可覆盖单个配置值。
 
 冻结规则：
 
@@ -304,13 +304,13 @@ uv run pytest -q
 
 - PostgreSQL Compose 镜像：`postgres:17-alpine`。
 - 开发连接：
-  `postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot`。
+  `postgresql+asyncpg://mera:mera@127.0.0.1:5432/mera`。
 - Redis Compose 镜像：`redis:7.4-alpine`。
 - 开发连接：`redis://127.0.0.1:6379/0`。
-- PostgreSQL 实际查询返回 `pilot|pilot`；Redis 实际命令返回 `PONG`。
+- PostgreSQL 实际查询返回 `mera|mera`；Redis 实际命令返回 `PONG`。
 - 验证后已停止两个容器；具名数据卷
-  `pilot_pilot_postgres_data` 和
-  `pilot_pilot_redis_data` 保留。
+  `mera_mera_postgres_data` 和
+  `mera_mera_redis_data` 保留。
 - P03 在 `backend/app/db/**` 内实现数据库资源；P11 最终在应用装配阶段接入 lifespan。
 - P04 接管 `backend/app/api/router.py`，通过现有 `api_router` 增加业务 Router，无需重写应用工厂。
 

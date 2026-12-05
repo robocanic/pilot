@@ -217,7 +217,7 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <Transition name="pilot-banner">
+    <Transition name="mera-banner">
       <AppStatusBanner
         v-if="visibleBanner"
         :kind="visibleBanner.kind"
@@ -259,31 +259,31 @@ onBeforeUnmount(() => {
     </template>
   </AppShell>
 
-  <Transition name="pilot-fade">
+  <Transition name="mera-fade">
     <div
       v-if="pendingDeleteConversation"
-      class="pilot-dialog-backdrop"
+      class="mera-dialog-backdrop"
       role="presentation"
       @click.self="cancelRemoveConversation"
     >
       <section
-        class="pilot-dialog pilot-dialog--danger"
+        class="mera-dialog mera-dialog--danger"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="delete-conversation-title"
         aria-describedby="delete-conversation-desc"
         data-testid="delete-confirm-dialog"
       >
-        <div class="pilot-dialog__icon-head">
-          <span class="pilot-dialog__warn-badge" aria-hidden="true">
+        <div class="mera-dialog__icon-head">
+          <span class="mera-dialog__warn-badge" aria-hidden="true">
             <AlertTriangle :size="18" :stroke-width="1.9" />
           </span>
           <h2 id="delete-conversation-title">删除这个对话？</h2>
         </div>
-        <p id="delete-conversation-desc" class="pilot-dialog__body">
+        <p id="delete-conversation-desc" class="mera-dialog__body">
           将永久删除「<strong>{{ pendingDeleteConversation.title }}</strong>」及其全部消息记录，删除后无法恢复。
         </p>
-        <div class="pilot-dialog__actions">
+        <div class="mera-dialog__actions">
           <button
             ref="cancelDeleteButton"
             type="button"

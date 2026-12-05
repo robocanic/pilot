@@ -157,7 +157,7 @@ function handleCreateFromHeader(): void {
                 aria-hidden="true"
               />
             </button>
-            <Transition name="pilot-pop">
+            <Transition name="mera-pop">
               <div
                 v-show="accountMenuOpen"
                 class="app-shell__account-menu"
@@ -196,7 +196,7 @@ function handleCreateFromHeader(): void {
             data-testid="theme-toggle"
             @click="toggleTheme"
           >
-            <Transition name="pilot-icon-swap" mode="out-in">
+            <Transition name="mera-icon-swap" mode="out-in">
               <Sun
                 v-if="theme === 'dark'"
                 key="sun"
@@ -302,7 +302,7 @@ function handleCreateFromHeader(): void {
                 aria-hidden="true"
               />
             </button>
-            <Transition name="pilot-pop">
+            <Transition name="mera-pop">
               <div
                 v-show="accountMenuOpen"
                 class="app-shell__account-menu"
@@ -348,21 +348,21 @@ function handleCreateFromHeader(): void {
       </div>
     </ElDrawer>
 
-    <Transition name="pilot-fade">
+    <Transition name="mera-fade">
       <div
         v-if="shortcutsOpen"
-        class="pilot-dialog-backdrop"
+        class="mera-dialog-backdrop"
         role="presentation"
         @click.self="shortcutsOpen = false"
       >
         <section
-          class="pilot-dialog"
+          class="mera-dialog"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="pilot-shortcuts-title"
+          aria-labelledby="mera-shortcuts-title"
         >
-          <header class="pilot-dialog__header">
-            <h2 id="pilot-shortcuts-title">快捷键与操作指南</h2>
+          <header class="mera-dialog__header">
+            <h2 id="mera-shortcuts-title">快捷键与操作指南</h2>
             <button
               type="button"
               class="icon-button"
@@ -372,24 +372,24 @@ function handleCreateFromHeader(): void {
               <X :size="16" :stroke-width="1.75" aria-hidden="true" />
             </button>
           </header>
-          <dl class="pilot-shortcuts-list">
-            <div class="pilot-shortcuts-list__row">
+          <dl class="mera-shortcuts-list">
+            <div class="mera-shortcuts-list__row">
               <dt>新建经营对话</dt>
               <dd><kbd>⌘</kbd><kbd>K</kbd></dd>
             </div>
-            <div class="pilot-shortcuts-list__row">
+            <div class="mera-shortcuts-list__row">
               <dt>收起 / 展开侧栏</dt>
               <dd><kbd>⌘</kbd><kbd>\</kbd></dd>
             </div>
-            <div class="pilot-shortcuts-list__row">
+            <div class="mera-shortcuts-list__row">
               <dt>聚焦对话输入框</dt>
               <dd><kbd>⌘</kbd><kbd>/</kbd></dd>
             </div>
-            <div class="pilot-shortcuts-list__row">
+            <div class="mera-shortcuts-list__row">
               <dt>发送消息 / 换行</dt>
               <dd><kbd>Enter</kbd> / <kbd>Shift</kbd><kbd>Enter</kbd></dd>
             </div>
-            <div class="pilot-shortcuts-list__row">
+            <div class="mera-shortcuts-list__row">
               <dt>关闭浮层或取消重命名</dt>
               <dd><kbd>Esc</kbd></dd>
             </div>

@@ -41,7 +41,7 @@ register/login/bootstrap 共用 `AuthenticatedBootstrapResponse`：
   "user": {
     "id": "42",
     "email": "user@example.com",
-    "display_name": "Pilot User",
+    "display_name": "Mera User",
     "role": "user"
   },
   "csrf_token": "43-char-base64url-token",
@@ -73,13 +73,13 @@ register/login/bootstrap 共用 `AuthenticatedBootstrapResponse`：
 ### Production HTTPS
 
 ```text
-Set-Cookie: __Host-pilot_session=<43-char-token>; Path=/; Secure; HttpOnly; SameSite=Strict
+Set-Cookie: __Host-mera_session=<43-char-token>; Path=/; Secure; HttpOnly; SameSite=Strict
 ```
 
 ### Local HTTP
 
 ```text
-Set-Cookie: pilot_session=<43-char-token>; Path=/; HttpOnly; SameSite=Strict
+Set-Cookie: mera_session=<43-char-token>; Path=/; HttpOnly; SameSite=Strict
 ```
 
 两者都是 browser-session cookie，不设置 Domain/Max-Age/Expires。clear 响应使用同名同 Path/Secure/HttpOnly/SameSite，并设置 `Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`。生产配置强制 `__Host-` + Secure + HTTPS base URL。

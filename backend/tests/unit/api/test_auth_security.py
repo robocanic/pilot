@@ -29,15 +29,15 @@ def test_cookie_headers_match_local_and_secure_golden(settings: Settings) -> Non
     clear_session_cookie(local_clear, settings)
 
     assert local_set.headers["set-cookie"] == (
-        f"pilot_session={_TOKEN}; Path=/; HttpOnly; SameSite=Strict"
+        f"mera_session={_TOKEN}; Path=/; HttpOnly; SameSite=Strict"
     )
     assert local_clear.headers["set-cookie"] == (
-        "pilot_session=; Path=/; Max-Age=0; "
+        "mera_session=; Path=/; Max-Age=0; "
         "Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict"
     )
 
     secure_cookie = settings.auth.cookie.model_copy(
-        update={"name": "__Host-pilot_session", "secure": True}
+        update={"name": "__Host-mera_session", "secure": True}
     )
     secure_auth = settings.auth.model_copy(update={"cookie": secure_cookie})
     secure_settings = settings.model_copy(update={"auth": secure_auth})
@@ -46,10 +46,10 @@ def test_cookie_headers_match_local_and_secure_golden(settings: Settings) -> Non
     set_session_cookie(secure_set, token, secure_settings)
     clear_session_cookie(secure_clear, secure_settings)
     assert secure_set.headers["set-cookie"] == (
-        f"__Host-pilot_session={_TOKEN}; Path=/; Secure; HttpOnly; SameSite=Strict"
+        f"__Host-mera_session={_TOKEN}; Path=/; Secure; HttpOnly; SameSite=Strict"
     )
     assert secure_clear.headers["set-cookie"] == (
-        "__Host-pilot_session=; Path=/; Max-Age=0; "
+        "__Host-mera_session=; Path=/; Max-Age=0; "
         "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Strict"
     )
 
@@ -119,7 +119,7 @@ def test_cookie_and_csrf_headers_must_be_unique_and_canonical(
     request = _request(
         settings,
         headers=(
-            (b"cookie", f"pilot_session={_TOKEN}".encode()),
+            (b"cookie", f"mera_session={_TOKEN}".encode()),
             (b"x-csrf-token", codec.csrf_token(codec.parse(_TOKEN)).reveal().encode()),
         ),
     )
@@ -132,7 +132,7 @@ def test_cookie_and_csrf_headers_must_be_unique_and_canonical(
         headers=(
             (
                 b"cookie",
-                f"pilot_session={_TOKEN}; pilot_session={'B' * 43}".encode(),
+                f"mera_session={_TOKEN}; mera_session={'B' * 43}".encode(),
             ),
         ),
     )

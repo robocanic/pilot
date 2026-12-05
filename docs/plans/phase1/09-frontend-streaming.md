@@ -246,7 +246,7 @@ pnpm --dir frontend build
   `string`。
 - Snapshot：`StreamSnapshotRepository` 通过 `BaseSnapshotStorage` 注入；生产使用
   `SessionSnapshotStorage`。Key 为
-  `pilot:stream:v1:{user_id}:{conversation_id}`。
+  `mera:stream:v1:{user_id}:{conversation_id}`。
 - Snapshot schema_version 为 1，包含 `conversation_id`、`request_message_id`、
   `last_event_id`、`seen_event_ids`、全部 `streaming_messages`、Tool 展示状态、
   `phase`、`error`、`loop_completed` 和 `received_done`。版本、结构或 request

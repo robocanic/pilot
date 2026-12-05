@@ -1,7 +1,7 @@
 @import "./tokens.css";
 
 /* Keyframe Motion Primitives */
-@keyframes pilot-pulse-ring {
+@keyframes mera-pulse-ring {
   0% {
     box-shadow: 0 0 0 0 var(--color-brand-ring);
   }
@@ -13,13 +13,13 @@
   }
 }
 
-@keyframes pilot-spin {
+@keyframes mera-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-@keyframes pilot-shimmer {
+@keyframes mera-shimmer {
   0% {
     opacity: 0.45;
   }
@@ -31,7 +31,7 @@
   }
 }
 
-@keyframes pilot-msg-in {
+@keyframes mera-msg-in {
   from {
     opacity: 0;
     transform: translateY(6px);
@@ -128,55 +128,55 @@ a:focus-visible,
 }
 
 /* Vue Transitions */
-.pilot-pop-enter-active,
-.pilot-pop-leave-active {
+.mera-pop-enter-active,
+.mera-pop-leave-active {
   transition:
     opacity var(--duration-base) var(--ease-out),
     transform var(--duration-base) var(--ease-out);
 }
 
-.pilot-pop-enter-from,
-.pilot-pop-leave-to {
+.mera-pop-enter-from,
+.mera-pop-leave-to {
   opacity: 0;
   transform: translateY(6px) scale(0.97);
 }
 
-.pilot-fade-enter-active,
-.pilot-fade-leave-active {
+.mera-fade-enter-active,
+.mera-fade-leave-active {
   transition: opacity var(--duration-base) var(--ease-out);
 }
 
-.pilot-fade-enter-from,
-.pilot-fade-leave-to {
+.mera-fade-enter-from,
+.mera-fade-leave-to {
   opacity: 0;
 }
 
-.pilot-banner-enter-active,
-.pilot-banner-leave-active {
+.mera-banner-enter-active,
+.mera-banner-leave-active {
   transition:
     opacity var(--duration-base) var(--ease-out),
     transform var(--duration-base) var(--ease-out);
 }
 
-.pilot-banner-enter-from,
-.pilot-banner-leave-to {
+.mera-banner-enter-from,
+.mera-banner-leave-to {
   opacity: 0;
   transform: translateY(-6px);
 }
 
-.pilot-icon-swap-enter-active,
-.pilot-icon-swap-leave-active {
+.mera-icon-swap-enter-active,
+.mera-icon-swap-leave-active {
   transition:
     opacity 90ms var(--ease-out),
     transform 90ms var(--ease-out);
 }
 
-.pilot-icon-swap-enter-from {
+.mera-icon-swap-enter-from {
   opacity: 0;
   transform: rotate(-35deg) scale(0.8);
 }
 
-.pilot-icon-swap-leave-to {
+.mera-icon-swap-leave-to {
   opacity: 0;
   transform: rotate(35deg) scale(0.8);
 }
@@ -565,22 +565,22 @@ a:focus-visible,
 }
 
 /* Skeleton Primitives */
-.pilot-skeleton {
+.mera-skeleton {
   display: block;
   background: var(--color-surface);
   border-radius: var(--radius-small);
-  animation: pilot-shimmer 1.5s var(--ease-in-out) infinite;
+  animation: mera-shimmer 1.5s var(--ease-in-out) infinite;
 }
 
-.pilot-skeleton--row {
+.mera-skeleton--row {
   height: 1.5rem;
 }
 
-.pilot-skeleton--line {
+.mera-skeleton--line {
   height: 0.9rem;
 }
 
-.pilot-skeleton--bubble {
+.mera-skeleton--bubble {
   height: 2.75rem;
   border-radius: var(--radius-large);
 }
@@ -851,7 +851,7 @@ a:focus-visible,
 }
 
 /* Dialogs (Delete Confirm & Keyboard Shortcuts) */
-.pilot-dialog-backdrop {
+.mera-dialog-backdrop {
   position: fixed;
   z-index: 60;
   inset: 0;
@@ -861,7 +861,7 @@ a:focus-visible,
   background: var(--el-mask-color);
 }
 
-.pilot-dialog {
+.mera-dialog {
   width: min(100%, 24rem);
   padding: 1.35rem;
   background: var(--color-card);
@@ -870,7 +870,7 @@ a:focus-visible,
   box-shadow: var(--shadow-popover);
 }
 
-.pilot-dialog__header {
+.mera-dialog__header {
   display: flex;
   margin-bottom: 1rem;
   align-items: center;
@@ -878,22 +878,22 @@ a:focus-visible,
   gap: 0.5rem;
 }
 
-.pilot-dialog__header h2,
-.pilot-dialog__icon-head h2 {
+.mera-dialog__header h2,
+.mera-dialog__icon-head h2 {
   margin: 0;
   color: var(--color-text);
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
 }
 
-.pilot-dialog__icon-head {
+.mera-dialog__icon-head {
   display: flex;
   margin-bottom: 0.75rem;
   align-items: center;
   gap: 0.65rem;
 }
 
-.pilot-dialog__warn-badge {
+.mera-dialog__warn-badge {
   display: inline-grid;
   width: 2rem;
   height: 2rem;
@@ -904,31 +904,31 @@ a:focus-visible,
   border-radius: var(--radius-medium);
 }
 
-.pilot-dialog__body {
+.mera-dialog__body {
   margin: 0 0 1.25rem;
   color: var(--color-text-secondary);
   font-size: var(--font-size-base);
   line-height: 1.6;
 }
 
-.pilot-dialog__actions {
+.mera-dialog__actions {
   display: flex;
   justify-content: flex-end;
   gap: 0.6rem;
 }
 
-.pilot-dialog__actions button {
+.mera-dialog__actions button {
   padding-inline: 1rem;
   font-size: var(--font-size-sm);
 }
 
-.pilot-shortcuts-list {
+.mera-shortcuts-list {
   display: grid;
   margin: 0;
   gap: 0.6rem;
 }
 
-.pilot-shortcuts-list__row {
+.mera-shortcuts-list__row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -936,11 +936,11 @@ a:focus-visible,
   font-size: var(--font-size-sm);
 }
 
-.pilot-shortcuts-list__row dt {
+.mera-shortcuts-list__row dt {
   color: var(--color-text-secondary);
 }
 
-.pilot-shortcuts-list__row dd {
+.mera-shortcuts-list__row dd {
   display: inline-flex;
   margin: 0;
   align-items: center;
@@ -948,7 +948,7 @@ a:focus-visible,
   color: var(--color-text-muted);
 }
 
-.pilot-shortcuts-list kbd,
+.mera-shortcuts-list kbd,
 .conversation-sidebar__kbd {
   padding: 0.1rem 0.38rem;
   color: var(--color-text-muted);
@@ -1306,7 +1306,7 @@ a:focus-visible,
   height: 0.45rem;
   border-radius: var(--radius-pill);
   background: currentColor;
-  animation: pilot-pulse-ring 1.8s var(--ease-out) infinite;
+  animation: mera-pulse-ring 1.8s var(--ease-out) infinite;
 }
 
 .conversation-item:hover .conversation-item__running,
@@ -1478,7 +1478,7 @@ a:focus-visible,
 
 .workspace-header__status--running .workspace-header__status-dot {
   background: var(--color-brand);
-  animation: pilot-pulse-ring 1.8s var(--ease-out) infinite;
+  animation: mera-pulse-ring 1.8s var(--ease-out) infinite;
 }
 
 .workspace-header__status--failed {
@@ -1504,7 +1504,7 @@ a:focus-visible,
 }
 
 .status-banner__icon--spin {
-  animation: pilot-spin 1s linear infinite;
+  animation: mera-spin 1s linear infinite;
 }
 
 .status-banner__label {
@@ -1726,7 +1726,7 @@ a:focus-visible,
 /* Message Bubbles */
 .message-bubble {
   min-width: 0;
-  animation: pilot-msg-in var(--duration-base) var(--ease-out);
+  animation: mera-msg-in var(--duration-base) var(--ease-out);
 }
 
 .message-bubble--user {
@@ -1775,7 +1775,7 @@ a:focus-visible,
 .agent-loop {
   min-width: 0;
   max-width: 100%;
-  animation: pilot-msg-in var(--duration-base) var(--ease-out);
+  animation: mera-msg-in var(--duration-base) var(--ease-out);
 }
 
 .agent-loop .elx-bubble,
@@ -1811,7 +1811,7 @@ a:focus-visible,
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--font-size-base);
-  animation: pilot-shimmer 1.6s var(--ease-in-out) infinite;
+  animation: mera-shimmer 1.6s var(--ease-in-out) infinite;
 }
 
 .agent-loop__error {
@@ -2116,7 +2116,7 @@ a:focus-visible,
 }
 
 .tool-step-group__spinner {
-  animation: pilot-spin 0.9s linear infinite;
+  animation: mera-spin 0.9s linear infinite;
 }
 
 .tool-step-group__chevron {
@@ -2436,7 +2436,7 @@ a:focus-visible,
 }
 
 .chat-composer__send-spinner {
-  animation: pilot-spin 0.9s linear infinite;
+  animation: mera-spin 0.9s linear infinite;
 }
 
 /* Element Plus Drawer Dark/Light Bridge */

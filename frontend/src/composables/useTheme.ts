@@ -19,7 +19,7 @@ export interface ThemeController {
   toggleTheme(): void;
 }
 
-export const THEME_STORAGE_KEY = "pilot-theme";
+export const THEME_STORAGE_KEY = "mera-theme";
 
 const sharedTheme = ref<ThemeMode>("light");
 let sharedInitialized = false;

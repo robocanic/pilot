@@ -327,7 +327,7 @@ Redis/SSE 实现只需替换 EventSink Base 接口，不得重新解释 Agent �
 ## 9. 实施结果与交接
 
 > 完成日期：2026-07-26  
-> 实测数据库：PostgreSQL 17.10（P03 专用 `pilot_test`）
+> 实测数据库：PostgreSQL 17.10（P03 专用 `mera_test`）
 > 结果：P08 独占实现和 13 个 targeted 场景通过；没有 P02/P03/P06/P07 契约变更
 
 ### 稳定生产入口

@@ -104,7 +104,7 @@ test("back-to-back multi-step turns stream live per-turn usage, settle with zero
 
   // Immediately send Turn 2 back-to-back via unified POST /api/v1/conversations.
   const replyEditor = composer.getByRole("textbox", {
-    name: "给 Pilot 发送消息",
+    name: "给 Mera 发送消息",
   });
   await expect(replyEditor).toBeVisible();
   await replyEditor.fill("turn-two-usage");
@@ -204,7 +204,7 @@ test("failed turn displays inline turn error without global banner or reload, un
 
   // Composer must unlock automatically without reloading the page.
   const replyEditor = composer.getByRole("textbox", {
-    name: "给 Pilot 发送消息",
+    name: "给 Mera 发送消息",
   });
   await expect(replyEditor).toBeVisible();
   await replyEditor.fill("turn-after-failure");
@@ -367,7 +367,7 @@ async function resetScenario(request: APIRequestContext): Promise<void> {
 
 async function registerAccount(page: Page): Promise<void> {
   const email = `fix-phase1-${crypto.randomUUID()}@example.com`;
-  const password = `Pilot-${crypto.randomUUID()}-credential`;
+  const password = `Mera-${crypto.randomUUID()}-credential`;
   await expect(page).toHaveURL(/\/login(?:\?|$)/u);
   await page.getByRole("link", { name: "创建账号" }).click();
   await page.getByLabel("显示名称").fill("Fix Phase1 User");

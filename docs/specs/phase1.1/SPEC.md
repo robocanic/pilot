@@ -1,4 +1,4 @@
-# Pilot Phase 1.1 本地账号认证工程规范
+# 麦芽（Mera） Phase 1.1 本地账号认证工程规范
 
 > 状态：Completed（SPEC、contracts、P01–P08 与完整交付门禁均已验收）
 > 规范版本：0.5
@@ -8,7 +8,7 @@
 
 ## 1. 文档目的
 
-本文档定义 Pilot Phase 1.1 的产品范围、现有实体评审结论、认证架构、安全基线、跨层协议
+本文档定义 麦芽（Mera） Phase 1.1 的产品范围、现有实体评审结论、认证架构、安全基线、跨层协议
 边界与完成定义。Phase 1.1 在 Phase 1 已完成的 Conversation/Message 和 `user_id` 隔离之上，
 把开发身份替换为统一的本地邮箱密码认证。
 
@@ -220,7 +220,7 @@ Session；新注册必须创建新的 User ID。
 AuthSession 使用独立命名空间的 Redis Key：
 
 ```text
-pilot:auth:session:v1:<token_digest_hex>
+mera:auth:session:v1:<token_digest_hex>
 ```
 
 `token_digest` 是服务端使用独立 secret 对原始 cookie token 计算的 HMAC-SHA-256；Redis 和日志都不得保存
@@ -238,7 +238,7 @@ pilot:auth:session:v1:<token_digest_hex>
 
 - 原始 session token 使用 CSPRNG 生成 256 bit，并编码为无 padding 的 base64url 字符串。
 - CSRF token 不持久化；服务端以独立 CSRF secret 和原始 session token 确定性计算
-  `base64url(HMAC-SHA-256("pilot-csrf-v1\\0" || raw_session_token))`。session digest secret 与 CSRF secret
+  `base64url(HMAC-SHA-256("mera-csrf-v1\\0" || raw_session_token))`。session digest secret 与 CSRF secret
   必须分离且不得复用。
 - 创建使用 `SET ... NX` 和初始 TTL；digest 碰撞不得覆盖已有 Session。
 - Redis Key TTL 表示 idle expiry。刷新 TTL 时必须取 idle TTL 与 absolute expiry 剩余时间的较小值。
@@ -277,7 +277,7 @@ Conversation
 ```json
 {
   "email": "user@example.com",
-  "display_name": "Pilot User",
+  "display_name": "麦芽（Mera） User",
   "password": "a long user supplied passphrase"
 }
 ```
@@ -329,15 +329,15 @@ idle TTL。每次认证先比较服务端 UTC 时间；过期后即使 Cookie �
 正式部署 Cookie 使用：
 
 ```text
-__Host-pilot_session=<opaque token>; Path=/; Secure; HttpOnly; SameSite=Strict
+__Host-mera_session=<opaque token>; Path=/; Secure; HttpOnly; SameSite=Strict
 ```
 
 要求：
 
 - 不设置 `Domain`，不在 URL 或响应 JSON 返回 session token。
 - staging/production 的 `application.base_url` 必须为 HTTPS，Cookie 必须 Secure，并使用 `__Host-` 名称。
-- development/local/test 可显式使用非 Secure 的 `pilot_session` 名称；该配置不得通过生产校验。
-- 登录/注册成功覆盖旧 Pilot session Cookie，但只撤销本次请求中能合法解析出的旧会话。
+- development/local/test 可显式使用非 Secure 的 `mera_session` 名称；该配置不得通过生产校验。
+- 登录/注册成功覆盖旧 麦芽（Mera） session Cookie，但只撤销本次请求中能合法解析出的旧会话。
 - logout 和无效会话清理返回同路径、同 SameSite/Secure 属性且 `Max-Age=0` 的清除 Cookie。
 - 所有包含 bootstrap、登录、注册响应的认证相关响应使用 `Cache-Control: no-store`。
 
@@ -398,7 +398,7 @@ Phase 1.1 不实现登录/注册限流，也不解析客户端 IP 或代理转�
   "user": {
     "id": "123",
     "email": "user@example.com",
-    "display_name": "Pilot User",
+    "display_name": "麦芽（Mera） User",
     "role": "user"
   },
   "csrf_token": "opaque-csrf-token",
@@ -508,7 +508,7 @@ sessionStore 增加明确状态：`unknown`、`anonymous`、`authenticated`，�
 - bootstrap、login、register 成功时原子设置 User、Config、CSRF token。
 - 所有已认证 unsafe 请求由统一 Http Client 注入 `X-CSRF-Token`。
 - 收到 `401 auth_required` 时只执行一次全局失效流程：停止 EventSource、清空对话/消息/流状态、删除前一
-  user 的所有 Pilot sessionStorage 流式快照、清 sessionStore、跳转 login。
+  user 的所有 麦芽（Mera） sessionStorage 流式快照、清 sessionStore、跳转 login。
 - logout 即使网络响应失败也不能伪造服务端已撤销；UI 应展示失败并允许重试。收到 `204` 后再完成本地匿名化。
 - 不在 localStorage、sessionStorage、Pinia 持久化插件或 URL 保存密码、session token、CSRF token 或完整登录请求。
 
@@ -663,7 +663,7 @@ Phase 1.1 完成后，以下需求仍必须通过新的 SPEC/ADR 扩展，不能
 
 - 删除 `auth.mode`、`dev_auth_enabled`、`dev_user_id`、开发用户初始化命令和 bootstrap 自动签发会话。
 - bootstrap、认证响应和前端配置删除 `auth_mode`；认证 UI 与退出入口不再按模式隐藏。
-- local HTTP Cookie 统一使用 `pilot_session`；旧 `pilot_dev_session` 不再被读取，从而使既有开发会话自然失效。
+- local HTTP Cookie 统一使用 `mera_session`；旧 `mera_dev_session` 不再被读取，从而使既有开发会话自然失效。
 - 数据库 nullable 字段与历史 User 行保持不变，不新增迁移、不删除旧数据；email/hash 任一为 NULL 的 User 不可认证。
 
 ### 2026-08-15：删除常见密码黑名单

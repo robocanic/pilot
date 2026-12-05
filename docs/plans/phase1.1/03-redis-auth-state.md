@@ -67,7 +67,7 @@ uv run mypy backend/app
 
 ## 实施交接（2026-08-09）
 
-- Redis `7.4.10`验证通过；Session key namespace为 `pilot:auth:session:v1:`，Hash fields与Lua返回shape严格遵循contract。
+- Redis `7.4.10`验证通过；Session key namespace为 `mera:auth:session:v1:`，Hash fields与Lua返回shape严格遵循contract。
 - `HmacTokenCodec`冻结43字符token、session HMAC和CSRF derivation；`RedisSessionStore`使用Redis script cache自动处理NOSCRIPT。
 - 真实Redis与token targeted suite通过；Ruff及全后端mypy通过。连接故障映射unavailable，missing/expired保持独立状态。
 

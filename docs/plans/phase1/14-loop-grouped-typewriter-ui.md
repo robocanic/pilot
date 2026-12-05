@@ -10,7 +10,7 @@
 ## 目标
 
 - user Message 保持独立气泡。
-- 按 `request_message_id` 将一次 Agent Loop 中的 assistant 正文、Tool Call 和 Tool Result 收敛为一个连续 Pilot 回复组。
+- 按 `request_message_id` 将一次 Agent Loop 中的 assistant 正文、Tool Call 和 Tool Result 收敛为一个连续 麦芽（Mera） 回复组。
 - 同组连续 Tool 轨迹用可折叠步骤组展示，保留状态与详情。
 - 对实时 assistant 正文使用 Element-Plus-X v2 推荐的 `x-markdown-vue` `enable-animate` 渲染，历史正文不重放动画。
 
@@ -26,7 +26,7 @@
 ## 交付物
 
 1. 包含 user 气泡与 Agent Loop 组的稳定展示模型。
-2. 单个 Pilot 回复组组件和可折叠 Tool 步骤组。
+2. 单个 麦芽（Mera） 回复组组件和可折叠 Tool 步骤组。
 3. `MarkdownRenderer` 打字动画适配，仅对 streaming 内容启用。
 4. 分组、顺序、去重、状态、打字适配和宽度的自动化回归。
 
@@ -59,7 +59,7 @@ E2E 环境可用时，还应验证真实流式内容、Tool 步骤折叠和移�
   `span.x-md-animated-word` 以保留打字动画；外链继续添加
   `target="_blank"` 与 `rel="noopener noreferrer"`。历史正文继续使用已有
   `markdown-it + DOMPurify` 安全层，不重放动画。
-- 样式将 Pilot Loop 改为无独立卡片边框的连续回复面，Tool 改为紧凑步骤行；
+- 样式将 麦芽（Mera） Loop 改为无独立卡片边框的连续回复面，Tool 改为紧凑步骤行；
   保留长内容宽度约束，并在 `prefers-reduced-motion` 下禁用动画。
 
 ### 实际验证
@@ -77,7 +77,7 @@ pnpm --dir frontend test
 pnpm --dir frontend build
 # passed; 1765 modules transformed
 
-PILOT_E2E_CHROME_EXECUTABLE="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+MERA_E2E_CHROME_EXECUTABLE="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
   pnpm --dir frontend exec playwright test \
   --config=e2e/playwright.config.ts e2e/phase1-happy-path.spec.ts
 # 1 passed in 1.8s

@@ -27,7 +27,7 @@ pytestmark = pytest.mark.asyncio
 _PASSWORD = "correct horse battery staple"
 _REGISTER = {
     "email": " User@Example.COM ",
-    "display_name": " Pilot User ",
+    "display_name": " Mera User ",
     "password": _PASSWORD,
 }
 
@@ -54,7 +54,7 @@ async def test_register_protected_access_logout_and_login_rotation(
         "user": {
             "id": body["user"]["id"],
             "email": "User@example.com",
-            "display_name": "Pilot User",
+            "display_name": "Mera User",
             "role": "user",
         },
         "csrf_token": body["csrf_token"],
@@ -65,7 +65,7 @@ async def test_register_protected_access_logout_and_login_rotation(
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", body["csrf_token"])
     assert registered.headers["cache-control"] == "no-store"
     cookie = registered.headers["set-cookie"]
-    assert cookie.startswith("pilot_session=")
+    assert cookie.startswith("mera_session=")
     assert "; Path=/" in cookie
     assert "; HttpOnly" in cookie
     assert "; SameSite=Strict" in cookie
@@ -89,7 +89,7 @@ async def test_register_protected_access_logout_and_login_rotation(
     assert "set-cookie" not in rejected_logout.headers
     assert (await client.get("/api/v1/bootstrap")).status_code == 200
 
-    old_cookie = client.cookies.get("pilot_session")
+    old_cookie = client.cookies.get("mera_session")
     logged_out = await client.post("/api/v1/auth/logout")
     assert logged_out.status_code == 204
     assert "Max-Age=0" in logged_out.headers["set-cookie"]
@@ -105,7 +105,7 @@ async def test_register_protected_access_logout_and_login_rotation(
         json={"email": "user@example.com", "password": _PASSWORD},
     )
     assert logged_in.status_code == 200
-    assert client.cookies.get("pilot_session") != old_cookie
+    assert client.cookies.get("mera_session") != old_cookie
 
 
 async def test_auth_errors_are_stable_and_do_not_disclose_credentials(

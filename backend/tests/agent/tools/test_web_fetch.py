@@ -67,8 +67,8 @@ def payload(result: ToolExecutionResult) -> dict[str, JsonValue]:
 async def test_fetches_allowlisted_public_text_without_forwarding_credentials() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
-        assert request.url == httpx.URL("https://example.com/page?q=pilot")
-        assert request.headers["user-agent"] == "Pilot-WebFetch/1.0"
+        assert request.url == httpx.URL("https://example.com/page?q=mera")
+        assert request.headers["user-agent"] == "Mera-WebFetch/1.0"
         assert "authorization" not in request.headers
         assert "cookie" not in request.headers
         return httpx.Response(
@@ -79,13 +79,13 @@ async def test_fetches_allowlisted_public_text_without_forwarding_credentials() 
 
     tools = registry(httpx.MockTransport(respond))
     result = await tools.executor.execute(
-        invocation("https://example.com/page?q=pilot")
+        invocation("https://example.com/page?q=mera")
     )
 
     assert result.success
     assert payload(result) == {
         "ok": True,
-        "url": "https://example.com/page?q=pilot",
+        "url": "https://example.com/page?q=mera",
         "status_code": 404,
         "media_type": "text/html",
         "content": "not found",

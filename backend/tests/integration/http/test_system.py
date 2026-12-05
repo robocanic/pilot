@@ -109,7 +109,7 @@ async def test_ready_dependency_failure_is_redacted(
     bad_engine: AsyncEngine | None = None
     if failed_dependency == "postgres":
         bad_engine = create_async_engine(
-            "postgresql+asyncpg://pilot:private-password@127.0.0.1:1/unavailable"
+            "postgresql+asyncpg://mera:private-password@127.0.0.1:1/unavailable"
         )
         http_app.state.session_factory = create_session_factory(bad_engine)
     else:

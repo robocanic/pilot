@@ -10,7 +10,7 @@
 
 **Spec:** [docs/specs/fix-phase1/SPEC.md](../../specs/fix-phase1/SPEC.md) (v2.0 §8.7 DoD)
 
-### 仓库计划元信息（Pilot 协作约束）
+### 仓库计划元信息（麦芽（Mera） 协作约束）
 
 - **状态**：`pending`
 - **前置**：P10 与 P11 均已完成
@@ -69,7 +69,7 @@ Cover all 5 Review Focus assertions plus:
 
 Start `ALL_PROXY="" all_proxy="" uv run uvicorn backend.tests.e2e_support.app:create_e2e_app --factory --host 127.0.0.1 --port 8012`, then run:
 ```bash
-ALL_PROXY="" all_proxy="" PILOT_E2E_CHROME_EXECUTABLE="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" pnpm --dir frontend exec playwright test --config=e2e/playwright.config.ts
+ALL_PROXY="" all_proxy="" MERA_E2E_CHROME_EXECUTABLE="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" pnpm --dir frontend exec playwright test --config=e2e/playwright.config.ts
 ```
 Stop the E2E server daemon cleanly after verification.
 Expected: All Playwright E2E specs PASS.

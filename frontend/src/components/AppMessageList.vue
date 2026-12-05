@@ -272,13 +272,13 @@ onBeforeUnmount(() => {
       >
         <span class="visually-hidden">正在加载消息…</span>
         <div class="message-list__skeleton-user">
-          <span class="pilot-skeleton pilot-skeleton--bubble" style="width: 58%"></span>
+          <span class="mera-skeleton mera-skeleton--bubble" style="width: 58%"></span>
         </div>
         <div class="message-list__skeleton-assistant">
-          <span class="pilot-skeleton pilot-skeleton--line" style="width: 30%"></span>
-          <span class="pilot-skeleton pilot-skeleton--line" style="width: 92%"></span>
-          <span class="pilot-skeleton pilot-skeleton--line" style="width: 78%"></span>
-          <span class="pilot-skeleton pilot-skeleton--line" style="width: 64%"></span>
+          <span class="mera-skeleton mera-skeleton--line" style="width: 30%"></span>
+          <span class="mera-skeleton mera-skeleton--line" style="width: 92%"></span>
+          <span class="mera-skeleton mera-skeleton--line" style="width: 78%"></span>
+          <span class="mera-skeleton mera-skeleton--line" style="width: 64%"></span>
         </div>
       </div>
       <div
@@ -374,7 +374,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </section>
-    <Transition name="pilot-pop">
+    <Transition name="mera-pop">
       <button
         v-if="showScrollToBottom"
         type="button"

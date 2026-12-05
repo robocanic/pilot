@@ -10,7 +10,7 @@
 
 **Spec:** [docs/specs/fix-phase1/SPEC.md](../../specs/fix-phase1/SPEC.md) (v1.0, §2 & §3 F5)
 
-### 仓库计划元信息（Pilot 协作约束）
+### 仓库计划元信息（麦芽（Mera） 协作约束）
 
 - **状态**：`pending`
 - **前置**：P01（契约冻结与公共模型）完成并交接。

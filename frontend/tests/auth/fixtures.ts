@@ -2,7 +2,7 @@ export const AUTHENTICATED = {
   user: {
     id: "42",
     email: "user@example.com",
-    display_name: "Pilot User",
+    display_name: "Mera User",
     role: "user",
   },
   csrf_token: "A".repeat(43),

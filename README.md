@@ -1,6 +1,6 @@
-# Pilot
+# 麦芽（Mera）
 
-Pilot 是一个基于 FastAPI、LangChain、LangGraph 和 Vue 3 构建的通用 Agent 应用。
+麦芽（Mera） 是一个基于 FastAPI、LangChain、LangGraph 和 Vue 3 构建的通用 Agent 应用。
 
 当前已经支持本地账号认证、多轮对话、Tool Calling、Redis Streams SSE 续接、并行 Tool 执行、Web Fetch Tool，以及 assistant / Tool 消息的统一回复组展示。
 
@@ -202,7 +202,7 @@ cp backend/config.example.yaml backend/config.yaml
 也可以使用环境变量指定其他配置文件：
 
 ```bash
-PILOT_CONFIG_FILE=/absolute/path/to/config.yaml \
+MERA_CONFIG_FILE=/absolute/path/to/config.yaml \
   uv run uvicorn backend.app.main:create_app --factory
 ```
 

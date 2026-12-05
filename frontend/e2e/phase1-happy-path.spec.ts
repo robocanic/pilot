@@ -187,7 +187,7 @@ test("refresh resumes the tool loop via per-turn SSE after=0-0 without sessionSt
 
 async function registerAccount(page: Page): Promise<void> {
   const email = `phase1-${crypto.randomUUID()}@example.com`;
-  const password = `Pilot-${crypto.randomUUID()}-credential`;
+  const password = `Mera-${crypto.randomUUID()}-credential`;
   await expect(page).toHaveURL(/\/login(?:\?|$)/u);
   await page.getByRole("link", { name: "创建账号" }).click();
   await page.getByLabel("显示名称").fill("Playwright User");
@@ -224,7 +224,7 @@ async function readScenarioStatus(request: APIRequestContext): Promise<ScenarioS
 async function streamSnapshotKeys(page: Page): Promise<readonly string[]> {
   return page.evaluate(() =>
     Object.keys(window.sessionStorage).filter((candidate) =>
-      candidate.startsWith("pilot:stream:"),
+      candidate.startsWith("mera:stream:"),
     ),
   );
 }

@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
+DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://mera:mera@127.0.0.1:5432/mera_test"
 
 
 class RecordingLauncher(BaseAgentLoopLauncher):
@@ -46,10 +46,10 @@ class RecordingLauncher(BaseAgentLoopLauncher):
 
 @pytest.fixture(scope="session")
 def http_database_url() -> Iterator[str]:
-    url = os.environ.get("PILOT_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
+    url = os.environ.get("MERA_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
     database_name = make_url(url).database or ""
     if "test" not in database_name.lower():
-        raise RuntimeError("PILOT_TEST_DATABASE_URL must name a dedicated test database")
+        raise RuntimeError("MERA_TEST_DATABASE_URL must name a dedicated test database")
     alembic_config = Config("backend/alembic.ini")
     alembic_config.set_main_option("sqlalchemy.url", url)
     command.upgrade(alembic_config, "head")
@@ -110,7 +110,7 @@ async def http_redis(settings: Settings) -> AsyncIterator[Redis]:
 
 
 async def _clear_auth_redis(redis: Redis) -> None:
-    keys = [key async for key in redis.scan_iter(match="pilot:auth:*")]
+    keys = [key async for key in redis.scan_iter(match="mera:auth:*")]
     if keys:
         await redis.delete(*keys)
 

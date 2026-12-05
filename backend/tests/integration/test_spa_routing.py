@@ -7,7 +7,7 @@ from backend.app.common.config import Settings
 from backend.app.main import create_app
 from httpx import ASGITransport, AsyncClient
 
-_SPA_MARKER = "pilot-spa-routing-marker"
+_SPA_MARKER = "mera-spa-routing-marker"
 
 
 def _settings_with_spa_directory(settings: Settings, directory: Path) -> Settings:
@@ -29,7 +29,7 @@ def spa_distribution(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     (assets / "app-a1b2c3.js").write_text(
-        "globalThis.pilotAssetLoaded = true;",
+        "globalThis.meraAssetLoaded = true;",
         encoding="utf-8",
     )
     return tmp_path
@@ -57,7 +57,7 @@ async def test_spa_deep_link_and_exact_asset_routes(
     assert _SPA_MARKER in root_response.text
     assert asset_response.status_code == 200
     assert asset_response.headers["content-type"].startswith("text/javascript")
-    assert asset_response.text == "globalThis.pilotAssetLoaded = true;"
+    assert asset_response.text == "globalThis.meraAssetLoaded = true;"
     assert missing_asset_response.status_code == 404
     assert _SPA_MARKER not in missing_asset_response.text
 

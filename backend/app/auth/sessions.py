@@ -27,8 +27,8 @@ from redis.asyncio import Redis
 from redis.commands.core import AsyncScript
 from redis.exceptions import RedisError
 
-_SESSION_DOMAIN = b"pilot-session-v1\0"
-_CSRF_DOMAIN = b"pilot-csrf-v1\0"
+_SESSION_DOMAIN = b"mera-session-v1\0"
+_CSRF_DOMAIN = b"mera-csrf-v1\0"
 _LUA_DIRECTORY = Path(__file__).with_name("lua")
 
 

@@ -141,7 +141,7 @@ class AuthSecretsSettings(_SettingsGroup):
 class AuthCookieSettings(_SettingsGroup):
     """Browser Session Cookie settings."""
 
-    name: str = Field(default="pilot_session", min_length=1, max_length=128)
+    name: str = Field(default="mera_session", min_length=1, max_length=128)
     secure: bool = False
 
     @model_validator(mode="after")
@@ -155,7 +155,7 @@ class AuthSessionSettings(_SettingsGroup):
     """Redis-backed browser Session lifecycle settings."""
 
     namespace: str = Field(
-        default="pilot:auth:session:v1:",
+        default="mera:auth:session:v1:",
         pattern=r"^[a-z0-9][a-z0-9:_-]*:$",
     )
     idle_ttl_seconds: int = Field(default=43_200, ge=60, le=31 * 24 * 60 * 60)
@@ -370,7 +370,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         extra="forbid",
         frozen=True,
-        env_prefix="PILOT_",
+        env_prefix="MERA_",
         env_nested_delimiter="__",
     )
 
@@ -393,9 +393,9 @@ class Settings(BaseSettings):
         if production_like:
             if str(self.application.base_url).split(":", maxsplit=1)[0] != "https":
                 raise ValueError("staging and production authentication require an HTTPS base URL")
-            if not self.auth.cookie.secure or self.auth.cookie.name != "__Host-pilot_session":
+            if not self.auth.cookie.secure or self.auth.cookie.name != "__Host-mera_session":
                 raise ValueError(
-                    "staging and production require the Secure __Host-pilot_session cookie"
+                    "staging and production require the Secure __Host-mera_session cookie"
                 )
             for secret in (
                 self.auth.secrets.session_digest_secret,
@@ -427,8 +427,8 @@ class Settings(BaseSettings):
 
     @classmethod
     def load(cls, *, config_file: str | Path | None = None) -> Self:
-        """Load and validate YAML, using PILOT_CONFIG_FILE when no path is supplied."""
-        configured_path = config_file or os.environ.get("PILOT_CONFIG_FILE", "backend/config.yaml")
+        """Load and validate YAML, using MERA_CONFIG_FILE when no path is supplied."""
+        configured_path = config_file or os.environ.get("MERA_CONFIG_FILE", "backend/config.yaml")
         path = Path(configured_path)
 
         with path.open(encoding="utf-8") as stream:

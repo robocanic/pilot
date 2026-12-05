@@ -1,4 +1,4 @@
-# Pilot Phase 1 维护修复规范：Turn 模型、主 Agent Loop 竞态修复与 Turn-First 协议重构
+# 麦芽（Mera） Phase 1 维护修复规范：Turn 模型、主 Agent Loop 竞态修复与 Turn-First 协议重构
 
 > 状态：Implemented（2026-12-05，v1.0 F0–F7 / P01–P07 与 v2.0 F8 / P08–P12 及全仓 7 项门禁全部通过）  
 > 规范版本：2.0  

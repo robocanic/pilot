@@ -31,7 +31,7 @@
   `tool_calls[]` index 有序提交”。协调器不依赖默认任务完成顺序或 Provider 参数；它必须在并发前
   校验完整批次，并保证 tool Message、`message.persisted` 与 terminal Tool 事件的稳定 index 顺序。
 - 前端以已有 `request_message_id` 作为 Agent Loop 展示分组键，将本轮 assistant/tool
-  轨迹收敛为一个 Pilot 回复组。这只是派生视图模型，不新增 Run 资源，不修改 HTTP/SSE
+  轨迹收敛为一个 麦芽（Mera） 回复组。这只是派生视图模型，不新增 Run 资源，不修改 HTTP/SSE
   wire format。运行中的临时项使用 Stream State 已校验的 `requestMessageId` 加入同一组。
 - 锁定的 `vue-element-plus-x@2.0.3` 已移除 v1 内置 Typewriter；Phase 1 按 Element-Plus-X v2
   官方迁移方案，在 `Bubble` 内使用独立 `x-markdown-vue` 的 `MarkdownRenderer` 与

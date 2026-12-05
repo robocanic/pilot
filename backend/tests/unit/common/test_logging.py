@@ -15,7 +15,7 @@ def test_console_logging_uses_configured_color(
 ) -> None:
     listener = configure_logging(settings.logging)
     try:
-        logging.getLogger("pilot.test").info("colored message")
+        logging.getLogger("mera.test").info("colored message")
     finally:
         shutdown_logging(listener)
 
@@ -70,7 +70,7 @@ def test_file_logging_is_queued_and_contains_no_ansi_codes(
 ) -> None:
     file_settings = settings.logging.file
     assert file_settings is not None
-    log_path = tmp_path / "pilot.log"
+    log_path = tmp_path / "mera.log"
     file_settings = file_settings.model_copy(update={"path": log_path})
     logging_settings = settings.logging.model_copy(
         update={
@@ -81,7 +81,7 @@ def test_file_logging_is_queued_and_contains_no_ansi_codes(
 
     listener = configure_logging(logging_settings)
     try:
-        logging.getLogger("pilot.test").warning("file message")
+        logging.getLogger("mera.test").warning("file message")
     finally:
         shutdown_logging(listener)
 

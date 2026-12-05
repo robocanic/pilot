@@ -71,8 +71,8 @@
 ## D14：同源部署与 Cookie
 
 - Phase 1.1 只支持 SPA/API 同 Origin；不增加 credentialed CORS。
-- production cookie 固定 `__Host-pilot_session; Path=/; Secure; HttpOnly; SameSite=Strict`，无 Domain、Max-Age、Expires。
-- local HTTP 使用 `pilot_session` 且仅去掉 Secure；清除必须镜像原属性并追加 `Max-Age=0` 与 epoch `Expires`。
+- production cookie 固定 `__Host-mera_session; Path=/; Secure; HttpOnly; SameSite=Strict`，无 Domain、Max-Age、Expires。
+- local HTTP 使用 `mera_session` 且仅去掉 Secure；清除必须镜像原属性并追加 `Max-Age=0` 与 epoch `Expires`。
 
 ## D15：multi-user 恢复不等于管理员权限
 

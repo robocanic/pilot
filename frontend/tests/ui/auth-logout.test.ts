@@ -19,7 +19,7 @@ async function renderShell(): Promise<string> {
         {
           mobileOpen: false,
           sidebarCollapsed: false,
-          displayName: "Pilot User",
+          displayName: "Mera User",
           logoutLoading: false,
           logoutError: null,
           "onUpdate:mobileOpen": () => undefined,
@@ -41,7 +41,7 @@ describe("workspace account actions", () => {
   it("shows logout for every authenticated account", async () => {
     const rendered = await renderShell();
 
-    expect(rendered).toContain("Pilot User");
+    expect(rendered).toContain("Mera User");
     expect(rendered).toContain("退出登录");
   });
 });
