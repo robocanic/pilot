@@ -60,7 +60,7 @@ test("back-to-back multi-step turns stream live per-turn usage, settle with zero
 
   const composer = page.getByTestId("composer");
   const draftEditor = composer.getByRole("textbox", {
-    name: "输入消息，开始新对话",
+    name: "输入经营问题，开始新对话",
   });
   const sendButton = composer.getByRole("button", { name: "发送消息" });
 
@@ -86,8 +86,8 @@ test("back-to-back multi-step turns stream live per-turn usage, settle with zero
 
   // Step 1 tool-call usage is visible per-turn; no conversation-level total usage exists.
   await expect(page.getByTestId("turn-token-usage")).toHaveCount(1);
-  await expect(page.getByTestId("turn-token-usage").first()).toHaveText(
-    "Tokens: 120（输入 100 · 输出 20）",
+  await expect(page.getByTestId("turn-token-usage").first()).toContainText(
+    "120 tokens · 输入 100 / 输出 20",
   );
   await expect(page.getByTestId("conversation-token-usage")).toHaveCount(0);
 
@@ -97,14 +97,14 @@ test("back-to-back multi-step turns stream live per-turn usage, settle with zero
   await expect(
     page.getByText("Turn 1 complete: step two done.", { exact: false }),
   ).toBeVisible();
-  await expect(page.getByTestId("turn-token-usage").first()).toHaveText(
-    "Tokens: 300（输入 250 · 输出 50）",
+  await expect(page.getByTestId("turn-token-usage").first()).toContainText(
+    "300 tokens · 输入 250 / 输出 50",
   );
   await expect(page.getByTestId("status-banner")).toHaveCount(0);
 
   // Immediately send Turn 2 back-to-back via unified POST /api/v1/conversations.
   const replyEditor = composer.getByRole("textbox", {
-    name: "给 Mera 发送消息",
+    name: "给麦芽发送消息",
   });
   await expect(replyEditor).toBeVisible();
   await replyEditor.fill("turn-two-usage");
@@ -118,11 +118,11 @@ test("back-to-back multi-step turns stream live per-turn usage, settle with zero
   await expect(page.getByTestId("status-banner")).toHaveCount(0);
   await expect(page.getByTestId("agent-loop")).toHaveCount(2);
   await expect(page.getByTestId("turn-token-usage")).toHaveCount(2);
-  await expect(page.getByTestId("turn-token-usage").nth(0)).toHaveText(
-    "Tokens: 300（输入 250 · 输出 50）",
+  await expect(page.getByTestId("turn-token-usage").nth(0)).toContainText(
+    "300 tokens · 输入 250 / 输出 50",
   );
-  await expect(page.getByTestId("turn-token-usage").nth(1)).toHaveText(
-    "Tokens: 120（输入 80 · 输出 40）",
+  await expect(page.getByTestId("turn-token-usage").nth(1)).toContainText(
+    "120 tokens · 输入 80 / 输出 40",
   );
   await expect(page.getByTestId("conversation-token-usage")).toHaveCount(0);
 
@@ -153,11 +153,11 @@ test("back-to-back multi-step turns stream live per-turn usage, settle with zero
   ).toBeVisible();
   await expect(page.getByTestId("agent-loop")).toHaveCount(2);
   await expect(page.getByTestId("turn-token-usage")).toHaveCount(2);
-  await expect(page.getByTestId("turn-token-usage").nth(0)).toHaveText(
-    "Tokens: 300（输入 250 · 输出 50）",
+  await expect(page.getByTestId("turn-token-usage").nth(0)).toContainText(
+    "300 tokens · 输入 250 / 输出 50",
   );
-  await expect(page.getByTestId("turn-token-usage").nth(1)).toHaveText(
-    "Tokens: 120（输入 80 · 输出 40）",
+  await expect(page.getByTestId("turn-token-usage").nth(1)).toContainText(
+    "120 tokens · 输入 80 / 输出 40",
   );
   await expect(page.getByTestId("conversation-token-usage")).toHaveCount(0);
   await expect(page.getByTestId("status-banner")).toHaveCount(0);
@@ -185,7 +185,7 @@ test("failed turn displays inline turn error without global banner or reload, un
 
   const composer = page.getByTestId("composer");
   const draftEditor = composer.getByRole("textbox", {
-    name: "输入消息，开始新对话",
+    name: "输入经营问题，开始新对话",
   });
   const sendButton = composer.getByRole("button", { name: "发送消息" });
 
@@ -198,13 +198,14 @@ test("failed turn displays inline turn error without global banner or reload, un
   const inlineError = page.getByTestId("turn-error");
   await expect(inlineError).toHaveCount(1);
   await expect(inlineError).toBeVisible();
-  await expect(inlineError).toContainText("The Agent Loop could not complete.");
+  await expect(inlineError).toContainText("本轮回复未能顺利完成，请稍后重试。");
+  await expect(inlineError).not.toContainText("The Agent Loop could not complete.");
   await expect(page.getByTestId("status-banner")).toHaveCount(0);
   expect(reloadCalls).toEqual([]);
 
   // Composer must unlock automatically without reloading the page.
   const replyEditor = composer.getByRole("textbox", {
-    name: "给 Mera 发送消息",
+    name: "给麦芽发送消息",
   });
   await expect(replyEditor).toBeVisible();
   await replyEditor.fill("turn-after-failure");
@@ -217,8 +218,8 @@ test("failed turn displays inline turn error without global banner or reload, un
   await expect(page.getByTestId("status-banner")).toHaveCount(0);
   await expect(page.getByTestId("turn-error")).toHaveCount(1);
   await expect(page.getByTestId("turn-token-usage")).toHaveCount(1);
-  await expect(page.getByTestId("turn-token-usage").first()).toHaveText(
-    "Tokens: 60（输入 45 · 输出 15）",
+  await expect(page.getByTestId("turn-token-usage").first()).toContainText(
+    "60 tokens · 输入 45 / 输出 15",
   );
   await expect(page.getByTestId("conversation-token-usage")).toHaveCount(0);
   expect(reloadCalls).toEqual([]);
@@ -240,8 +241,8 @@ test("failed turn displays inline turn error without global banner or reload, un
   ).toBeVisible();
   await expect(page.getByTestId("turn-error")).toHaveCount(1);
   await expect(page.getByTestId("turn-token-usage")).toHaveCount(1);
-  await expect(page.getByTestId("turn-token-usage").first()).toHaveText(
-    "Tokens: 60（输入 45 · 输出 15）",
+  await expect(page.getByTestId("turn-token-usage").first()).toContainText(
+    "60 tokens · 输入 45 / 输出 15",
   );
   await expect(page.getByTestId("status-banner")).toHaveCount(0);
 });
@@ -256,7 +257,7 @@ test("null-usage turn hides per-turn token usage before and after reload", async
 
   const composer = page.getByTestId("composer");
   const draftEditor = composer.getByRole("textbox", {
-    name: "输入消息，开始新对话",
+    name: "输入经营问题，开始新对话",
   });
   const sendButton = composer.getByRole("button", { name: "发送消息" });
 
@@ -338,8 +339,9 @@ test("long conversation loads latest 20 turns + 1 batch messages call, expands t
     new URLSearchParams(messageBatchRequests[0]).getAll("turn_id"),
   ).toHaveLength(20);
 
-  // Expanding the collapsed tool card makes ZERO additional network requests.
+  // Expanding the collapsed tool group & card makes ZERO additional network requests.
   const messageCountBeforeExpand = messageBatchRequests.length;
+  await page.getByRole("button", { name: "已执行 1 个步骤" }).click();
   await toolCard.getByText("查看详情", { exact: true }).click();
   await expect(toolCard).toContainText("seeded-tool-output");
   expect(messageBatchRequests).toHaveLength(messageCountBeforeExpand);
@@ -360,6 +362,29 @@ test("long conversation loads latest 20 turns + 1 batch messages call, expands t
   ).toHaveLength(5);
 });
 
+test("non-existent conversation displays Chinese 404 state without raw English error and recovers to draft", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await registerAccount(page);
+  await expect(page.getByTestId("desktop-layout")).toBeVisible();
+
+  await page.goto("/c/999999");
+  await expect(page.getByTestId("conversation-not-found")).toBeVisible();
+  await expect(page.getByText("该对话不存在或已被删除")).toBeVisible();
+  await expect(page.getByText("Conversation not found.")).toHaveCount(0);
+  await expect(page.getByTestId("status-banner")).toHaveCount(0);
+  await expect(page.getByTestId("composer")).toHaveCount(0);
+
+  await page.getByTestId("conversation-not-found-new").click();
+  await expect(page).toHaveURL(/\/$/u);
+  await expect(page.getByTestId("composer")).toBeVisible();
+  const editor = page
+    .getByTestId("composer")
+    .getByRole("textbox", { name: "输入经营问题，开始新对话" });
+  await expect(editor).toBeVisible();
+});
+
 async function resetScenario(request: APIRequestContext): Promise<void> {
   const response = await request.post("/_test/e2e/reset");
   expect(response.ok()).toBe(true);
@@ -372,7 +397,7 @@ async function registerAccount(page: Page): Promise<void> {
   await page.getByRole("link", { name: "创建账号" }).click();
   await page.getByLabel("显示名称").fill("Fix Phase1 User");
   await page.getByLabel("邮箱").fill(email);
-  await page.getByLabel("密码").fill(password);
+  await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "创建账号" }).click();
   await expect(page).toHaveURL(/\/$/u);
 }

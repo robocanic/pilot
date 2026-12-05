@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 
 import { type ApiClient, ApiError, apiClient } from "@/api";
+import { resolveUserError } from "@/errors";
 import type {
   BootstrapResponse,
   CurrentUser,
@@ -40,7 +41,6 @@ export const useSessionStore = defineStore("session", {
     error: null,
   }),
   getters: {
-    isReady: (state): boolean => state.status === "authenticated",
     isAuthenticated: (state): boolean => state.status === "authenticated",
   },
   actions: {
@@ -80,30 +80,28 @@ export const useSessionStore = defineStore("session", {
         if (error instanceof ApiError && error.status === 401) {
           this.markAnonymous();
         } else {
-          this.error = describeSessionError(error, "Unable to load the session.");
+          this.error = resolveUserError(error, "bootstrap").message;
         }
         throw error;
       } finally {
         this.loading = false;
       }
     },
-    async load(client: ApiClient = apiClient): Promise<BootstrapResponse> {
-      return this.bootstrap(client);
-    },
     async login(
       input: LoginRequest,
       client: ApiClient = apiClient,
     ): Promise<BootstrapResponse> {
-      return this.authenticate(() => client.login(input));
+      return this.authenticate(() => client.login(input), "login");
     },
     async register(
       input: RegisterRequest,
       client: ApiClient = apiClient,
     ): Promise<BootstrapResponse> {
-      return this.authenticate(() => client.register(input));
+      return this.authenticate(() => client.register(input), "register");
     },
     async authenticate(
       operation: () => Promise<BootstrapResponse>,
+      context: "login" | "register" = "login",
     ): Promise<BootstrapResponse> {
       this.loading = true;
       this.error = null;
@@ -112,7 +110,7 @@ export const useSessionStore = defineStore("session", {
         this.acceptAuthenticated(result);
         return result;
       } catch (error: unknown) {
-        this.error = describeSessionError(error, "Authentication could not be completed.");
+        this.error = resolveUserError(error, context).message;
         throw error;
       } finally {
         this.loading = false;
@@ -129,7 +127,7 @@ export const useSessionStore = defineStore("session", {
           await sessionEndedHandler();
         }
       } catch (error: unknown) {
-        this.error = describeSessionError(error, "Logout could not be completed.");
+        this.error = resolveUserError(error, "logout").message;
         throw error;
       } finally {
         this.loading = false;
@@ -156,14 +154,7 @@ export const useSessionStore = defineStore("session", {
       this.csrfToken = null;
       this.error = null;
     },
-    clear(): void {
-      this.markAnonymous();
-    },
   },
 });
-
-function describeSessionError(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback;
-}
 
 export type { SessionStore };

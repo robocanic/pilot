@@ -49,7 +49,7 @@ test("refresh resumes the tool loop via per-turn SSE after=0-0 without sessionSt
 
   const composer = page.getByTestId("composer");
   const editor = composer.getByRole("textbox", {
-    name: "输入消息，开始新对话",
+    name: "输入经营问题，开始新对话",
   });
   const sendButton = composer.getByRole("button", { name: "发送消息" });
   await expect(sendButton).toBeVisible();
@@ -64,8 +64,10 @@ test("refresh resumes the tool loop via per-turn SSE after=0-0 without sessionSt
   await expect(toolCard).toBeVisible();
   await expect(toolCard).toContainText("已完成");
   await expect(page.getByTestId("agent-loop")).toHaveCount(1);
-  await expect(page.getByText("已执行 1 个步骤", { exact: true })).toBeVisible();
+  const toolGroupToggle = page.getByRole("button", { name: "已执行 1 个步骤" });
+  await expect(toolGroupToggle).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
+  await toolGroupToggle.click();
   await toolCard.getByText("查看详情", { exact: true }).click();
   const layout = await page.evaluate(() => {
     const messageList = document.querySelector<HTMLElement>(".message-list");
@@ -192,7 +194,7 @@ async function registerAccount(page: Page): Promise<void> {
   await page.getByRole("link", { name: "创建账号" }).click();
   await page.getByLabel("显示名称").fill("Playwright User");
   await page.getByLabel("邮箱").fill(email);
-  await page.getByLabel("密码").fill(password);
+  await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "创建账号" }).click();
   await expect(page).toHaveURL(/\/$/u);
 }

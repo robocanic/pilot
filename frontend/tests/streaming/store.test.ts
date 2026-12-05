@@ -346,7 +346,8 @@ describe("Turn-First store & stream orchestration", () => {
     ]);
     const store = useConversationStreamStore();
     store.startTurn(conversationId, turnId, eventsUrl, resetFixture.runtime);
-    expect(conversations.inputEnabled && store.inputEnabled).toBe(false);
+    expect(store.isRunning).toBe(true);
+    expect("subscription" in store.$state).toBe(false);
 
     resetFixture.factory.latest().dispatch(goldenAgentEvent("2-0", "stream_reset"));
     await flushPromises();
@@ -358,7 +359,7 @@ describe("Turn-First store & stream orchestration", () => {
       "/api/v1/conversations/123/turns/789",
     ]);
     expect(conversations.current?.agent_status).toBe("idle");
-    expect(conversations.inputEnabled && store.inputEnabled).toBe(true);
+    expect(store.isRunning).toBe(false);
     expect(turns.forConversation(conversationId)[0]?.turn_status).toBe("completed");
     expect(turns.forConversation(conversationId)[0]?.messages).toHaveLength(3);
 
@@ -381,7 +382,7 @@ describe("Turn-First store & stream orchestration", () => {
     expect(store.stream?.phase).toBe("reset");
     expect(store.stream?.error?.code).toBe("corrupt_event");
     expect(conversations.current?.agent_status).toBe("idle");
-    expect(conversations.inputEnabled && store.inputEnabled).toBe(true);
+    expect(store.isRunning).toBe(false);
     expect(corruptFixture.transport.requests.map((req) => req.url).sort()).toEqual([
       "/api/v1/conversations/123",
       "/api/v1/conversations/123/messages?turn_id=789",
@@ -532,6 +533,114 @@ describe("Turn-First store & stream orchestration", () => {
     });
     await Promise.all([firstOlder, secondOlder]);
     expect(listTurns).toHaveBeenCalledTimes(2);
+  });
+
+  it("records localized messagesError on batch hydration failure and recovers via retryHydrateTurnMessages", async () => {
+    const golden = loadHttpGolden();
+    const baseTurn = parseTurnResponse(
+      (golden.turn_list as { items: unknown[] }).items[0],
+    );
+    const api = new ApiClient(new RecordingHttpTransport([]));
+    vi.spyOn(api, "listTurns").mockResolvedValue({
+      items: [baseTurn],
+      next_cursor: null,
+      active_turn_id: null,
+    });
+    const listTurnMessages = vi
+      .spyOn(api, "listTurnMessages")
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce(parseTurnMessagesResponse(golden.turn_messages));
+
+    const turns = useTurnStore();
+    await turns.loadLatest(conversationId, api);
+    await flushPromises();
+
+    expect(turns.messagesErrorForConversation(conversationId)).toBe(
+      "步骤详情加载失败，请点击重试。",
+    );
+    expect(turns.forConversation(conversationId)[0]?.messagesLoaded).toBe(false);
+
+    await turns.retryHydrateTurnMessages(conversationId, api);
+    expect(listTurnMessages).toHaveBeenCalledTimes(2);
+    expect(turns.messagesErrorForConversation(conversationId)).toBeNull();
+    expect(turns.forConversation(conversationId)[0]?.messagesLoaded).toBe(true);
+  });
+
+  it("evicts least-recently-used inactive turn buckets past MAX_CACHED_CONVERSATIONS while preserving running buckets", () => {
+    const golden = loadHttpGolden();
+    const baseTurn = parseTurnResponse(
+      (golden.turn_list as { items: unknown[] }).items[0],
+    );
+    const turns = useTurnStore();
+
+    // Seed bucket 1 as running (must be protected from eviction)
+    turns.upsertTurn({
+      ...baseTurn,
+      id: "1001",
+      conversation_id: "1",
+      turn_status: "running",
+      final_message: null,
+      final_message_id: null,
+    });
+    // Seed buckets 2..12 as completed (total 12 > 10)
+    for (let index = 2; index <= 12; index += 1) {
+      turns.upsertTurn({
+        ...baseTurn,
+        id: String(1000 + index),
+        conversation_id: String(index),
+        turn_status: "completed",
+      });
+    }
+
+    expect(turns.forConversation("1")).toHaveLength(1);
+    expect(turns.forConversation("2")).toEqual([]);
+    expect(turns.forConversation("3")).toEqual([]);
+    expect(turns.forConversation("12")).toHaveLength(1);
+  });
+
+  it("probes turn status on SSE disconnect and closes instead of reconnecting forever when turn is already terminal or 404", async () => {
+    const golden = loadHttpGolden();
+    const completedTurn = (golden.turn_list as { items: unknown[] }).items[0];
+    const fixture = createRuntime([
+      // probeDisconnect -> getTurn returns completed
+      { status: 200, body: JSON.stringify(completedTurn) },
+      // syncSingleTurnAfterReset -> reloadTurn (getTurn + listTurnMessages) + refresh (getConversation)
+      { status: 200, body: JSON.stringify(completedTurn) },
+      { status: 200, body: JSON.stringify(golden.turn_messages) },
+      { status: 200, body: JSON.stringify(golden.conversation_detail) },
+    ]);
+    const store = useConversationStreamStore();
+    store.startTurn(conversationId, turnId, eventsUrl, fixture.runtime);
+
+    fixture.factory.latest().error();
+    await flushPromises();
+
+    expect(fixture.factory.latest().closed).toBe(true);
+    expect(store.connectionState).toBe("disconnected");
+    expect(store.stream?.phase).toBe("completed");
+    expect(store.transportError).toBeNull();
+
+    // Also test 404 turn closes cleanly
+    const notFoundFixture = createRuntime([
+      {
+        status: 404,
+        body: JSON.stringify({
+          error: {
+            code: "turn_not_found",
+            message: "Turn not found.",
+            request_id: "req-404",
+          },
+        }),
+      },
+      { status: 200, body: JSON.stringify(golden.conversation_detail) },
+    ]);
+    store.startTurn(conversationId, turnId, eventsUrl, notFoundFixture.runtime);
+    notFoundFixture.factory.latest().error();
+    await flushPromises();
+
+    expect(notFoundFixture.factory.latest().closed).toBe(true);
+    expect(store.connectionState).toBe("disconnected");
+    expect(store.stream?.phase).toBe("reset");
   });
 });
 

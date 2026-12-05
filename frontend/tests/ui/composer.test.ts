@@ -12,7 +12,7 @@ describe("AppChatComposer submission state", () => {
     expect(result).toEqual({ clearDraft: true, error: null });
   });
 
-  it("keeps the draft when sending fails", async () => {
+  it("keeps the draft without duplicating error text when sending fails", async () => {
     const onSend = vi
       .fn<(content: string) => Promise<void>>()
       .mockRejectedValue(new Error("busy"));
@@ -21,7 +21,7 @@ describe("AppChatComposer submission state", () => {
 
     expect(onSend).toHaveBeenCalledWith("Keep me");
     expect(result.clearDraft).toBe(false);
-    expect(result.error).toContain("草稿已保留");
+    expect(result.error).toBeNull();
   });
 
   it("validates empty and oversized content before calling the store", async () => {

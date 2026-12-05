@@ -61,4 +61,23 @@ describe("application router", () => {
     await router.push({ name: "register", query: { redirect: "//evil.example" } });
     expect(router.currentRoute.value.fullPath).toBe("/");
   });
+
+  it("routes invalid conversation IDs and unknown paths to not-found for authenticated users and login for anonymous users", async () => {
+    useSessionStore().acceptAuthenticated(AUTHENTICATED);
+    const authedRouter = createAppRouter(createMemoryHistory());
+
+    await authedRouter.push("/c/abc");
+    expect(authedRouter.currentRoute.value.name).toBe("not-found");
+
+    await authedRouter.push("/does/not/exist");
+    expect(authedRouter.currentRoute.value.name).toBe("not-found");
+
+    createFakeStoreHarness();
+    const anonSession = useSessionStore();
+    anonSession.markAnonymous();
+    const anonRouter = createAppRouter(createMemoryHistory());
+
+    await anonRouter.push("/does/not/exist");
+    expect(anonRouter.currentRoute.value.name).toBe("login");
+  });
 });

@@ -6,15 +6,15 @@ import {
   useRouter,
 } from "vue-router";
 
+import { ApiError } from "@/api";
 import { useConversationStreaming } from "@/composables";
+import { notifyError, notifyToast } from "@/errors";
 import {
   type StreamingAssistant,
   type ToolDisplay,
   type TurnViewModel,
   useConversationStore,
-  useConversationStreamStore,
   useSessionStore,
-  useTurnStore,
 } from "@/stores";
 import type {
   ConversationResponse,
@@ -23,9 +23,13 @@ import type {
 } from "@/types";
 
 export type WorkspaceStatus = Readonly<{
-  kind: "running" | "reconnecting" | "recovery" | "error";
+  kind: "reconnecting" | "recovery";
   message: string;
   actionLabel?: string;
+}>;
+
+export type OpenConversationOptions = Readonly<{
+  force?: boolean;
 }>;
 
 export type ConversationWorkspace = Readonly<{
@@ -40,19 +44,24 @@ export type ConversationWorkspace = Readonly<{
   loadingOlderTurns: ComputedRef<boolean>;
   hasMoreConversations: ComputedRef<boolean>;
   hasMoreTurns: ComputedRef<boolean>;
+  messagesError: ComputedRef<string | null>;
+  conversationNotFound: Ref<boolean>;
   inputEnabled: ComputedRef<boolean>;
   maxMessageLength: ComputedRef<number>;
   status: ComputedRef<WorkspaceStatus | null>;
-  actionError: Ref<string | null>;
   submitting: Ref<boolean>;
   initialize: () => Promise<void>;
-  openConversation: (conversationId: EntityId) => Promise<void>;
+  openConversation: (
+    conversationId: EntityId,
+    options?: OpenConversationOptions,
+  ) => Promise<void>;
   navigateToConversation: (conversationId: EntityId) => Promise<void>;
   createConversation: () => Promise<void>;
   renameConversation: (conversationId: EntityId, title: string) => Promise<void>;
   removeConversation: (conversationId: EntityId) => Promise<void>;
   loadMore: () => Promise<void>;
   loadOlderTurns: () => Promise<void>;
+  retryTurnMessages: () => Promise<void>;
   sendMessage: (content: string) => Promise<void>;
   recoverStream: () => Promise<void>;
   enterDraft: () => void;
@@ -61,35 +70,32 @@ export type ConversationWorkspace = Readonly<{
 
 export function useConversationWorkspace(
   router: Router = useRouter(),
-  route: RouteLocationNormalizedLoaded = useRoute(),
+  fallbackRoute?: RouteLocationNormalizedLoaded,
 ): ConversationWorkspace {
   const session = useSessionStore();
   const conversations = useConversationStore();
-  const turns = useTurnStore();
-  const stream = useConversationStreamStore();
   const streaming = useConversationStreaming();
-  const actionError = ref<string | null>(null);
+  const initialRoute = fallbackRoute ?? useRoute();
+  const conversationNotFound = ref(false);
   const submitting = ref(false);
   let latestNavigationToken = 0;
   let navigationQueue: Promise<void> = Promise.resolve();
-  let skipNextOpenConversationId: EntityId | null = null;
+
+  function activeRoute(): RouteLocationNormalizedLoaded {
+    return router.currentRoute.value ?? initialRoute;
+  }
 
   const currentId = computed(() => conversations.current?.id ?? null);
-  const activeTurnId = computed<EntityId | null>(() =>
-    stream.isRunning && stream.stream !== null
-      ? stream.stream.turnId
-      : conversations.current?.active_turn_id ?? null,
-  );
-  const streamingMessages = computed(() =>
-    stream.isRunning ? stream.stream?.streamingMessages ?? [] : [],
-  );
-  const tools = computed(() => (stream.isRunning ? stream.stream?.tools ?? [] : []));
   const isDraftConversation = computed(
-    () => currentId.value === null && readConversationId(route) === null,
+    () =>
+      !conversationNotFound.value &&
+      currentId.value === null &&
+      readConversationId(activeRoute()) === null,
   );
   const inputEnabled = computed(
     () =>
-      ((isDraftConversation.value && session.isReady) ||
+      !conversationNotFound.value &&
+      ((isDraftConversation.value && session.isAuthenticated) ||
         (conversations.current !== null && streaming.inputEnabled.value)) &&
       !submitting.value,
   );
@@ -97,17 +103,15 @@ export function useConversationWorkspace(
     () => session.config?.max_message_length ?? 16_000,
   );
   const status = computed<WorkspaceStatus | null>(() => {
-    if (actionError.value !== null) {
-      return { kind: "error", message: actionError.value };
-    }
-    if (stream.connectionState === "reconnecting") {
+    if (streaming.connectionState.value === "reconnecting") {
       return {
         kind: "reconnecting",
-        message: stream.transportError ?? "正在重新连接实时回复。",
+        message:
+          streaming.transportError.value ?? "实时连接已中断，正在尝试重新连接…",
       };
     }
     if (
-      stream.stream?.phase === "reset" &&
+      streaming.isStreamReset.value &&
       conversations.current?.agent_status === "running"
     ) {
       return {
@@ -116,59 +120,58 @@ export function useConversationWorkspace(
         actionLabel: "重新连接流",
       };
     }
-    if (stream.isRunning || conversations.current?.agent_status === "running") {
-      return {
-        kind: "running",
-        message: "麦芽正在处理，本对话暂时只能等待当前回复完成。",
-      };
-    }
     return null;
   });
 
   async function initialize(): Promise<void> {
-    actionError.value = null;
+    conversationNotFound.value = false;
     try {
-      await session.load();
+      if (session.status === "unknown") {
+        await session.bootstrap();
+      }
       await conversations.loadInitial();
-      const routeId = readConversationId(route);
+      const routeId = readConversationId(activeRoute());
       if (routeId !== null) {
         await openConversation(routeId);
       } else {
         conversations.clearCurrent();
       }
     } catch (error: unknown) {
-      actionError.value = describeError(error, "无法打开麦芽。");
+      notifyError(error, "conversation_list");
     }
   }
 
-  function openConversation(conversationId: EntityId): Promise<void> {
-    if (skipNextOpenConversationId === conversationId) {
-      skipNextOpenConversationId = null;
-      return Promise.resolve();
-    }
-    skipNextOpenConversationId = null;
+  function openConversation(
+    conversationId: EntityId,
+    options: OpenConversationOptions = {},
+  ): Promise<void> {
     const token = ++latestNavigationToken;
-    actionError.value = null;
     const operation = navigationQueue.then(async () => {
       if (token !== latestNavigationToken) {
         return;
       }
       if (
+        !options.force &&
         conversations.current?.id === conversationId &&
         (conversations.current.agent_status !== "running" ||
-          (stream.stream?.conversationId === conversationId && stream.isRunning))
+          streaming.isStreamingConversation(conversationId))
       ) {
+        conversationNotFound.value = false;
         return;
       }
+      conversationNotFound.value = false;
       try {
         await streaming.selectConversation(conversationId);
       } catch (error: unknown) {
-        if (token === latestNavigationToken) {
-          actionError.value = describeError(
-            error,
-            "无法打开这个对话。",
-          );
+        if (token !== latestNavigationToken) {
+          return;
         }
+        if (isConversationNotFoundError(error)) {
+          conversations.clearCurrent();
+          conversationNotFound.value = true;
+          return;
+        }
+        notifyError(error, "conversation_open");
       } finally {
         if (token !== latestNavigationToken) {
           streaming.disconnect();
@@ -184,10 +187,9 @@ export function useConversationWorkspace(
   }
 
   async function createConversation(): Promise<void> {
-    skipNextOpenConversationId = null;
     invalidateNavigation();
     await navigationQueue;
-    actionError.value = null;
+    conversationNotFound.value = false;
     conversations.clearCurrent();
     await router.push("/");
   }
@@ -198,74 +200,69 @@ export function useConversationWorkspace(
   ): Promise<void> {
     const normalized = title.trim();
     if (normalized.length === 0) {
-      actionError.value = "对话标题不能为空。";
+      notifyToast("对话标题不能为空。", "warning");
       return;
     }
-    actionError.value = null;
     try {
       await conversations.rename(conversationId, { title: normalized });
     } catch (error: unknown) {
-      actionError.value = describeError(error, "无法重命名这个对话。");
+      notifyError(error, "conversation_rename");
     }
   }
 
   async function removeConversation(conversationId: EntityId): Promise<void> {
-    actionError.value = null;
     const removedCurrent = conversations.current?.id === conversationId;
     try {
       await conversations.remove(conversationId);
-      turns.clearConversation(conversationId);
+      streaming.clearConversationTurns(conversationId);
       if (!removedCurrent) {
         return;
       }
       streaming.disconnect();
+      conversationNotFound.value = false;
       const next = conversations.items[0];
       await router.push(next === undefined ? "/" : conversationPath(next.id));
     } catch (error: unknown) {
-      actionError.value = describeError(
-        error,
-        "无法删除这个对话，请先等待当前回复完成。",
-      );
+      notifyError(error, "conversation_delete");
     }
   }
 
   async function loadMore(): Promise<void> {
-    actionError.value = null;
     try {
       await conversations.loadMore();
     } catch (error: unknown) {
-      actionError.value = describeError(error, "无法加载更多对话。");
+      notifyError(error, "conversation_list");
     }
   }
 
   async function loadOlderTurns(): Promise<void> {
-    actionError.value = null;
     try {
       await streaming.loadOlderTurns();
     } catch (error: unknown) {
-      actionError.value = describeError(error, "无法加载更早对话。");
+      notifyError(error, "turn_load");
     }
+  }
+
+  async function retryTurnMessages(): Promise<void> {
+    await streaming.retryTurnMessages();
   }
 
   async function sendMessage(content: string): Promise<void> {
     if (!inputEnabled.value) {
-      actionError.value = "请等待当前回复完成后再发送消息。";
-      throw new Error(actionError.value);
+      const warning = "请等待当前回复完成后再发送消息。";
+      notifyToast(warning, "warning");
+      throw new Error(warning);
     }
     submitting.value = true;
-    actionError.value = null;
     const wasDraft = conversations.current === null;
     try {
       const submission = await streaming.send(content);
+      conversationNotFound.value = false;
       if (wasDraft) {
-        skipNextOpenConversationId = submission.conversation.id;
         await router.replace(conversationPath(submission.conversation.id));
       }
     } catch (error: unknown) {
-      actionError.value = describeError(
-        error,
-        "消息发送失败，草稿已保留。",
-      );
+      notifyError(error, "turn_send");
       throw error;
     } finally {
       submitting.value = false;
@@ -277,8 +274,7 @@ export function useConversationWorkspace(
     if (id === null) {
       return;
     }
-    skipNextOpenConversationId = null;
-    await openConversation(id);
+    await openConversation(id, { force: true });
   }
 
   function invalidateNavigation(): void {
@@ -288,7 +284,7 @@ export function useConversationWorkspace(
 
   function enterDraft(): void {
     invalidateNavigation();
-    actionError.value = null;
+    conversationNotFound.value = false;
     conversations.clearCurrent();
   }
 
@@ -296,18 +292,19 @@ export function useConversationWorkspace(
     conversations: computed(() => conversations.items),
     current: computed(() => conversations.current),
     turns: streaming.turns,
-    activeTurnId,
-    streamingMessages,
-    tools,
+    activeTurnId: streaming.activeTurnId,
+    streamingMessages: streaming.streamingMessages,
+    tools: streaming.tools,
     loadingConversations: computed(() => conversations.loading),
     loadingTurns: streaming.loadingTurns,
     loadingOlderTurns: streaming.loadingOlderTurns,
     hasMoreConversations: computed(() => conversations.nextCursor !== null),
     hasMoreTurns: streaming.hasMoreTurns,
+    messagesError: streaming.messagesError,
+    conversationNotFound,
     inputEnabled,
     maxMessageLength,
     status,
-    actionError,
     submitting,
     initialize,
     openConversation,
@@ -317,6 +314,7 @@ export function useConversationWorkspace(
     removeConversation,
     loadMore,
     loadOlderTurns,
+    retryTurnMessages,
     sendMessage,
     recoverStream,
     enterDraft,
@@ -337,6 +335,9 @@ export function conversationPath(conversationId: EntityId): string {
   return `/c/${encodeURIComponent(conversationId)}`;
 }
 
-function describeError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0 ? error.message : fallback;
+function isConversationNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === "conversation_not_found" || error.status === 404)
+  );
 }

@@ -264,7 +264,7 @@ describe("real script-setup component interactions", () => {
     mounted.app.unmount();
   });
 
-  it("keeps Composer content and displays an error when Enter submission fails", async () => {
+  it("keeps Composer content without duplicating inline error when Enter submission fails", async () => {
     const onSend = vi
       .fn<(content: string) => Promise<void>>()
       .mockRejectedValue(new Error("busy"));
@@ -282,9 +282,7 @@ describe("real script-setup component interactions", () => {
 
     expect(onSend).toHaveBeenCalledWith("Keep me");
     expect(senderControl).toEqual({ text: "Keep me", clearCount: 0 });
-    expect(findTestNode(mounted.root, "composer-error").children[0]?.text).toContain(
-      "草稿已保留",
-    );
+    expect(findTestNode(mounted.root, "composer-error").children[0]?.text).toBe("");
     mounted.app.unmount();
   });
 

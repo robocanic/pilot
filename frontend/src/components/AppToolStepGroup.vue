@@ -100,7 +100,7 @@ const summaryLabel = computed(() => {
             :arguments-text="tool.argumentsText"
             :result="tool.result"
             :status="tool.status"
-            :error-message="tool.errorMessage"
+            :error-code="tool.errorCode"
           />
         </div>
       </div>

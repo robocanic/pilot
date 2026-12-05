@@ -9,7 +9,7 @@ import "x-markdown-vue/style";
 import "@/styles/global.css";
 
 import App from "./App.vue";
-import { initTheme } from "./composables";
+import { initTheme, installAuthLifecycle } from "./composables";
 import { createAppRouter } from "./router";
 
 initTheme();
@@ -17,7 +17,9 @@ initTheme();
 const app = createApp(App);
 const pinia = createPinia();
 app.use(pinia);
-app.use(createAppRouter());
+const router = createAppRouter();
+installAuthLifecycle(router);
+app.use(router);
 app.use(ElementPlus);
 app.use(ElementPlusX);
 app.mount("#app");

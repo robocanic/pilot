@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from "vue";
 import { AlertCircle, Check, Copy, Info } from "@lucide/vue";
 
+import { notifyError, resolveCodeError } from "@/errors";
 import type { ConversationError, EntityId, TurnStatus, TurnUsage } from "@/types";
 
 import type {
@@ -87,9 +88,19 @@ const copyableText = computed(() =>
     .join("\n\n"),
 );
 
+const resolvedErrorMessage = computed(() =>
+  props.error === null
+    ? null
+    : resolveCodeError(props.error.code, "turn_execution").message,
+);
+
 async function copyReply(): Promise<void> {
   const text = copyableText.value;
-  if (text.length === 0 || typeof navigator === "undefined" || !navigator.clipboard) {
+  if (text.length === 0) {
+    return;
+  }
+  if (typeof navigator === "undefined" || !navigator.clipboard) {
+    notifyError(new Error("Clipboard unavailable"), "copy");
     return;
   }
   try {
@@ -102,8 +113,9 @@ async function copyReply(): Promise<void> {
       copied.value = false;
       copyResetTimer = null;
     }, 1800);
-  } catch {
+  } catch (error: unknown) {
     copied.value = false;
+    notifyError(error, "copy");
   }
 }
 
@@ -154,7 +166,7 @@ onBeforeUnmount(() => {
             正在思考<span aria-hidden="true">…</span>
           </p>
           <div
-            v-if="props.error !== null"
+            v-if="resolvedErrorMessage !== null"
             class="agent-loop__error"
             role="alert"
             data-testid="turn-error"
@@ -165,14 +177,14 @@ onBeforeUnmount(() => {
               :stroke-width="1.9"
               aria-hidden="true"
             />
-            <span class="agent-loop__error-message">{{ props.error.message }}</span>
+            <span class="agent-loop__error-message">{{ resolvedErrorMessage }}</span>
           </div>
           <div
-            v-if="!props.streaming && (copyableText.length > 0 || props.usage !== null)"
+            v-if="(!props.streaming && copyableText.length > 0) || props.usage !== null"
             class="agent-loop__actions"
           >
             <button
-              v-if="copyableText.length > 0"
+              v-if="!props.streaming && copyableText.length > 0"
               type="button"
               class="agent-loop__icon-action"
               :class="{ 'agent-loop__icon-action--copied': copied }"

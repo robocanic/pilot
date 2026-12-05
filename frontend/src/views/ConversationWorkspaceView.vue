@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { AlertTriangle } from "@lucide/vue";
 
 import {
+  AppBrandMark,
   AppChatComposer,
+  AppConfirmDialog,
   AppConversationSidebar,
   AppMessageList,
   AppShell,
+  AppShortcutsDialog,
   AppStatusBanner,
 } from "@/components";
-import { ApiError } from "@/api";
 import { useWorkspaceShortcuts } from "@/composables";
+import { notifyError } from "@/errors";
 import { useSessionStore } from "@/stores";
 
 import { useConversationWorkspace } from "./useConversationWorkspace";
@@ -21,13 +23,17 @@ const workspace = useConversationWorkspace();
 const session = useSessionStore();
 const mobileOpen = ref(false);
 const sidebarCollapsed = ref(false);
-const logoutError = ref<string | null>(null);
+const shortcutsOpen = ref(false);
 const pendingDeleteId = ref<string | null>(null);
 const deletingConversation = ref(false);
-const cancelDeleteButton = ref<HTMLButtonElement | null>(null);
 const composerRef = ref<InstanceType<typeof AppChatComposer> | null>(null);
 
-const title = computed(() => workspace.current.value?.title ?? "新对话");
+const title = computed(() => {
+  if (workspace.conversationNotFound.value) {
+    return "对话不存在";
+  }
+  return workspace.current.value?.title ?? "新对话";
+});
 const agentStatusLabels = {
   idle: "空闲",
   running: "回复中",
@@ -39,16 +45,11 @@ const showHeaderStatus = computed(() => {
   return status === "running" || status === "failed";
 });
 
-const visibleBanner = computed(() => {
-  const status = workspace.status.value;
-  if (status === null || status.kind === "running") {
-    return null;
-  }
-  return status;
-});
+const visibleBanner = computed(() => workspace.status.value);
 
 const isEmptyStage = computed(
   () =>
+    !workspace.conversationNotFound.value &&
     !workspace.loadingTurns.value &&
     workspace.turns.value.length === 0 &&
     workspace.streamingMessages.value.length === 0 &&
@@ -89,14 +90,12 @@ async function handleQuickPrompt(prompt: string): Promise<void> {
   try {
     await workspace.sendMessage(prompt);
   } catch {
-    // Error is surfaced through workspace.actionError.
+    // Error is surfaced once via L2 Toast in workspace.sendMessage.
   }
 }
 
-async function requestRemoveConversation(conversationId: string): Promise<void> {
+function requestRemoveConversation(conversationId: string): void {
   pendingDeleteId.value = conversationId;
-  await nextTick();
-  cancelDeleteButton.value?.focus();
 }
 
 function cancelRemoveConversation(): void {
@@ -120,23 +119,14 @@ async function confirmRemoveConversation(): Promise<void> {
   }
 }
 
-function dismissBanner(): void {
-  workspace.actionError.value = null;
-}
-
 async function logout(): Promise<void> {
   if (session.loading) {
     return;
   }
-  logoutError.value = null;
   try {
     await session.logout();
   } catch (error: unknown) {
-    logoutError.value =
-      error instanceof ApiError &&
-      (error.code === "auth_service_unavailable" || error.code === "network_error")
-        ? "暂时无法退出，请稍后重试。"
-        : "退出登录未能完成，请重试。";
+    notifyError(error, "logout");
   }
 }
 
@@ -151,6 +141,10 @@ useWorkspaceShortcuts({
     composerRef.value?.focus();
   },
   onEscape: () => {
+    if (shortcutsOpen.value) {
+      shortcutsOpen.value = false;
+      return;
+    }
     if (pendingDeleteId.value !== null) {
       cancelRemoveConversation();
     }
@@ -185,10 +179,10 @@ onBeforeUnmount(() => {
     v-model:sidebar-collapsed="sidebarCollapsed"
     :display-name="session.user?.display_name ?? null"
     :logout-loading="session.loading"
-    :logout-error="logoutError"
     :empty-stage="isEmptyStage"
     @logout="logout"
     @create="handleCreateConversation"
+    @open-shortcuts="shortcutsOpen = true"
   >
     <template #sidebar>
       <AppConversationSidebar
@@ -216,19 +210,42 @@ onBeforeUnmount(() => {
         </span>
       </div>
     </template>
+    <template #banner>
+      <Transition name="mera-banner">
+        <AppStatusBanner
+          v-if="visibleBanner"
+          :kind="visibleBanner.kind"
+          :message="visibleBanner.message"
+          :action-label="visibleBanner.actionLabel"
+          @action="workspace.recoverStream"
+        />
+      </Transition>
+    </template>
 
-    <Transition name="mera-banner">
-      <AppStatusBanner
-        v-if="visibleBanner"
-        :kind="visibleBanner.kind"
-        :message="visibleBanner.message"
-        :action-label="visibleBanner.actionLabel"
-        :dismissible="visibleBanner.kind === 'error'"
-        @action="workspace.recoverStream"
-        @dismiss="dismissBanner"
-      />
-    </Transition>
+    <section
+      v-if="workspace.conversationNotFound.value"
+      class="conversation-not-found"
+      aria-labelledby="conversation-not-found-heading"
+      data-testid="conversation-not-found"
+    >
+      <div class="conversation-not-found__card">
+        <AppBrandMark size="md" mood="error" />
+        <h2 id="conversation-not-found-heading">该对话不存在或已被删除</h2>
+        <p class="conversation-not-found__desc">
+          你可能访问了已删除的对话或无效链接，可以随时开启一段新的经营对话。
+        </p>
+        <button
+          type="button"
+          class="primary-button"
+          data-testid="conversation-not-found-new"
+          @click="handleCreateConversation"
+        >
+          开始新对话
+        </button>
+      </div>
+    </section>
     <AppMessageList
+      v-else
       :turns="workspace.turns.value"
       :active-turn-id="workspace.activeTurnId.value"
       :streaming-messages="workspace.streamingMessages.value"
@@ -237,11 +254,13 @@ onBeforeUnmount(() => {
       :loading="workspace.loadingTurns.value"
       :has-more="workspace.hasMoreTurns.value"
       :loading-older="workspace.loadingOlderTurns.value"
+      :messages-error="workspace.messagesError.value"
       @load-older="workspace.loadOlderTurns"
       @quick-prompt="handleQuickPrompt"
+      @retry-messages="workspace.retryTurnMessages"
     />
 
-    <template #composer>
+    <template v-if="!workspace.conversationNotFound.value" #composer>
       <AppChatComposer
         ref="composerRef"
         :disabled="!workspace.inputEnabled.value"
@@ -259,51 +278,23 @@ onBeforeUnmount(() => {
     </template>
   </AppShell>
 
-  <Transition name="mera-fade">
-    <div
-      v-if="pendingDeleteConversation"
-      class="mera-dialog-backdrop"
-      role="presentation"
-      @click.self="cancelRemoveConversation"
-    >
-      <section
-        class="mera-dialog mera-dialog--danger"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-conversation-title"
-        aria-describedby="delete-conversation-desc"
-        data-testid="delete-confirm-dialog"
-      >
-        <div class="mera-dialog__icon-head">
-          <span class="mera-dialog__warn-badge" aria-hidden="true">
-            <AlertTriangle :size="18" :stroke-width="1.9" />
-          </span>
-          <h2 id="delete-conversation-title">删除这个对话？</h2>
-        </div>
-        <p id="delete-conversation-desc" class="mera-dialog__body">
-          将永久删除「<strong>{{ pendingDeleteConversation.title }}</strong>」及其全部消息记录，删除后无法恢复。
-        </p>
-        <div class="mera-dialog__actions">
-          <button
-            ref="cancelDeleteButton"
-            type="button"
-            class="secondary-button"
-            :disabled="deletingConversation"
-            @click="cancelRemoveConversation"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            class="danger-button"
-            :disabled="deletingConversation"
-            data-testid="confirm-delete-conversation"
-            @click="confirmRemoveConversation"
-          >
-            {{ deletingConversation ? "正在删除…" : "确认删除" }}
-          </button>
-        </div>
-      </section>
-    </div>
-  </Transition>
+  <AppConfirmDialog
+    :open="pendingDeleteConversation !== null"
+    title="删除这个对话？"
+    confirm-label="确认删除"
+    loading-label="正在删除…"
+    :loading="deletingConversation"
+    danger
+    test-id="delete-confirm-dialog"
+    confirm-test-id="confirm-delete-conversation"
+    @cancel="cancelRemoveConversation"
+    @confirm="confirmRemoveConversation"
+  >
+    将永久删除「<strong>{{ pendingDeleteConversation?.title }}</strong>」及其全部消息记录，删除后无法恢复。
+  </AppConfirmDialog>
+
+  <AppShortcutsDialog
+    :open="shortcutsOpen"
+    @close="shortcutsOpen = false"
+  />
 </template>

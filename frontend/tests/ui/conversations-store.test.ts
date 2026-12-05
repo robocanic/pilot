@@ -40,4 +40,45 @@ describe("conversation list ordering", () => {
     ]);
     expect(store.current?.id).toBe(selected.id);
   });
+
+  it("keeps existing list position on refresh instead of moving older conversation to top", async () => {
+    createFakeStoreHarness();
+    const store = useConversationStore();
+    const target = parseConversationResponse(
+      loadHttpGolden().conversation_detail,
+    );
+    const newer = {
+      ...target,
+      id: parseEntityId("126", "newer conversation"),
+      title: "Newer",
+    };
+    store.items = [newer, target];
+    const updatedTarget = { ...target, agent_status: "idle" as const };
+    const client = new ApiClient(
+      new RecordingHttpTransport([
+        { status: 200, body: JSON.stringify(updatedTarget) },
+      ]),
+    );
+
+    await store.refresh(target.id, client);
+
+    expect(store.items.map((c) => c.id)).toEqual([newer.id, target.id]);
+  });
+
+  it("acceptSubmitted sets current and moves conversation to top", () => {
+    createFakeStoreHarness();
+    const store = useConversationStore();
+    const first = parseConversationResponse(loadHttpGolden().conversation_detail);
+    const second = {
+      ...first,
+      id: parseEntityId("127", "second conversation"),
+      title: "Second",
+    };
+    store.items = [first, second];
+
+    store.acceptSubmitted(second);
+
+    expect(store.current?.id).toBe(second.id);
+    expect(store.items.map((c) => c.id)).toEqual([second.id, first.id]);
+  });
 });

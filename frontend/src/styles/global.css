@@ -662,16 +662,17 @@ a:focus-visible,
 }
 
 .app-shell__main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--color-background);
 }
 
 .app-shell__header {
   display: flex;
+  flex: 0 0 auto;
   height: var(--header-height);
   min-height: var(--header-height);
   padding: 0 clamp(0.875rem, 2vw, 1.5rem);
@@ -679,6 +680,10 @@ a:focus-visible,
   gap: 0.5rem;
   background: var(--color-background);
   border-bottom: 1px solid var(--color-border);
+}
+
+.app-shell__banner {
+  flex: 0 0 auto;
 }
 
 .app-shell__collapsed-controls {
@@ -700,6 +705,18 @@ a:focus-visible,
   position: relative;
   min-width: 0;
   flex: 1;
+}
+
+.app-shell__account .el-dropdown {
+  display: flex;
+  width: 100%;
+}
+
+.app-shell-account-popper .el-dropdown-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--font-size-sm);
 }
 
 .app-shell__account-trigger {
@@ -813,13 +830,64 @@ a:focus-visible,
   display: flex;
   min-width: 0;
   min-height: 0;
+  flex: 1 1 auto;
   flex-direction: column;
 }
 
 .app-shell__composer {
+  flex: 0 0 auto;
   padding: 0.5rem clamp(1rem, 3vw, 1.5rem) 1.25rem;
   background: var(--color-background);
   transition: padding-bottom var(--duration-panel) var(--ease-out);
+}
+
+.conversation-not-found {
+  display: grid;
+  flex: 1 1 auto;
+  padding: 2rem 1.25rem;
+  place-items: center;
+}
+
+.conversation-not-found__card {
+  display: grid;
+  max-width: 24rem;
+  justify-items: center;
+  gap: 0.75rem;
+  text-align: center;
+}
+
+.conversation-not-found__card h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.conversation-not-found__desc {
+  margin: 0 0 0.5rem;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+}
+
+.message-list__messages-error {
+  display: flex;
+  margin-bottom: 1rem;
+  padding: 0.6rem 0.85rem;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--color-danger);
+  background: var(--color-danger-surface);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-medium);
+  font-size: var(--font-size-sm);
+}
+
+.message-list__retry-button {
+  margin-left: auto;
+  padding: 0.25rem 0.75rem;
+  flex: 0 0 auto;
+  font-size: var(--font-size-xs);
 }
 
 /* Centered Empty Hero Stage */

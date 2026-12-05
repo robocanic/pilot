@@ -3,7 +3,7 @@ import { SquarePen } from "@lucide/vue";
 
 import type { ConversationSummary } from "@/types";
 
-import AppBrandMark from "./AppBrandMark.vue";
+import AppBrandLockup from "./AppBrandLockup.vue";
 import AppConversationItem from "./AppConversationItem.vue";
 
 const props = defineProps<{
@@ -25,10 +25,7 @@ const emit = defineEmits<{
 <template>
   <aside class="conversation-sidebar" aria-label="对话列表" data-testid="sidebar">
     <header class="conversation-sidebar__header">
-      <div class="brand-lockup">
-        <AppBrandMark size="sm" />
-        <h1 class="brand-lockup__name">麦芽</h1>
-      </div>
+      <AppBrandLockup size="sm" heading-tag="h1" />
     </header>
     <div class="conversation-sidebar__toolbar">
       <button

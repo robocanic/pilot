@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { ChevronRight, Globe, Wrench } from "@lucide/vue";
 
+import { resolveCodeError } from "@/errors";
 import type { ToolDisplayStatus } from "@/stores";
 
 const props = withDefaults(
@@ -11,12 +12,12 @@ const props = withDefaults(
     argumentsText?: string;
     result?: string | null;
     status: ToolDisplayStatus;
-    errorMessage?: string | null;
+    errorCode?: string | null;
   }>(),
   {
     argumentsText: "",
     result: null,
-    errorMessage: null,
+    errorCode: null,
   },
 );
 
@@ -40,9 +41,19 @@ const displayName = computed(() => {
   return friendlyToolNames[props.name] ?? props.name;
 });
 
+const resolvedErrorMessage = computed(() => {
+  if (props.status !== "failed" && props.errorCode === null) {
+    return null;
+  }
+  return resolveCodeError(
+    props.errorCode ?? "tool_execution_failed",
+    "tool_execution",
+  ).message;
+});
+
 const isWebTool = computed(() => props.name === "web_fetch");
 const hasDetails = computed(() =>
-  Boolean(props.argumentsText || props.result || props.errorMessage),
+  Boolean(props.argumentsText || props.result || resolvedErrorMessage.value),
 );
 </script>
 
@@ -70,7 +81,11 @@ const hasDetails = computed(() =>
         {{ props.name }}
       </span>
     </header>
-    <div v-if="hasDetails" class="tool-card__details" :class="{ 'tool-card__details--open': detailsOpen }">
+    <div
+      v-if="hasDetails"
+      class="tool-card__details"
+      :class="{ 'tool-card__details--open': detailsOpen }"
+    >
       <button
         type="button"
         class="tool-card__details-toggle"
@@ -95,8 +110,8 @@ const hasDetails = computed(() =>
             <span>结果</span>
             <pre>{{ props.result }}</pre>
           </div>
-          <p v-if="props.errorMessage" class="tool-card__error">
-            {{ props.errorMessage }}
+          <p v-if="resolvedErrorMessage" class="tool-card__error" role="alert">
+            {{ resolvedErrorMessage }}
           </p>
         </div>
       </div>

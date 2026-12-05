@@ -1,18 +1,27 @@
 <script setup lang="ts">
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 
-import { AppBrandMark } from "@/components";
+import { AppBrandLockup } from "@/components";
+import { sanitizeRedirect } from "@/composables";
 import { useSessionStore } from "@/stores";
 
 const session = useSessionStore();
+const route = useRoute();
 const router = useRouter();
 
 async function retryBootstrap(): Promise<void> {
   try {
     await session.bootstrap();
+    if (route.meta.anonymousOnly === true) {
+      await router.replace(sanitizeRedirect(route.query.redirect));
+    }
   } catch {
-    if (session.status === "anonymous") {
-      await router.replace({ name: "login" });
+    if (session.status === "anonymous" && route.meta.requiresAuth === true) {
+      const redirect = sanitizeRedirect(route.fullPath);
+      await router.replace({
+        name: "login",
+        query: redirect === "/" ? {} : { redirect },
+      });
     }
   }
 }
@@ -21,10 +30,11 @@ async function retryBootstrap(): Promise<void> {
 <template>
   <main v-if="session.status === 'unknown'" class="auth-state-page">
     <section aria-labelledby="auth-state-heading">
-      <div class="brand-lockup auth-card__brand">
-        <AppBrandMark size="sm" :mood="session.error ? 'error' : 'thinking'" />
-        <span class="brand-lockup__name">麦芽</span>
-      </div>
+      <AppBrandLockup
+        class="auth-card__brand"
+        size="sm"
+        :mood="session.error ? 'error' : 'thinking'"
+      />
       <h1 id="auth-state-heading">正在连接麦芽</h1>
       <p v-if="session.error" role="alert">{{ session.error }}</p>
       <p v-else>正在安全地检查当前会话…</p>

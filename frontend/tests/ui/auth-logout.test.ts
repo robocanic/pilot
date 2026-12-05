@@ -11,6 +11,27 @@ const DrawerStub = defineComponent({
   },
 });
 
+const DropdownStub = defineComponent({
+  name: "ElDropdown",
+  setup(_props, { slots }) {
+    return () => h("div", [slots.default?.(), slots.dropdown?.()]);
+  },
+});
+
+const DropdownMenuStub = defineComponent({
+  name: "ElDropdownMenu",
+  setup(_props, { slots }) {
+    return () => h("ul", slots.default?.());
+  },
+});
+
+const DropdownItemStub = defineComponent({
+  name: "ElDropdownItem",
+  setup(_props, { slots }) {
+    return () => h("li", slots.default?.());
+  },
+});
+
 async function renderShell(): Promise<string> {
   const app = createSSRApp({
     render: () =>
@@ -21,7 +42,6 @@ async function renderShell(): Promise<string> {
           sidebarCollapsed: false,
           displayName: "Mera User",
           logoutLoading: false,
-          logoutError: null,
           "onUpdate:mobileOpen": () => undefined,
           "onUpdate:sidebarCollapsed": () => undefined,
         },
@@ -34,6 +54,9 @@ async function renderShell(): Promise<string> {
       ),
   });
   app.component("ElDrawer", DrawerStub);
+  app.component("ElDropdown", DropdownStub);
+  app.component("ElDropdownMenu", DropdownMenuStub);
+  app.component("ElDropdownItem", DropdownItemStub);
   return renderToString(app);
 }
 

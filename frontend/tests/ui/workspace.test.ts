@@ -1,6 +1,8 @@
 import { createMemoryHistory } from "vue-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/api";
+import { clearToastHistory, configureToastSink, type ToastOptions } from "@/errors";
 import { createAppRouter } from "@/router";
 import {
   parseConversationResponse,
@@ -14,9 +16,19 @@ import { createFakeStoreHarness } from "../streaming/fakes";
 import { loadHttpGolden } from "../streaming/fixtures";
 
 const userId = parseEntityId("1", "user");
+const toasts: ToastOptions[] = [];
 
 beforeEach(() => {
   createFakeStoreHarness();
+  toasts.length = 0;
+  clearToastHistory();
+  configureToastSink((options) => {
+    toasts.push(options);
+  });
+});
+
+afterEach(() => {
+  configureToastSink(null);
 });
 
 describe("conversation workspace orchestration", () => {
@@ -95,7 +107,7 @@ describe("conversation workspace orchestration", () => {
       role: "user" as const,
     };
     const config = { max_message_length: 16_000 };
-    vi.spyOn(harness.session, "load").mockImplementation(async () => {
+    vi.spyOn(harness.session, "bootstrap").mockImplementation(async () => {
       const result = { user: currentUser, csrf_token: "A".repeat(43), config };
       harness.session.acceptAuthenticated(result);
       return result;
@@ -163,14 +175,20 @@ describe("conversation workspace orchestration", () => {
     harness.conversations.current = conversation;
     harness.conversations.items = [conversation];
     vi.spyOn(harness.conversations, "remove").mockRejectedValue(
-      new Error("This conversation is still running."),
+      new ApiError(
+        409,
+        "conversation_agent_busy",
+        "This conversation is still running.",
+        "req-busy",
+      ),
     );
 
     await workspace.removeConversation(conversation.id);
 
     expect(harness.conversations.items).toHaveLength(1);
-    expect(workspace.actionError.value).toBe(
-      "This conversation is still running.",
+    expect(workspace.status.value).toBeNull();
+    expect(toasts.at(-1)?.message).toBe(
+      "该对话正在回复中，请等待回复完成后再删除。",
     );
   });
 
@@ -304,7 +322,7 @@ describe("conversation workspace orchestration", () => {
     ]);
     expect(harness.conversations.current?.id).toBe(conversationB.id);
     expect(stop.mock.calls.length).toBeGreaterThanOrEqual(3);
-    expect(workspace.actionError.value).toBeNull();
+    expect(toasts).toHaveLength(0);
   });
 
   it("surfaces explicit recovery status and reconnect action when reset leaves conversation running", async () => {
@@ -381,6 +399,41 @@ describe("conversation workspace orchestration", () => {
     expect(harness.conversations.current).toBeNull();
     expect(workspace.current.value).toBeNull();
     expect(workspace.activeTurnId.value).toBeNull();
+  });
+
+  it("sets conversationNotFound on 404 conversation_not_found instead of emitting raw English banner", async () => {
+    const harness = createFakeStoreHarness();
+    const router = createAppRouter(createMemoryHistory());
+    harness.session.user = {
+      id: userId,
+      email: "developer@example.com",
+      display_name: "Developer",
+      role: "user",
+    };
+    harness.session.config = { max_message_length: 16_000 };
+    harness.session.csrfToken = "A".repeat(43);
+    harness.session.status = "authenticated";
+    await router.push("/c/999");
+    const workspace = useConversationWorkspace(router, router.currentRoute.value);
+    vi.spyOn(harness.conversations, "select").mockRejectedValue(
+      new ApiError(404, "conversation_not_found", "Conversation not found.", "req-404"),
+    );
+    vi.spyOn(harness.turns, "loadLatest").mockRejectedValue(
+      new ApiError(404, "conversation_not_found", "Conversation not found.", "req-404"),
+    );
+
+    await workspace.openConversation("999");
+
+    expect(workspace.conversationNotFound.value).toBe(true);
+    expect(workspace.current.value).toBeNull();
+    expect(workspace.inputEnabled.value).toBe(false);
+    expect(workspace.status.value).toBeNull();
+    expect(toasts).toHaveLength(0);
+
+    await workspace.createConversation();
+    expect(workspace.conversationNotFound.value).toBe(false);
+    expect(workspace.inputEnabled.value).toBe(true);
+    expect(router.currentRoute.value.fullPath).toBe("/");
   });
 });
 

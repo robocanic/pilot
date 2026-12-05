@@ -36,6 +36,7 @@ export type MessageListToolEntry = Readonly<{
   argumentsText: string;
   result: string | null;
   status: ToolDisplayStatus;
+  errorCode: string | null;
   errorMessage: string | null;
 }>;
 
@@ -275,6 +276,9 @@ function createToolEntry(
         ? persistedResult.content
         : null,
     status,
+    errorCode:
+      liveTool?.error?.code ??
+      (status === "failed" ? persistedError?.code ?? null : null),
     errorMessage:
       liveTool?.error?.message ??
       (status === "failed" ? persistedError?.message ?? null : null),

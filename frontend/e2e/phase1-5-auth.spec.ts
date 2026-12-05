@@ -55,7 +55,7 @@ test("register, refresh, logout, protected redirect, and login preserve user dat
   expect(storedKeys).toEqual([]);
 
   await page.getByLabel(/账号菜单/u).click();
-  await page.getByRole("button", { name: "退出登录" }).click();
+  await page.getByRole("menuitem", { name: "退出登录" }).click();
   await expect(page).toHaveURL(/\/login$/u);
   expect(
     (await page.context().cookies()).some(
@@ -113,6 +113,38 @@ test("same-origin and CSRF failures do not create data", async ({ baseURL }) => 
   await context.api.dispose();
 });
 
+test("login form blocks invalid client submission and unknown routes enforce auth and 404", async ({
+  page,
+}) => {
+  await page.goto("/unknown/path");
+  await expect(page).toHaveURL(/\/login\?redirect=/u);
+
+  let loginRequests = 0;
+  page.on("request", (req) => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/v1/auth/login") {
+      loginRequests += 1;
+    }
+  });
+
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page.getByText("请输入邮箱地址。")).toBeVisible();
+  await expect(page.getByText("请输入密码。")).toBeVisible();
+  expect(loginRequests).toBe(0);
+
+  await page.getByRole("link", { name: "创建账号" }).click();
+  const account = newAccount("notfound");
+  await registerThroughUi(page, account, "Route Guard User");
+  await expect(page).toHaveURL(/\/unknown\/path$/u);
+  await expect(page.getByTestId("not-found-page")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "页面不存在" })).toBeVisible();
+
+  await page.goto("/c/abc");
+  await expect(page.getByTestId("not-found-page")).toBeVisible();
+  await page.getByRole("button", { name: "返回首页" }).click();
+  await expect(page).toHaveURL(/\/$/u);
+  await expect(page.getByTestId("desktop-layout")).toBeVisible();
+});
+
 async function registerThroughUi(
   page: Page,
   account: Account,
@@ -120,13 +152,13 @@ async function registerThroughUi(
 ): Promise<void> {
   await page.getByLabel("显示名称").fill(displayName);
   await page.getByLabel("邮箱").fill(account.email);
-  await page.getByLabel("密码").fill(account.password);
+  await page.getByLabel("密码", { exact: true }).fill(account.password);
   await page.getByRole("button", { name: "创建账号" }).click();
 }
 
 async function loginThroughUi(page: Page, account: Account): Promise<void> {
   await page.getByLabel("邮箱").fill(account.email);
-  await page.getByLabel("密码").fill(account.password);
+  await page.getByLabel("密码", { exact: true }).fill(account.password);
   await page.getByRole("button", { name: "登录" }).click();
 }
 

@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { Eye, EyeOff } from "@lucide/vue";
+
+import AppPasswordInput from "./AppPasswordInput.vue";
+import {
+  validateDisplayName,
+  validateEmail,
+  validatePassword,
+} from "./auth-validation";
 
 const props = defineProps<{
   loading: boolean;
@@ -16,42 +22,22 @@ const emit = defineEmits<{
 const email = ref("");
 const displayName = ref("");
 const password = ref("");
-const showPassword = ref(false);
 const nameTouched = ref(false);
 const emailTouched = ref(false);
 const passwordTouched = ref(false);
 const errorSummary = ref<HTMLElement | null>(null);
 
-const nameHintError = computed(() => {
-  if (!nameTouched.value) {
-    return null;
-  }
-  return displayName.value.trim().length === 0 ? "请输入你的称呼或店铺名。" : null;
-});
+const nameHintError = computed(() =>
+  nameTouched.value ? validateDisplayName(displayName.value) : null,
+);
 
-const emailHintError = computed(() => {
-  if (!emailTouched.value) {
-    return null;
-  }
-  const trimmed = email.value.trim();
-  if (trimmed.length === 0) {
-    return "请输入邮箱地址。";
-  }
-  if (!trimmed.includes("@")) {
-    return "邮箱格式似乎有误，请检查是否包含 @。";
-  }
-  return null;
-});
+const emailHintError = computed(() =>
+  emailTouched.value ? validateEmail(email.value) : null,
+);
 
-const passwordHintError = computed(() => {
-  if (!passwordTouched.value) {
-    return null;
-  }
-  if (password.value.length < 8) {
-    return "密码长度至少需要 8 位。";
-  }
-  return null;
-});
+const passwordHintError = computed(() =>
+  passwordTouched.value ? validatePassword(password.value, false) : null,
+);
 
 watch(
   () => props.error,
@@ -70,6 +56,13 @@ function submit(): void {
   nameTouched.value = true;
   emailTouched.value = true;
   passwordTouched.value = true;
+  if (
+    validateDisplayName(displayName.value) !== null ||
+    validateEmail(email.value) !== null ||
+    validatePassword(password.value, false) !== null
+  ) {
+    return;
+  }
   emit("submit", {
     email: email.value.trim(),
     display_name: displayName.value.trim(),
@@ -128,41 +121,25 @@ function submit(): void {
         {{ emailHintError }}
       </small>
     </label>
-    <label class="auth-form__field">
-      <span>密码</span>
-      <div class="auth-form__password-wrap">
-        <input
-          v-model="password"
-          :type="showPassword ? 'text' : 'password'"
-          name="password"
-          autocomplete="new-password"
-          placeholder="设置 8–32 位密码"
-          minlength="8"
-          maxlength="32"
-          :aria-invalid="passwordHintError !== null ? 'true' : undefined"
-          aria-describedby="register-password-hint"
-          required
-          :disabled="loading"
-          @blur="passwordTouched = true"
-        />
-        <button
-          type="button"
-          class="icon-button auth-form__password-toggle"
-          :aria-label="showPassword ? '隐藏密码' : '显示密码'"
-          :disabled="loading"
-          @click="showPassword = !showPassword"
-        >
-          <EyeOff v-if="showPassword" :size="16" :stroke-width="1.75" aria-hidden="true" />
-          <Eye v-else :size="16" :stroke-width="1.75" aria-hidden="true" />
-        </button>
-      </div>
+    <div class="auth-form__field">
+      <label for="register-password-input">密码</label>
+      <AppPasswordInput
+        id="register-password-input"
+        v-model="password"
+        autocomplete="new-password"
+        placeholder="设置 8–32 位密码"
+        :disabled="loading"
+        :invalid="passwordHintError !== null"
+        described-by="register-password-hint"
+        @blur="passwordTouched = true"
+      />
       <small
         id="register-password-hint"
         :class="{ 'auth-form__field-error': passwordHintError !== null }"
       >
         {{ passwordHintError ?? "使用 8–32 个字符，支持粘贴密码。" }}
       </small>
-    </label>
+    </div>
     <button class="primary-button auth-form__submit" type="submit" :disabled="loading">
       {{ loading ? "正在创建账号…" : "创建账号" }}
     </button>

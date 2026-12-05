@@ -155,7 +155,6 @@ describe("conversation UI rendering", () => {
           render: () =>
             h(AppMessageBubble, {
               messageId: "456",
-              role: "user",
               content: "A longer human message",
             }),
         }),
@@ -279,10 +278,11 @@ describe("conversation UI rendering", () => {
     expect(html).toContain("Second");
     expect(html).toContain("已完成");
     expect(html).toContain("失败");
-    expect(html).toContain("The tool could not finish.");
+    expect(html).toContain("工具执行失败，未能获取结果。");
+    expect(html).not.toContain("The tool could not finish.");
   });
 
-  it("renders distinct started, completed, and failed tool cards", async () => {
+  it("renders distinct started, completed, and failed tool cards with Chinese error copy", async () => {
     const html = await renderToString(
       registerUiStubs(
         createSSRApp({
@@ -302,7 +302,7 @@ describe("conversation UI rendering", () => {
                 toolCallId: "three",
                 name: "third",
                 status: "failed",
-                errorMessage: "Recoverable failure",
+                errorCode: "tool_timeout",
               }),
             ]),
         }),
@@ -312,7 +312,7 @@ describe("conversation UI rendering", () => {
     expect(html).toContain("执行中");
     expect(html).toContain("已完成");
     expect(html).toContain("失败");
-    expect(html).toContain("Recoverable failure");
+    expect(html).toContain("工具执行超时，未能按时返回结果。");
   });
 
   it("renders one ordered Tool trace when persisted results and live state overlap", async () => {
@@ -369,11 +369,12 @@ describe("conversation UI rendering", () => {
     expect(html.indexOf('data-tool-call-id="call-two"')).toBeLessThan(
       html.indexOf('data-message-id="460"'),
     );
-    expect(html).toContain("Recovered safely.");
+    expect(html).toContain("工具执行失败，未能获取结果。");
+    expect(html).not.toContain("Recovered safely.");
     expect(html).not.toContain("tool_failed");
   });
 
-  it("renders a two-column shell and a mobile conversation drawer without a right rail", async () => {
+  it("renders a two-column shell with an independent banner slot outside content", async () => {
     const context: SSRContext = {};
     const html = await renderToString(
       registerUiStubs(
@@ -384,12 +385,14 @@ describe("conversation UI rendering", () => {
               {
                 mobileOpen: true,
                 sidebarCollapsed: false,
+                emptyStage: true,
                 "onUpdate:mobileOpen": (): void => undefined,
                 "onUpdate:sidebarCollapsed": (): void => undefined,
               },
               {
                 sidebar: () => h("nav", "Conversation navigation"),
                 header: () => h("h1", "Current conversation"),
+                banner: () => h("div", { class: "banner-probe" }, "Reconnect banner"),
                 default: () => h("section", "Message flow"),
                 composer: () => h("form", "Composer"),
               },
@@ -402,6 +405,10 @@ describe("conversation UI rendering", () => {
     expect(html).toContain('data-testid="desktop-layout"');
     expect(html).toContain('data-testid="mobile-menu"');
     expect(html).toContain('data-testid="theme-toggle"');
+    expect(html).toContain("app-shell__banner");
+    expect(html.indexOf("app-shell__banner")).toBeLessThan(
+      html.indexOf("app-shell__content"),
+    );
     expect(`${html}${Object.values(context.teleports ?? {}).join("")}`).toContain(
       "Conversation navigation",
     );
@@ -470,7 +477,8 @@ describe("conversation UI rendering", () => {
     expect(withUsageAndError).toContain("165");
     expect(withUsageAndError).toContain('data-testid="turn-error"');
     expect(withUsageAndError).toContain('role="alert"');
-    expect(withUsageAndError).toContain("Model provider failed safely.");
+    expect(withUsageAndError).toContain("本轮回复未能顺利完成，请稍后重试。");
+    expect(withUsageAndError).not.toContain("Model provider failed safely.");
 
     expect(withoutUsageOrError).not.toContain('data-testid="turn-token-usage"');
     expect(withoutUsageOrError).not.toContain('data-testid="turn-error"');
@@ -549,7 +557,30 @@ describe("conversation UI rendering", () => {
     expect(html).not.toContain('data-testid="status-banner"');
     expect(html).toContain('data-testid="turn-token-usage"');
     expect(html).toContain('data-testid="turn-error"');
-    expect(html).toContain("Failed inside turn.");
+    expect(html).toContain("本轮回复未能顺利完成，请稍后重试。");
+    expect(html).not.toContain("Failed inside turn.");
+  });
+
+  it("renders local step-message retry banner when messagesError is set", async () => {
+    const turn = makeTurnViewModel({ id: turnId, turnNo: "1" });
+    const html = await renderToString(
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(AppMessageList, {
+              turns: [turn],
+              streamingMessages: [],
+              tools: [],
+              loading: false,
+              messagesError: "步骤详情加载失败，请点击重试。",
+            }),
+        }),
+      ),
+    );
+
+    expect(html).toContain('data-testid="turn-messages-error"');
+    expect(html).toContain("步骤详情加载失败，请点击重试。");
+    expect(html).toContain("重试加载");
   });
 });
 

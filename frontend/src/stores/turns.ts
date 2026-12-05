@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 
-import { type ApiClient, ApiError, apiClient } from "@/api";
+import { type ApiClient, apiClient } from "@/api";
+import { resolveUserError } from "@/errors";
 import type {
   EntityId,
   LoopCompletedData,
@@ -11,6 +12,8 @@ import type {
   TurnStepMessageResponse,
   TurnUsage,
 } from "@/types";
+
+export const MAX_CACHED_CONVERSATIONS = 10;
 
 export type TurnViewModel = TurnResponse &
   Readonly<{
@@ -25,12 +28,14 @@ type ConversationTurnsBucket = {
   loadingInitial: boolean;
   loadingOlder: boolean;
   loadingMessages: boolean;
-  error: string | null;
+  messagesError: string | null;
+  failedMessageTurnIds: EntityId[];
   requestVersion: number;
 };
 
 type TurnStoreState = {
   buckets: Record<EntityId, ConversationTurnsBucket>;
+  accessOrder: EntityId[];
   activeLoadGeneration: number;
   clearGeneration: number;
 };
@@ -43,7 +48,8 @@ function createEmptyBucket(): ConversationTurnsBucket {
     loadingInitial: false,
     loadingOlder: false,
     loadingMessages: false,
-    error: null,
+    messagesError: null,
+    failedMessageTurnIds: [],
     requestVersion: 0,
   };
 }
@@ -51,6 +57,7 @@ function createEmptyBucket(): ConversationTurnsBucket {
 export const useTurnStore = defineStore("turns", {
   state: (): TurnStoreState => ({
     buckets: {},
+    accessOrder: [],
     activeLoadGeneration: 0,
     clearGeneration: 0,
   }),
@@ -75,19 +82,61 @@ export const useTurnStore = defineStore("turns", {
       (state) =>
       (conversationId: EntityId): EntityId | null =>
         state.buckets[conversationId]?.activeTurnId ?? null,
+    messagesErrorForConversation:
+      (state) =>
+      (conversationId: EntityId): string | null =>
+        state.buckets[conversationId]?.messagesError ?? null,
   },
   actions: {
     ensureBucket(conversationId: EntityId): ConversationTurnsBucket {
       const existing = this.buckets[conversationId];
       if (existing !== undefined) {
+        this.touchBucket(conversationId);
         return existing;
       }
       this.buckets[conversationId] = createEmptyBucket();
+      this.touchBucket(conversationId);
+      this.evictIfNeeded(conversationId);
       const created = this.buckets[conversationId];
       if (created === undefined) {
         throw new Error("Failed to initialize turn bucket.");
       }
       return created;
+    },
+    touchBucket(conversationId: EntityId): void {
+      this.accessOrder = [
+        ...this.accessOrder.filter((id) => id !== conversationId),
+        conversationId,
+      ];
+    },
+    evictIfNeeded(protectedConversationId: EntityId): void {
+      const cachedIds = Object.keys(this.buckets);
+      if (cachedIds.length <= MAX_CACHED_CONVERSATIONS) {
+        return;
+      }
+      let remaining = cachedIds.length;
+      const nextOrder: EntityId[] = [];
+      for (const id of this.accessOrder) {
+        const bucket = this.buckets[id];
+        if (bucket === undefined) {
+          continue;
+        }
+        const isProtected =
+          id === protectedConversationId ||
+          bucket.activeTurnId !== null ||
+          bucket.loadingInitial ||
+          bucket.loadingOlder ||
+          bucket.loadingMessages ||
+          bucket.items.some((item) => item.turn_status === "running");
+        if (remaining > MAX_CACHED_CONVERSATIONS && !isProtected) {
+          bucket.requestVersion += 1;
+          delete this.buckets[id];
+          remaining -= 1;
+          continue;
+        }
+        nextOrder.push(id);
+      }
+      this.accessOrder = nextOrder;
     },
     async loadLatest(
       conversationId: EntityId,
@@ -97,7 +146,8 @@ export const useTurnStore = defineStore("turns", {
       const loadGen = ++this.activeLoadGeneration;
       const bucketVersion = ++bucket.requestVersion;
       bucket.loadingInitial = true;
-      bucket.error = null;
+      bucket.messagesError = null;
+      bucket.failedMessageTurnIds = [];
       try {
         const result = await api.listTurns(conversationId);
         const currentBucket = this.buckets[conversationId];
@@ -138,7 +188,6 @@ export const useTurnStore = defineStore("turns", {
           currentBucket.requestVersion === bucketVersion
         ) {
           currentBucket.loadingInitial = false;
-          currentBucket.error = describeStoreError(error, "Unable to load turns.");
         }
         throw error;
       }
@@ -155,11 +204,11 @@ export const useTurnStore = defineStore("turns", {
       ) {
         return;
       }
+      this.touchBucket(conversationId);
       const cursor = bucket.nextCursor;
       const loadGen = this.activeLoadGeneration;
       const bucketVersion = bucket.requestVersion;
       bucket.loadingOlder = true;
-      bucket.error = null;
       try {
         const result = await api.listTurns(conversationId, { cursor });
         const currentBucket = this.buckets[conversationId];
@@ -168,7 +217,10 @@ export const useTurnStore = defineStore("turns", {
           currentBucket === undefined ||
           currentBucket.requestVersion !== bucketVersion
         ) {
-          if (currentBucket !== undefined && currentBucket.requestVersion === bucketVersion) {
+          if (
+            currentBucket !== undefined &&
+            currentBucket.requestVersion === bucketVersion
+          ) {
             currentBucket.loadingOlder = false;
           }
           return;
@@ -177,7 +229,9 @@ export const useTurnStore = defineStore("turns", {
         const olderTurns = result.items
           .filter((item) => !knownIds.has(item.id))
           .map((turn) => toTurnViewModel(turn, [], false));
-        currentBucket.items = [...olderTurns, ...currentBucket.items].sort(compareTurns);
+        currentBucket.items = [...olderTurns, ...currentBucket.items].sort(
+          compareTurns,
+        );
         currentBucket.nextCursor = result.next_cursor;
         currentBucket.loadingOlder = false;
         if (olderTurns.length > 0) {
@@ -197,7 +251,6 @@ export const useTurnStore = defineStore("turns", {
           currentBucket.requestVersion === bucketVersion
         ) {
           currentBucket.loadingOlder = false;
-          currentBucket.error = describeStoreError(error, "Unable to load older turns.");
         }
         throw error;
       }
@@ -221,6 +274,7 @@ export const useTurnStore = defineStore("turns", {
         return;
       }
       bucket.loadingMessages = true;
+      bucket.messagesError = null;
       try {
         const response = await api.listTurnMessages(conversationId, turnIds);
         const currentBucket = this.buckets[conversationId];
@@ -249,6 +303,13 @@ export const useTurnStore = defineStore("turns", {
             messagesLoaded: true,
           };
         });
+        currentBucket.failedMessageTurnIds =
+          currentBucket.failedMessageTurnIds.filter(
+            (id) => !requestedIds.has(id),
+          );
+        if (currentBucket.failedMessageTurnIds.length === 0) {
+          currentBucket.messagesError = null;
+        }
         currentBucket.loadingMessages = false;
       } catch (error: unknown) {
         const currentBucket = this.buckets[conversationId];
@@ -258,9 +319,43 @@ export const useTurnStore = defineStore("turns", {
           currentBucket.requestVersion === expectedBucketVersion
         ) {
           currentBucket.loadingMessages = false;
-          currentBucket.error = describeStoreError(error, "Unable to load turn messages.");
+          currentBucket.messagesError = resolveUserError(
+            error,
+            "turn_messages",
+          ).message;
+          const mergedIds = new Set([
+            ...currentBucket.failedMessageTurnIds,
+            ...turnIds,
+          ]);
+          currentBucket.failedMessageTurnIds = [...mergedIds];
         }
       }
+    },
+    async retryHydrateTurnMessages(
+      conversationId: EntityId,
+      api: ApiClient = apiClient,
+    ): Promise<void> {
+      const bucket = this.buckets[conversationId];
+      if (bucket === undefined || bucket.loadingMessages) {
+        return;
+      }
+      const turnIds =
+        bucket.failedMessageTurnIds.length > 0
+          ? [...bucket.failedMessageTurnIds]
+          : bucket.items
+              .filter((turn) => !turn.messagesLoaded)
+              .map((turn) => turn.id);
+      if (turnIds.length === 0) {
+        bucket.messagesError = null;
+        return;
+      }
+      await this.hydrateTurnMessages(
+        conversationId,
+        turnIds,
+        this.activeLoadGeneration,
+        bucket.requestVersion,
+        api,
+      );
     },
     async reloadTurn(
       conversationId: EntityId,
@@ -425,11 +520,13 @@ export const useTurnStore = defineStore("turns", {
         existing.requestVersion += 1;
       }
       delete this.buckets[conversationId];
+      this.accessOrder = this.accessOrder.filter((id) => id !== conversationId);
     },
     clearAll(): void {
       this.clearGeneration += 1;
       this.activeLoadGeneration += 1;
       this.buckets = {};
+      this.accessOrder = [];
     },
   },
 });
@@ -486,8 +583,4 @@ function compareDecimalStrings(left: string, right: string): number {
     return left.length - right.length;
   }
   return left.localeCompare(right);
-}
-
-function describeStoreError(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback;
 }

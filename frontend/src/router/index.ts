@@ -6,9 +6,14 @@ import {
   type RouteRecordRaw,
 } from "vue-router";
 
-import { installAuthLifecycle, sanitizeRedirect } from "@/composables";
+import { sanitizeRedirect } from "@/composables";
 import { useSessionStore } from "@/stores";
-import { ConversationWorkspaceView, LoginView, RegisterView } from "@/views";
+import {
+  ConversationWorkspaceView,
+  LoginView,
+  NotFoundView,
+  RegisterView,
+} from "@/views";
 
 export const appRoutes: readonly RouteRecordRaw[] = [
   {
@@ -30,9 +35,15 @@ export const appRoutes: readonly RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
-    path: "/c/:conversationId",
+    path: "/c/:conversationId([1-9][0-9]*)",
     name: "conversation",
     component: ConversationWorkspaceView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: "/:pathMatch(.*)*",
+    name: "not-found",
+    component: NotFoundView,
     meta: { requiresAuth: true },
   },
 ];
@@ -44,7 +55,6 @@ export function createAppRouter(
     history,
     routes: [...appRoutes],
   });
-  installAuthLifecycle(router);
   router.beforeEach(async (to) => {
     const session = useSessionStore();
     if (session.status === "unknown") {

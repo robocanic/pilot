@@ -35,9 +35,10 @@ export async function submitComposerDraft(
       error: null,
     };
   } catch {
+    // Server/network send errors are surfaced once via L2 Toast; preserve draft here without duplicating copy.
     return {
       clearDraft: false,
-      error: "消息未发送，草稿已保留。",
+      error: null,
     };
   }
 }

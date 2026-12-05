@@ -1,6 +1,11 @@
 import type { Router } from "vue-router";
 
-import { configureBrowserApiAuthentication } from "@/api";
+import {
+  type ApiClient,
+  ApiError,
+  apiClient,
+  configureBrowserApiAuthentication,
+} from "@/api";
 import {
   configureSessionEndedHandler,
   useConversationStore,
@@ -12,6 +17,7 @@ import {
 export type AuthLifecycle = Readonly<{
   endSession: (redirectPath?: string) => Promise<void>;
   handleUnauthorized: () => Promise<void>;
+  refreshCsrfToken: () => Promise<string | null>;
 }>;
 
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/u;
@@ -29,8 +35,12 @@ export function sanitizeRedirect(value: unknown): string {
   return value;
 }
 
-export function createAuthLifecycle(router: Router): AuthLifecycle {
+export function createAuthLifecycle(
+  router: Router,
+  client: ApiClient = apiClient,
+): AuthLifecycle {
   let ending: Promise<void> | null = null;
+  let refreshingCsrf: Promise<string | null> | null = null;
 
   async function performEnd(redirectPath?: string): Promise<void> {
     const session = useSessionStore();
@@ -60,17 +70,46 @@ export function createAuthLifecycle(router: Router): AuthLifecycle {
     return operation;
   }
 
+  function refreshCsrfToken(): Promise<string | null> {
+    if (refreshingCsrf !== null) {
+      return refreshingCsrf;
+    }
+    const operation = (async (): Promise<string | null> => {
+      try {
+        const result = await client.getBootstrap();
+        useSessionStore().acceptAuthenticated(result);
+        return result.csrf_token;
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.status === 401) {
+          await endSession();
+        }
+        return null;
+      }
+    })().finally(() => {
+      if (refreshingCsrf === operation) {
+        refreshingCsrf = null;
+      }
+    });
+    refreshingCsrf = operation;
+    return operation;
+  }
+
   return {
     endSession,
     handleUnauthorized: () => endSession(),
+    refreshCsrfToken,
   };
 }
 
-export function installAuthLifecycle(router: Router): AuthLifecycle {
-  const lifecycle = createAuthLifecycle(router);
+export function installAuthLifecycle(
+  router: Router,
+  client: ApiClient = apiClient,
+): AuthLifecycle {
+  const lifecycle = createAuthLifecycle(router, client);
   configureBrowserApiAuthentication({
     getCsrfToken: () => useSessionStore().csrfToken,
     onUnauthorized: lifecycle.handleUnauthorized,
+    refreshCsrfToken: lifecycle.refreshCsrfToken,
   });
   configureSessionEndedHandler(() => lifecycle.endSession("/"));
   return lifecycle;

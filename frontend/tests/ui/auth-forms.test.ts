@@ -137,4 +137,29 @@ describe("authentication forms", () => {
     await trigger(button, "onClick");
     expect(submit).not.toHaveBeenCalled();
   });
+
+  it("blocks login and register submit when client validation fails", async () => {
+    const loginSubmit = vi.fn();
+    const login = mountForTest(InteractiveLoginForm, {
+      loading: false,
+      error: null,
+      onSubmit: loginSubmit,
+    });
+    await trigger(findTestNode(login.root, "email-input"), "onInput", "invalid-email");
+    await trigger(findTestNode(login.root, "password-input"), "onInput", "short");
+    await trigger(findTestNode(login.root, "submit-button"), "onClick");
+    expect(loginSubmit).not.toHaveBeenCalled();
+
+    const registerSubmit = vi.fn();
+    const register = mountForTest(InteractiveRegisterForm, {
+      loading: false,
+      error: null,
+      onSubmit: registerSubmit,
+    });
+    await trigger(findTestNode(register.root, "name-input"), "onInput", "   ");
+    await trigger(findTestNode(register.root, "email-input"), "onInput", "ok@example.com");
+    await trigger(findTestNode(register.root, "password-input"), "onInput", "12345678");
+    await trigger(findTestNode(register.root, "submit-button"), "onClick");
+    expect(registerSubmit).not.toHaveBeenCalled();
+  });
 });

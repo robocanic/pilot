@@ -2,9 +2,9 @@
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import { ApiError } from "@/api";
 import { AppAuthLayout, AppRegisterForm } from "@/components";
 import { sanitizeRedirect } from "@/composables";
+import { resolveUserError } from "@/errors";
 import { useSessionStore } from "@/stores";
 import type { RegisterRequest } from "@/types";
 
@@ -22,24 +22,7 @@ async function register(input: RegisterRequest): Promise<void> {
     await session.register(input);
     await router.replace(sanitizeRedirect(route.query.redirect));
   } catch (cause: unknown) {
-    error.value = describeRegistrationError(cause);
-  }
-}
-
-function describeRegistrationError(cause: unknown): string {
-  if (!(cause instanceof ApiError)) {
-    return "无法连接到麦芽，请检查网络后重试。";
-  }
-  switch (cause.code) {
-    case "email_unavailable":
-      return "这个邮箱暂时无法用于注册。";
-    case "auth_service_unavailable":
-    case "network_error":
-      return "注册服务暂时不可用，请稍后重试。";
-    case "request_validation_failed":
-      return "请检查显示名称、邮箱和密码要求。";
-    default:
-      return "账号未能创建，请重试。";
+    error.value = resolveUserError(cause, "register").message;
   }
 }
 </script>

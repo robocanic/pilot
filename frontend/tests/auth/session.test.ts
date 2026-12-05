@@ -71,6 +71,7 @@ describe("session state machine", () => {
     ).rejects.toBeInstanceOf(ApiError);
     expect(unavailable.status).toBe("unknown");
     expect(unavailable.user).toBeNull();
+    expect(unavailable.error).toBe("认证服务暂时不可用，请稍后重试。");
   });
 
   it("retains the authenticated state when logout is retryable", async () => {
