@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
+import { AlertCircle, Check, Copy, Info } from "@lucide/vue";
 
 import type { ConversationError, EntityId, TurnStatus, TurnUsage } from "@/types";
 
@@ -8,6 +9,7 @@ import type {
   MessageListAssistantItem,
   MessageListToolEntry,
 } from "./message-list-model";
+import AppBrandMark from "./AppBrandMark.vue";
 import AppMarkdown from "./AppMarkdown.vue";
 import AppToolStepGroup from "./AppToolStepGroup.vue";
 
@@ -43,6 +45,9 @@ type ToolSegment = Readonly<{
 
 type AgentLoopSegment = AssistantSegment | ToolSegment;
 
+const copied = ref(false);
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+
 const segments = computed<readonly AgentLoopSegment[]>(() => {
   const result: AgentLoopSegment[] = [];
   let pendingTools: MessageListToolEntry[] = [];
@@ -71,12 +76,48 @@ const segments = computed<readonly AgentLoopSegment[]>(() => {
   flushTools();
   return result;
 });
+
+const copyableText = computed(() =>
+  props.items
+    .filter(
+      (item): item is MessageListAssistantItem =>
+        item.kind === "assistant" && item.content.trim().length > 0,
+    )
+    .map((item) => item.content.trim())
+    .join("\n\n"),
+);
+
+async function copyReply(): Promise<void> {
+  const text = copyableText.value;
+  if (text.length === 0 || typeof navigator === "undefined" || !navigator.clipboard) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    copied.value = true;
+    if (copyResetTimer !== null) {
+      clearTimeout(copyResetTimer);
+    }
+    copyResetTimer = setTimeout(() => {
+      copied.value = false;
+      copyResetTimer = null;
+    }, 1800);
+  } catch {
+    copied.value = false;
+  }
+}
+
+onBeforeUnmount(() => {
+  if (copyResetTimer !== null) {
+    clearTimeout(copyResetTimer);
+  }
+});
 </script>
 
 <template>
   <article
     class="agent-loop"
-    aria-label="Pilot 的本轮回复"
+    aria-label="麦芽的本轮回复"
     :data-turn-id="props.turnId || undefined"
     :data-request-message-id="props.requestMessageId"
     :data-turn-status="props.turnStatus"
@@ -85,7 +126,10 @@ const segments = computed<readonly AgentLoopSegment[]>(() => {
     <Bubble placement="start" variant="borderless" max-width="100%" no-style>
       <template #content>
         <div class="agent-loop__content">
-          <span class="agent-loop__label">Pilot</span>
+          <span class="agent-loop__label">
+            <AppBrandMark size="xs" :mood="props.streaming ? 'thinking' : 'static'" />
+            <span>麦芽</span>
+          </span>
           <template v-for="segment in segments" :key="segment.key">
             <section
               v-if="segment.kind === 'assistant'"
@@ -115,29 +159,60 @@ const segments = computed<readonly AgentLoopSegment[]>(() => {
             role="alert"
             data-testid="turn-error"
           >
-            <svg
+            <AlertCircle
               class="agent-loop__error-icon"
-              viewBox="0 0 20 20"
+              :size="15"
+              :stroke-width="1.9"
               aria-hidden="true"
-            >
-              <circle cx="10" cy="10" r="8" />
-              <line x1="10" y1="6" x2="10" y2="10.5" />
-              <circle cx="10" cy="13.75" r="0.75" fill="currentColor" stroke="none" />
-            </svg>
+            />
             <span class="agent-loop__error-message">{{ props.error.message }}</span>
           </div>
-          <footer
-            v-if="props.usage !== null"
-            class="agent-loop__usage"
-            data-testid="turn-token-usage"
-            aria-live="off"
+          <div
+            v-if="!props.streaming && (copyableText.length > 0 || props.usage !== null)"
+            class="agent-loop__actions"
           >
-            {{
-              `Tokens: ${props.usage.total_tokens}（输入 ${props.usage.input_tokens} · 输出 ${props.usage.output_tokens}）`
-            }}
-          </footer>
+            <button
+              v-if="copyableText.length > 0"
+              type="button"
+              class="agent-loop__icon-action"
+              :class="{ 'agent-loop__icon-action--copied': copied }"
+              :aria-label="copied ? '已复制回复内容' : '复制本条回复'"
+              @click="copyReply"
+            >
+              <Check
+                v-if="copied"
+                :size="15"
+                :stroke-width="2"
+                aria-hidden="true"
+              />
+              <Copy
+                v-else
+                :size="15"
+                :stroke-width="1.75"
+                aria-hidden="true"
+              />
+              <span class="agent-loop__tooltip" role="tooltip">
+                {{ copied ? "已复制" : "复制回复" }}
+              </span>
+            </button>
+            <footer
+              v-if="props.usage !== null"
+              class="agent-loop__icon-action agent-loop__usage"
+              tabindex="0"
+              data-testid="turn-token-usage"
+              aria-live="off"
+              :aria-label="`Token 用量：共 ${props.usage.total_tokens}（输入 ${props.usage.input_tokens}，输出 ${props.usage.output_tokens}）`"
+            >
+              <Info :size="15" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agent-loop__tooltip" role="tooltip">
+                {{
+                  `${props.usage.total_tokens} tokens · 输入 ${props.usage.input_tokens} / 输出 ${props.usage.output_tokens}`
+                }}
+              </span>
+            </footer>
+          </div>
           <span v-if="props.streaming" class="visually-hidden" role="status">
-            Pilot 正在生成回复
+            麦芽正在生成回复
           </span>
         </div>
       </template>

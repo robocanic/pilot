@@ -18,7 +18,7 @@ const props = withDefaults(
   <article
     class="message-bubble"
     :class="`message-bubble--${props.role}`"
-    :aria-label="props.role === 'user' ? '你的消息' : 'Pilot 的消息'"
+    :aria-label="props.role === 'user' ? '你的消息' : '麦芽的消息'"
     :data-message-id="props.messageId"
     data-testid="message"
   >
@@ -30,8 +30,8 @@ const props = withDefaults(
     >
       <template #content>
         <div class="message-bubble__surface">
-          <span class="message-bubble__label">
-            {{ props.role === "user" ? "你" : "Pilot" }}
+          <span v-if="props.role === 'assistant'" class="message-bubble__label">
+            麦芽
           </span>
           <AppMarkdown v-if="props.content" :content="props.content" />
           <p v-else-if="props.streaming" class="message-bubble__pending">

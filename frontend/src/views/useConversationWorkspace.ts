@@ -119,7 +119,7 @@ export function useConversationWorkspace(
     if (stream.isRunning || conversations.current?.agent_status === "running") {
       return {
         kind: "running",
-        message: "Pilot 正在处理，本对话暂时只能等待当前回复完成。",
+        message: "麦芽正在处理，本对话暂时只能等待当前回复完成。",
       };
     }
     return null;
@@ -137,7 +137,7 @@ export function useConversationWorkspace(
         conversations.clearCurrent();
       }
     } catch (error: unknown) {
-      actionError.value = describeError(error, "无法打开 Pilot。");
+      actionError.value = describeError(error, "无法打开麦芽。");
     }
   }
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref } from "vue";
+import { AlertCircle, MoreHorizontal, Pencil, Trash2 } from "@lucide/vue";
 
 import type { ConversationSummary } from "@/types";
 
@@ -59,7 +60,11 @@ function handleMenuCommand(command: string | number | object): void {
 <template>
   <li
     class="conversation-item"
-    :class="{ 'conversation-item--active': props.active }"
+    :class="{
+      'conversation-item--active': props.active,
+      'conversation-item--running': props.conversation.agent_status === 'running',
+      'conversation-item--failed': props.conversation.agent_status === 'failed',
+    }"
     :data-conversation-id="props.conversation.id"
     data-testid="conversation-item"
   >
@@ -83,19 +88,23 @@ function handleMenuCommand(command: string | number | object): void {
       :aria-current="props.active ? 'page' : undefined"
       @click="emit('select', props.conversation.id)"
     >
-      <span class="conversation-item__title">{{ props.conversation.title }}</span>
+      <span class="conversation-item__title" :title="props.conversation.title">{{ props.conversation.title }}</span>
       <span
         v-if="props.conversation.agent_status === 'running'"
         class="conversation-item__running"
         role="status"
+        title="回复中"
       >
-        回复中
+        <span class="conversation-item__status-dot" aria-hidden="true"></span>
+        <span class="visually-hidden">回复中</span>
       </span>
       <span
         v-else-if="props.conversation.agent_status === 'failed'"
         class="conversation-item__failed"
+        title="需处理"
       >
-        需处理
+        <AlertCircle :size="13" :stroke-width="1.9" aria-hidden="true" />
+        <span class="visually-hidden">需处理</span>
       </span>
     </button>
     <div v-if="!editing" class="conversation-item__actions" @click.stop>
@@ -113,29 +122,24 @@ function handleMenuCommand(command: string | number | object): void {
           aria-haspopup="menu"
           @click.stop
         >
-          <svg
+          <MoreHorizontal
             class="conversation-item__more-icon"
-            viewBox="0 0 24 24"
+            :size="16"
+            :stroke-width="1.9"
             aria-hidden="true"
             focusable="false"
-          >
-            <circle cx="5" cy="12" r="1.7" />
-            <circle cx="12" cy="12" r="1.7" />
-            <circle cx="19" cy="12" r="1.7" />
-          </svg>
+          />
         </button>
         <template #dropdown>
           <ElDropdownMenu>
             <ElDropdownItem command="rename" text-value="重命名">
-              <svg
+              <Pencil
                 class="conversation-item-menu__icon"
-                viewBox="0 0 24 24"
+                :size="14"
+                :stroke-width="1.75"
                 aria-hidden="true"
                 focusable="false"
-              >
-                <path d="M4 20h4l11-11-4-4L4 16v4Z" />
-                <path d="m13.5 6.5 4 4" />
-              </svg>
+              />
               <span>重命名</span>
             </ElDropdownItem>
             <ElDropdownItem
@@ -143,17 +147,13 @@ function handleMenuCommand(command: string | number | object): void {
               text-value="删除对话"
               class="conversation-item-menu__danger"
             >
-              <svg
+              <Trash2
                 class="conversation-item-menu__icon"
-                viewBox="0 0 24 24"
+                :size="14"
+                :stroke-width="1.75"
                 aria-hidden="true"
                 focusable="false"
-              >
-                <path d="M4 7h16" />
-                <path d="M9 7V4h6v3" />
-                <path d="m6 7 1 13h10l1-13" />
-                <path d="M10 11v5M14 11v5" />
-              </svg>
+              />
               <span>删除对话</span>
             </ElDropdownItem>
           </ElDropdownMenu>

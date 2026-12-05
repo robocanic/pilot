@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useRouter } from "vue-router";
 
+import { AppBrandMark } from "@/components";
 import { useSessionStore } from "@/stores";
 
 const session = useSessionStore();
@@ -20,7 +21,11 @@ async function retryBootstrap(): Promise<void> {
 <template>
   <main v-if="session.status === 'unknown'" class="auth-state-page">
     <section aria-labelledby="auth-state-heading">
-      <h1 id="auth-state-heading">正在连接 Pilot</h1>
+      <div class="brand-lockup auth-card__brand">
+        <AppBrandMark size="sm" :mood="session.error ? 'error' : 'thinking'" />
+        <span class="brand-lockup__name">麦芽</span>
+      </div>
+      <h1 id="auth-state-heading">正在连接麦芽</h1>
       <p v-if="session.error" role="alert">{{ session.error }}</p>
       <p v-else>正在安全地检查当前会话…</p>
       <button

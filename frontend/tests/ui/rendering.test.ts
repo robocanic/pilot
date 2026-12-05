@@ -401,6 +401,7 @@ describe("conversation UI rendering", () => {
 
     expect(html).toContain('data-testid="desktop-layout"');
     expect(html).toContain('data-testid="mobile-menu"');
+    expect(html).toContain('data-testid="theme-toggle"');
     expect(`${html}${Object.values(context.teleports ?? {}).join("")}`).toContain(
       "Conversation navigation",
     );

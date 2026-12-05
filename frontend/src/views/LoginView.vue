@@ -28,7 +28,7 @@ async function login(input: LoginRequest): Promise<void> {
 
 function describeLoginError(cause: unknown): string {
   if (!(cause instanceof ApiError)) {
-    return "无法连接到 Pilot，请检查网络后重试。";
+    return "无法连接到麦芽，请检查网络后重试。";
   }
   switch (cause.code) {
     case "invalid_credentials":
@@ -45,7 +45,7 @@ function describeLoginError(cause: unknown): string {
 </script>
 
 <template>
-  <AppAuthLayout title="登录" description="使用你的 Pilot 本地账号继续。">
+  <AppAuthLayout title="欢迎回来" description="登录你的麦芽账号，继续处理日常经营与对话复盘。">
     <AppLoginForm :loading="session.loading" :error="error" @submit="login" />
     <template #footer>
       还没有账号？<RouterLink :to="{ name: 'register', query: route.query }">

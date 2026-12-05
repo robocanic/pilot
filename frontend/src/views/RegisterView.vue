@@ -28,7 +28,7 @@ async function register(input: RegisterRequest): Promise<void> {
 
 function describeRegistrationError(cause: unknown): string {
   if (!(cause instanceof ApiError)) {
-    return "无法连接到 Pilot，请检查网络后重试。";
+    return "无法连接到麦芽，请检查网络后重试。";
   }
   switch (cause.code) {
     case "email_unavailable":
@@ -45,7 +45,7 @@ function describeRegistrationError(cause: unknown): string {
 </script>
 
 <template>
-  <AppAuthLayout title="创建账号" description="创建一个仅用于此 Pilot 实例的本地账号。">
+  <AppAuthLayout title="创建账号" description="创建你的麦芽账号，开启极简电商 AI 经营助手。">
     <AppRegisterForm :loading="session.loading" :error="error" @submit="register" />
     <template #footer>
       已有账号？<RouterLink :to="{ name: 'login', query: route.query }">

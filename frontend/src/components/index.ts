@@ -1,5 +1,6 @@
-export { default as AppChatComposer } from "./AppChatComposer.vue";
 export { default as AppAgentLoop } from "./AppAgentLoop.vue";
+export { default as AppBrandMark } from "./AppBrandMark.vue";
+export { default as AppChatComposer } from "./AppChatComposer.vue";
 export { default as AppConversationItem } from "./AppConversationItem.vue";
 export { default as AppConversationSidebar } from "./AppConversationSidebar.vue";
 export { default as AppMarkdown } from "./AppMarkdown.vue";

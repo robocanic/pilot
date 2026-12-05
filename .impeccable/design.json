@@ -1,0 +1,226 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-05T01:50:00Z",
+  "title": "Design System: Pilot",
+  "extensions": {
+    "colorMeta": {
+      "merchant-coral": {
+        "role": "primary",
+        "displayName": "Merchant Coral（活力珊瑚橘）",
+        "canonical": "oklch(55% 0.185 33)",
+        "tonalRamp": [
+          "oklch(22% 0.08 33)",
+          "oklch(32% 0.12 33)",
+          "oklch(43% 0.16 33)",
+          "oklch(55% 0.185 33)",
+          "oklch(65% 0.175 33)",
+          "oklch(76% 0.13 33)",
+          "oklch(88% 0.065 33)",
+          "oklch(96% 0.02 33)"
+        ]
+      },
+      "canvas-light": {
+        "role": "neutral",
+        "displayName": "Pure Crisp Canvas（浅色主画布）",
+        "canonical": "oklch(100% 0 0)",
+        "tonalRamp": [
+          "oklch(14.5% 0.004 285)",
+          "oklch(24% 0.005 285)",
+          "oklch(38% 0.006 285)",
+          "oklch(54% 0.006 285)",
+          "oklch(72% 0.005 285)",
+          "oklch(88% 0.003 285)",
+          "oklch(96.5% 0.002 285)",
+          "oklch(100% 0 0)"
+        ]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Obsidian Matte Canvas（深色主画布）",
+        "canonical": "oklch(16% 0.004 285)",
+        "tonalRamp": [
+          "oklch(14% 0.004 285)",
+          "oklch(16% 0.004 285)",
+          "oklch(19% 0.005 285)",
+          "oklch(23% 0.006 285)",
+          "oklch(30% 0.006 285)",
+          "oklch(56% 0.008 285)",
+          "oklch(74% 0.006 285)",
+          "oklch(98.5% 0 0)"
+        ]
+      },
+      "status-success-light": {
+        "role": "semantic",
+        "displayName": "Commerce Growth Green（成功/增长）",
+        "canonical": "oklch(52.7% 0.154 150)",
+        "tonalRamp": [
+          "oklch(20% 0.06 150)",
+          "oklch(32% 0.10 150)",
+          "oklch(44% 0.14 150)",
+          "oklch(52.7% 0.154 150)",
+          "oklch(66% 0.15 150)",
+          "oklch(79% 0.13 150)",
+          "oklch(90% 0.06 150)",
+          "oklch(97% 0.02 150)"
+        ]
+      },
+      "status-danger-light": {
+        "role": "semantic",
+        "displayName": "Alert Crimson（错误/危险）",
+        "canonical": "oklch(50.5% 0.195 22)",
+        "tonalRamp": [
+          "oklch(20% 0.08 22)",
+          "oklch(32% 0.13 22)",
+          "oklch(42% 0.17 22)",
+          "oklch(50.5% 0.195 22)",
+          "oklch(64% 0.18 22)",
+          "oklch(76% 0.13 22)",
+          "oklch(89% 0.06 22)",
+          "oklch(97% 0.02 22)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "空状态欢迎语与登录/注册页主标题。" },
+      "headline": { "displayName": "Headline", "purpose": "AI 回复 Markdown 二级标题与分析小节标题。" },
+      "title": { "displayName": "Title", "purpose": "顶栏当前会话标题、品牌名与卡片子标题。" },
+      "body": { "displayName": "Body", "purpose": "对话消息正文与 Markdown 列表正文，740px 最佳阅读列宽。" },
+      "label": { "displayName": "Label", "purpose": "侧栏分组标题、状态胶囊、输入提示与辅助元信息。" },
+      "mono": { "displayName": "Mono", "purpose": "代码块、工具参数/返回体与快捷键标签。" }
+    },
+    "shadows": [
+      { "name": "card-subtle-light", "value": "0 1px 2px rgba(9, 9, 11, 0.03)", "purpose": "浅色模式下新建对话按钮与卡片的微弱立体支撑。" },
+      { "name": "card-subtle-dark", "value": "0 1px 2px rgba(0, 0, 0, 0.35)", "purpose": "深色模式下卡片边缘支撑。" },
+      { "name": "composer-float-light", "value": "0 2px 12px rgba(9, 9, 11, 0.04), 0 0 0 1px rgba(9, 9, 11, 0.04)", "purpose": "浅色模式下底部悬浮输入栏与登录主卡柔和浮起。" },
+      { "name": "composer-float-dark", "value": "0 8px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.05)", "purpose": "深色模式下底部悬浮输入栏与登录主卡深邃层次。" },
+      { "name": "focus-ring-light", "value": "0 0 0 3px rgba(206, 65, 31, 0.20)", "purpose": "浅色模式键盘与输入焦点外环。" },
+      { "name": "focus-ring-dark", "value": "0 0 0 3px rgba(255, 130, 98, 0.28)", "purpose": "深色模式键盘与输入焦点外环。" }
+    ],
+    "motion": [
+      { "name": "ease-standard", "value": "cubic-bezier(0.2, 0.8, 0.2, 1)", "purpose": "所有按钮、侧栏与聚焦状态的标准流畅缓动。" },
+      { "name": "duration-fast", "value": "120ms", "purpose": "侧栏项悬停、图标显隐与微状态切换。" },
+      { "name": "duration-base", "value": "160ms", "purpose": "主题切换、边框与聚焦光环过渡。" },
+      { "name": "duration-layout", "value": "180ms", "purpose": "桌面端侧边栏展开/收起网格列宽过渡。" }
+    ],
+    "breakpoints": [
+      { "name": "mobile", "value": "max-width: 767px" },
+      { "name": "desktop", "value": "min-width: 768px" },
+      { "name": "reading-max", "value": "740px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button (Branded CTA)",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "活力珊瑚橘主行动按钮，用于登录、注册等核心提交动作。",
+      "html": "<button class=\"ds-btn-primary\">登录工作区</button>",
+      "css": ".ds-btn-primary { height: 38px; padding: 0 18px; border-radius: 10px; border: 0; background: #ce411f; color: #ffffff; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 140ms cubic-bezier(0.2, 0.8, 0.2, 1); } .ds-btn-primary:hover { background: #b63618; } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(206, 65, 31, 0.22); }"
+    },
+    {
+      "name": "Send Pill Button",
+      "kind": "button",
+      "refersTo": "button-send-pill",
+      "description": "对话输入栏右下角的胶囊形品牌主色发送按钮。",
+      "html": "<button class=\"ds-btn-send\"><span>发送</span><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 13V3M3.5 7.5 8 3l4.5 4.5\"/></svg></button>",
+      "css": ".ds-btn-send { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 14px; border-radius: 999px; border: 0; background: #ce411f; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer; transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1); } .ds-btn-send:hover { background: #b63618; } .ds-btn-send:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(206, 65, 31, 0.22); }"
+    },
+    {
+      "name": "New Conversation Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "侧边栏顶部次级新建对话按钮，发丝线边框搭配品牌色加号。",
+      "html": "<button class=\"ds-btn-new\"><span class=\"ds-btn-new-left\"><span class=\"ds-btn-plus\">+</span><span>新建对话</span></span><span class=\"ds-kbd\">⌘K</span></button>",
+      "css": ".ds-btn-new { width: 228px; height: 34px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(9, 9, 11, 0.09); background: #ffffff; color: #09090b; font-size: 13px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; cursor: pointer; box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03); transition: all 140ms cubic-bezier(0.2, 0.8, 0.2, 1); } .ds-btn-new:hover { border-color: rgba(206, 65, 31, 0.28); background: #fceee9; } .ds-btn-new-left { display: inline-flex; align-items: center; gap: 7px; } .ds-btn-plus { color: #c43b1b; font-weight: 700; font-size: 15px; line-height: 1; } .ds-kbd { font-family: ui-monospace, monospace; font-size: 11px; color: #6b6b74; padding: 1px 5px; border-radius: 4px; background: #f4f4f5; }"
+    },
+    {
+      "name": "Sidebar Conversation Item",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Codex 风格紧凑侧栏会话项，激活态柔和底色配品牌色运行圆点。",
+      "html": "<div class=\"ds-nav-wrap\"><div class=\"ds-nav-item ds-nav-item--active\"><span>双11 预售转化率下滑复盘</span><span class=\"ds-live-dot\"></span></div><div class=\"ds-nav-item\"><span>秋款针织衫详情页卖点优化</span></div></div>",
+      "css": ".ds-nav-wrap { width: 232px; padding: 6px; background: #f9f9fa; border-radius: 12px; display: flex; flex-direction: column; gap: 2px; } .ds-nav-item { height: 34px; padding: 0 10px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: #52525b; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; } .ds-nav-item:hover { background: #ececef; color: #09090b; } .ds-nav-item--active { background: #e8e8ec; color: #09090b; font-weight: 500; } .ds-live-dot { width: 6px; height: 6px; border-radius: 999px; background: #ce411f; box-shadow: 0 0 0 3px rgba(206, 65, 31, 0.16); }"
+    },
+    {
+      "name": "Tool Trace Summary",
+      "kind": "custom",
+      "refersTo": "button-secondary",
+      "description": "克制单行工具调用折叠条，收纳多步检索与执行过程。",
+      "html": "<div class=\"ds-tool-trace\"><span class=\"ds-tool-icon\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M2.5 6.2 5 8.6 9.5 3.4\"/></svg></span><span>已完成 2 步工具检索</span><span class=\"ds-tool-meta\">web_fetch · 1.2s</span></div>",
+      "css": ".ds-tool-trace { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 10px; border: 1px solid rgba(9, 9, 11, 0.08); background: #ffffff; font-size: 12.5px; color: #52525b; cursor: pointer; transition: border-color 140ms ease; } .ds-tool-trace:hover { border-color: rgba(206, 65, 31, 0.28); color: #09090b; } .ds-tool-icon { width: 16px; height: 16px; border-radius: 999px; background: #fceee9; color: #c43b1b; display: grid; place-items: center; } .ds-tool-meta { font-family: ui-monospace, monospace; font-size: 11px; color: #6b6b74; padding: 1px 6px; border-radius: 4px; background: #f4f4f5; }"
+    },
+    {
+      "name": "Chat Composer Shell",
+      "kind": "input",
+      "refersTo": "composer-shell",
+      "description": "20px 圆角悬浮输入容器，聚焦时浮现珊瑚橘边框与柔和外环。",
+      "html": "<div class=\"ds-composer\"><input class=\"ds-composer-input\" value=\"\" placeholder=\"输入你的经营问题，例如：优化针织衫主图卖点…\" /><div class=\"ds-composer-foot\"><span>Enter 发送 · Shift + Enter 换行</span><button class=\"ds-composer-send\">发送 ↑</button></div></div>",
+      "css": ".ds-composer { width: 420px; background: #ffffff; border: 1px solid rgba(9, 9, 11, 0.14); border-radius: 20px; padding: 12px 12px 10px 16px; box-shadow: 0 2px 12px rgba(9, 9, 11, 0.04); transition: border-color 140ms ease, box-shadow 140ms ease; } .ds-composer:focus-within { border-color: #ce411f; box-shadow: 0 0 0 3px rgba(206, 65, 31, 0.2), 0 2px 12px rgba(9, 9, 11, 0.04); } .ds-composer-input { width: 100%; border: 0; outline: 0; font-size: 14px; color: #09090b; background: transparent; margin-bottom: 10px; } .ds-composer-foot { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #6b6b74; } .ds-composer-send { height: 30px; padding: 0 13px; border-radius: 999px; border: 0; background: #ce411f; color: #ffffff; font-size: 12.5px; font-weight: 500; cursor: pointer; }"
+    },
+    {
+      "name": "Status Pill",
+      "kind": "chip",
+      "refersTo": "button-secondary",
+      "description": "顶栏连接与对话状态胶囊，圆点加文字双通道表达。",
+      "html": "<span class=\"ds-status-pill\"><span class=\"ds-status-dot\"></span>已连接 · 就绪</span>",
+      "css": ".ds-status-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #f4f4f5; border: 1px solid rgba(9, 9, 11, 0.08); color: #52525b; font-size: 12px; font-weight: 500; } .ds-status-dot { width: 6px; height: 6px; border-radius: 999px; background: #ce411f; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Commerce Workbench",
+    "overview": "Pilot 是面向电商商家的个人 AI 经营效率助手。电商商家每天穿梭于高噪声、高饱和度的店铺后台、数据大盘与即时客服窗口之间；Pilot 的存在价值，是在喧嚣的日常经营里提供一块安静、高信噪比、打开即用的思考与对话空间。\n\n这套视觉系统以 Codex、ChatGPT 与 Linear 的工艺标准为标尺：90% 以上的界面保持极度克制的无彩中性骨架（浅色为纯净白与冷中性微灰，深色为无蓝灰浑浊感的纯正哑光黑灰），借助 1px 发丝线边框、克制的圆角层级与精准留白建立秩序，让中文长文阅读体验与零阻力输入体验成为绝对主角。\n\n在此之上，活力珊瑚橘（Merchant Coral）作为 Pilot 的专属电商主色，承担全部核心行动入口（发送按钮、登录/注册主按钮）、品牌徽章、焦点反馈与活跃运行信号——既有消费商业的温度与生命力，又彻底告别廉价促销橙与千篇一律的“AI 紫蓝渐变”。浅色与深色模式共享同一套语义 Token 映射，保证日间盯盘与夜间复盘同样温和耐看。",
+    "keyCharacteristics": [
+      "90%+ 纯净无彩中性画布，绝不堆砌装饰色块、霓虹渐变或重阴影；",
+      "主按钮强化：品牌主色活力珊瑚橘聚焦于核心行动与焦点状态，白字对比度严格满足 WCAG AA ≥ 4.5:1；",
+      "中文阅读优先的黄金阅读列（740px）、舒适行高（1.72）与等宽数字（tabular-nums）指标对齐；",
+      "工具执行轨迹（Tool Trace）默认以紧凑单行折叠条呈现，按需展开，不打断回答主线；",
+      "浅色（Light）与深色（Dark）双套完整语义 Token，直接桥接 Element Plus 与 Element-Plus-X 主题变量。"
+    ],
+    "rules": [
+      {
+        "name": "The Brand Focus Rule",
+        "body": "活力珊瑚橘只出现在高意图节点：主行动按钮（发送、登录/注册）、品牌徽章、键盘焦点环、内联链接与活跃运行点；单屏内品牌色覆盖面积不超过 10%，绝不用于大面积背景或装饰横幅。",
+        "section": "colors"
+      },
+      {
+        "name": "The Token-Only & Element Plus Bridge Rule",
+        "body": "业务组件严禁出现裸 Hex/RGB 颜色值。所有颜色必须经由 :root / [data-theme=\"dark\"] 语义 CSS 变量消费，并在 tokens.css 统一映射至 --el-color-primary、--el-bg-color、--el-border-color 与 --el-text-color-* 变量。",
+        "section": "colors"
+      },
+      {
+        "name": "The Non-Color-Only State Rule",
+        "body": "任何运行中、重连、成功或失败状态都必须同时携带明确文字、图标或结构标识，绝不仅凭圆点或文字颜色传达含义。",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Commerce Numerals Rule",
+        "body": "所有涉及成交额、转化率、客单价、环比增减、字符计数与工具耗时的数据区域必须启用 font-variant-numeric: tabular-nums，保证流式更新与多列对比时数字不跳动。",
+        "section": "typography"
+      },
+      {
+        "name": "The Calm Heading Hierarchy Rule",
+        "body": "AI 回复正文内的标题依靠字重（600）与上大下小的段间距（margin-top: 1.5em; margin-bottom: 0.5em）拉开层次，避免过度夸张的字号跳跃或彩色渐变标题。",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "除底部输入框、弹出菜单和认证卡片外，界面表面默认零投影；绝不通过重度模糊阴影或玻璃拟态（backdrop blur）制造伪层次。",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do 保持 90% 以上界面为无彩中性骨架（浅色 #ffffff/#f9f9fa，深色 #0d0d0f/#131316），让商家专注阅读和输入。",
+      "Do 仅将活力珊瑚橘（#ce411f / 深色文字 #ff8262）用于主按钮、品牌徽章、焦点环、链接与活跃指示，严守 WCAG AA ≥ 4.5:1 对比度。",
+      "Do 在所有新旧样式中统一消费语义 CSS Token，并将品牌色与中性阶桥接到 Element Plus 变量，同时支持浅色与深色模式无缝切换。",
+      "Do 对所有金额、转化率、SKU 计数与耗时指标启用 font-variant-numeric: tabular-nums。",
+      "Do 保持 AI 助手回复无框直出在主画布上，工具调用默认折叠为克制的单行轨迹条，并在 prefers-reduced-motion: reduce 下禁用全部非必要过渡动效。"
+    ],
+    "donts": [
+      "Don't 引入紫蓝霓虹渐变、发光霓虹边框、玻璃拟态厚重模糊或无意义的装饰卡片嵌套。",
+      "Don't 在业务组件中硬编码任何裸颜色值，或绕过 tokens.css 单独覆盖 Element Plus 颜色。",
+      "Don't 仅靠颜色区分运行、成功、警告或失败状态，必须配合图标或清晰中文标签。",
+      "Don't 在 AI 回复外部再包裹一层灰底大边框气泡，或在深色模式下使用偏泥泞的藏青/蓝灰底色破坏 Codex 的纯正哑光质感。",
+      "Don't 在常规流式输出中为每个 token 触发整树重绘或频繁动画闪烁。"
+    ]
+  }
+}

@@ -9,7 +9,10 @@ import "x-markdown-vue/style";
 import "@/styles/global.css";
 
 import App from "./App.vue";
+import { initTheme } from "./composables";
 import { createAppRouter } from "./router";
+
+initTheme();
 
 const app = createApp(App);
 const pinia = createPinia();
