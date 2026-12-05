@@ -1,6 +1,7 @@
 local key = KEYS[1]
-local idle_ms = tonumber(ARGV[1])
-local write_interval_ms = tonumber(ARGV[2])
+local mode = ARGV[1]
+local max_clock_skew_ms = tonumber(ARGV[2]) or 5000
+
 local values = redis.call('HGETALL', key)
 if #values == 0 then
   return {'missing'}
@@ -32,19 +33,36 @@ local absolute = tonumber(fields['absolute_expires_at_ms'])
 local time = redis.call('TIME')
 local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 local current_ttl = redis.call('PTTL', key)
-if created > last_seen or last_seen > now_ms or absolute <= created or current_ttl <= 0 then
+
+if created > last_seen or absolute <= created or current_ttl <= 0 then
   redis.call('DEL', key)
   return {'corrupt'}
 end
-if now_ms >= absolute then
+
+local effective_now = now_ms
+if last_seen > now_ms then
+  if last_seen - now_ms > max_clock_skew_ms then
+    redis.call('DEL', key)
+    return {'corrupt'}
+  end
+  effective_now = last_seen
+end
+
+if effective_now >= absolute then
   redis.call('DEL', key)
   return {'expired'}
 end
 
-local remaining = math.min(idle_ms, absolute - now_ms)
+if mode == 'passive' then
+  return {'valid', fields['user_id'], tostring(current_ttl), '0'}
+end
+
+local idle_ms = tonumber(ARGV[3])
+local write_interval_ms = tonumber(ARGV[4])
+local remaining = math.min(idle_ms, absolute - effective_now)
 local updated = '0'
-if now_ms - last_seen >= write_interval_ms then
-  redis.call('HSET', key, 'last_seen_at_ms', tostring(now_ms))
+if effective_now - last_seen >= write_interval_ms then
+  redis.call('HSET', key, 'last_seen_at_ms', tostring(effective_now))
   updated = '1'
 end
 if redis.call('PEXPIRE', key, remaining) ~= 1 then

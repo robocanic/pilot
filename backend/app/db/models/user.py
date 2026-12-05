@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from backend.app.db.base import AuditMixin, Base, UserRole, enum_values
-from sqlalchemy import BigInteger, Identity, String
+from sqlalchemy import BigInteger, Identity, Index, String, text
 from sqlalchemy.dialects.postgresql import ENUM as PostgreSQLEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,6 +12,14 @@ class User(AuditMixin, Base):
     """Tenant boundary for all Phase 1 resources."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        Index(
+            "uq_users_normal_email_ci",
+            text("lower(email)"),
+            unique=True,
+            postgresql_where=text("email IS NOT NULL AND status = 'normal'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)

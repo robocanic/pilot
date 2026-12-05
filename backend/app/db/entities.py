@@ -80,6 +80,8 @@ class TurnRecord(DatabaseModel):
     total_tokens: int | None = Field(default=None, ge=0)
     error_code: str | None = None
     error_message: str | None = None
+    lease_owner: str | None = None
+    lease_expires_at: datetime | None = None
     status: RecordStatus
     created_at: datetime
     updated_at: datetime
@@ -137,6 +139,8 @@ class CreateTurn(DatabaseModel):
     is_active: bool = True
     provider: str = Field(min_length=1, max_length=100)
     model: str = Field(min_length=1, max_length=200)
+    lease_owner: str | None = Field(default=None, min_length=1, max_length=128)
+    lease_ttl_seconds: float | None = Field(default=None, gt=0, le=600)
 
 
 class CreateUserMessage(DatabaseModel):

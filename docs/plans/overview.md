@@ -101,19 +101,21 @@ RBAC。具体数据模型、安全边界、HTTP 协议和完成定义以 Phase 1
 `web_fetch` Tool，供 Agent 以 HTTP GET 读取小型公开文本资源并验证同批 Tool 并行执行。
 Phase 1.2 不提供通用浏览器、JavaScript 执行、认证请求、任意重定向、二进制下载或绕过出站安全策略。
 
-### Phase 1 维护修复（`fix-phase1`）：Turn 模型、主 Loop 竞态修复与 Turn-First 协议重构
+### Phase 1 维护修复（`fix-phase1`）：Turn 模型、主 Loop 竞态修复、Turn-First 协议重构与前端工程治理
 
-> 状态：已完成（2026-12-05，v1.0 P01–P07 与 v2.0 F8 P08–P12、跨层总 Review 与 7 项全仓门禁全部通过）
+> 状态：已完成（2026-12-05，v1.0 P01–P07、v2.0 F8 P08–P12、v3.0 F9 P13–P16 与 v4.0 F10 后端加固全部通过）
 >
 > SPEC：[fix-phase1 SPEC](../specs/fix-phase1/SPEC.md)
 >
-> contracts：[Phase 1 contracts](../contracts/phase1/)（随 v1.0 / v2.0 完成受控修订）
+> contracts：[Phase 1 contracts](../contracts/phase1/)（随 v1.0 / v2.0 完成受控修订；v3.0 F9 为纯前端治理，不改动公共契约）
 >
 > plans：[fix-phase1 计划总览](fix-phase1/00-overview.md)
 
-在进入 Phase 2 前，针对主 Agent Loop 与前后端对话链路做两轮基线加固：
+在进入 Phase 2 前，针对主 Agent Loop、前后端对话链路与前端工程基线做三轮加固：
 - **v1.0（F0–F7 / P01–P07，已完成）**：引入无物理外键的 `Turn` 模型（拆除全库 4 个存量物理外键）、Token 采集与展示、收口主 Loop 冷启动/终态/畸形工具调用/日志/优雅退出等竞态缺陷。
 - **v2.0（F8 / P08–P12，已完成）**：彻底收口为 Turn-First 协议与前端模型——统一 `POST /api/v1/conversations` 取消空会话、`GET /turns` 倒序分页（仅带 `user_message` + `final_message`，不含 `total_usage`）+ 紧接单次批量 `GET /messages?turn_id=...`、`GET .../turns/{turn_id}/events` 按轮 SSE 与终态零全量重载、前端合并为单一 `useTurnStore`、删除 `sessionStorage` 快照、错误内联到失败轮次卡片。
+- **v3.0（F9 / P13–P16，已完成）**：纯前端工程规范与架构治理——建立统一中文错误翻译层与 5 级错误展示载体规范（Toast / 独立 `#banner` 槽 / 404 状态页 / 消除双报与静默吞错）、HTTP/SSE 封装超时/取消/领域拆分与断连鉴权探测、抽离高频复用组件并修复流式 `O(1)` `watch` 性能与表单校验拦截、收口 Store 与 Router 边界（兜底路由、参数正则、重试跳转闭环、移出连接句柄、LRU 淘汰）。
+- **v4.0（F10，已完成）**：后端全维度工程加固与多 Worker 租约——新增 `turns` 租约列/心跳与分批过期回收以支持多 Worker 滚动发布，修复 SSE 回放空洞/每 Token 鉴权放大/TTL 续期、`AgentRunner` 缺失 `aclose()` 与双终态、`web_fetch` DNS Rebinding 与同步 CA 读取、认证事务跨 Redis I/O（修订 Phase 1.1 D07/D08）、请求体无界缓冲、`REPEATABLE READ` 只读快照、资源池与超时上限及跨层代码去重。
 
 ### Phase 2：Agent 待办
 

@@ -86,6 +86,17 @@ class BaseMessagePersistence(ABC):
     ) -> TurnTerminalSummary | None:
         """Fail the loop, repair persisted dangling Tool Calls, and return terminal summary."""
 
+    async def renew_lease(
+        self,
+        context: AgentExecutionContext,
+        *,
+        lease_owner: str,
+        lease_ttl_seconds: float,
+    ) -> bool:
+        """Extend the active multi-worker Turn lease; returns False if lease was lost."""
+        del context, lease_owner, lease_ttl_seconds
+        return True
+
 
 class BaseToolRegistry(ABC):
     @abstractmethod

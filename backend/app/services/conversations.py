@@ -18,6 +18,7 @@ from backend.app.db import (
     TurnRecord,
     TurnRepository,
     UserRepository,
+    read_only_scope,
     session_scope,
 )
 from backend.app.schemas.common import (
@@ -26,7 +27,15 @@ from backend.app.schemas.common import (
     MAX_PAGE_SIZE,
     MAX_TURN_PAGE_SIZE,
 )
+from backend.app.services.errors import (
+    conversation_busy,
+    conversation_not_found,
+    current_user_unavailable,
+    turn_data_inconsistent,
+    turn_not_found,
+)
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class ConversationPage(BaseModel):
@@ -64,13 +73,13 @@ class ConversationService:
         user_id: int,
         conversation_id: int,
     ) -> ConversationWithActiveTurn:
-        async with session_scope(self._session_factory) as session:
+        async with read_only_scope(self._session_factory) as session:
             detail = await ConversationRepository(session).get_normal_with_active_turn(
                 user_id,
                 conversation_id,
             )
             if detail is None:
-                raise _conversation_not_found()
+                raise conversation_not_found()
             return detail
 
     async def list(
@@ -81,7 +90,7 @@ class ConversationService:
         limit: int = DEFAULT_PAGE_SIZE,
     ) -> ConversationPage:
         _validate_limit(limit, maximum=MAX_PAGE_SIZE)
-        async with session_scope(self._session_factory) as session:
+        async with read_only_scope(self._session_factory) as session:
             records = await ConversationRepository(session).list_normal_for_user(
                 user_id,
                 cursor=cursor,
@@ -112,7 +121,7 @@ class ConversationService:
                 title=title,
             )
             if record is None:
-                raise _conversation_not_found()
+                raise conversation_not_found()
             active_turn_id = await TurnRepository(session).get_running_turn_id(
                 user_id,
                 conversation_id,
@@ -133,21 +142,21 @@ class ConversationService:
             conversations = ConversationRepository(session)
             user = await users.lock_normal_by_id(user_id)
             if user is None:
-                raise _current_user_unavailable()
+                raise current_user_unavailable()
             conversation = await conversations.lock_normal_for_user(
                 user_id,
                 conversation_id,
             )
             if conversation is None:
-                raise _conversation_not_found()
+                raise conversation_not_found()
             if conversation.agent_status is AgentStatus.RUNNING:
-                raise _conversation_busy()
+                raise conversation_busy()
             deleted = await conversations.soft_delete_with_messages(
                 user_id,
                 conversation_id,
             )
             if deleted is None:
-                raise _conversation_busy()
+                raise conversation_busy()
 
     async def list_active_turns_page(
         self,
@@ -158,15 +167,14 @@ class ConversationService:
         limit: int = DEFAULT_TURN_PAGE_SIZE,
     ) -> TurnDetailPage:
         _validate_limit(limit, maximum=MAX_TURN_PAGE_SIZE)
-        async with session_scope(self._session_factory) as session:
+        async with read_only_scope(self._session_factory, repeatable_read=True) as session:
             conversation = await ConversationRepository(session).get_normal_for_user(
                 user_id,
                 conversation_id,
             )
             if conversation is None:
-                raise _conversation_not_found()
+                raise conversation_not_found()
             turns_repo = TurnRepository(session)
-            messages_repo = MessageRepository(session)
             raw_turns = await turns_repo.list_active_page_desc(
                 user_id,
                 conversation_id,
@@ -186,35 +194,14 @@ class ConversationService:
                     next_before_turn_no=None,
                     active_turn_id=active_turn_id,
                 )
-            message_ids: list[int] = [turn.request_message_id for turn in page_asc]
-            for turn in page_asc:
-                if turn.final_message_id is not None:
-                    message_ids.append(turn.final_message_id)
-            loaded_messages = await messages_repo.list_by_ids(
-                user_id,
-                conversation_id,
-                message_ids,
+            items = await _hydrate_turn_details(
+                session,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                turns=page_asc,
             )
-            messages_by_id = {msg.id: msg for msg in loaded_messages}
-            items: list[TurnDetailRecord] = []
-            for turn in page_asc:
-                user_message = messages_by_id.get(turn.request_message_id)
-                if user_message is None:
-                    raise _turn_data_inconsistent()
-                final_message = (
-                    messages_by_id.get(turn.final_message_id)
-                    if turn.final_message_id is not None
-                    else None
-                )
-                items.append(
-                    TurnDetailRecord(
-                        turn=turn,
-                        user_message=user_message,
-                        final_message=final_message,
-                    )
-                )
             return TurnDetailPage(
-                items=tuple(items),
+                items=items,
                 next_before_turn_no=next_before_turn_no,
                 active_turn_id=active_turn_id,
             )
@@ -226,42 +213,27 @@ class ConversationService:
         conversation_id: int,
         turn_id: int,
     ) -> TurnDetailRecord:
-        async with session_scope(self._session_factory) as session:
+        async with read_only_scope(self._session_factory, repeatable_read=True) as session:
             conversation = await ConversationRepository(session).get_normal_for_user(
                 user_id,
                 conversation_id,
             )
             if conversation is None:
-                raise _conversation_not_found()
+                raise conversation_not_found()
             turn = await TurnRepository(session).get_normal_for_user(
                 user_id,
                 conversation_id,
                 turn_id,
             )
             if turn is None:
-                raise _turn_not_found()
-            message_ids = [turn.request_message_id]
-            if turn.final_message_id is not None:
-                message_ids.append(turn.final_message_id)
-            loaded_messages = await MessageRepository(session).list_by_ids(
-                user_id,
-                conversation_id,
-                message_ids,
+                raise turn_not_found()
+            details = await _hydrate_turn_details(
+                session,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                turns=(turn,),
             )
-            messages_by_id = {msg.id: msg for msg in loaded_messages}
-            user_message = messages_by_id.get(turn.request_message_id)
-            if user_message is None:
-                raise _turn_data_inconsistent()
-            final_message = (
-                messages_by_id.get(turn.final_message_id)
-                if turn.final_message_id is not None
-                else None
-            )
-            return TurnDetailRecord(
-                turn=turn,
-                user_message=user_message,
-                final_message=final_message,
-            )
+            return details[0]
 
     async def list_step_messages_for_turns(
         self,
@@ -277,18 +249,55 @@ class ConversationService:
                 message=f"Between 1 and {MAX_TURN_PAGE_SIZE} turn IDs must be specified.",
                 http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
             )
-        async with session_scope(self._session_factory) as session:
+        async with read_only_scope(self._session_factory, repeatable_read=True) as session:
             conversation = await ConversationRepository(session).get_normal_for_user(
                 user_id,
                 conversation_id,
             )
             if conversation is None:
-                raise _conversation_not_found()
+                raise conversation_not_found()
             return await MessageRepository(session).list_step_messages_for_turns(
                 user_id,
                 conversation_id,
                 unique_turn_ids,
             )
+
+
+async def _hydrate_turn_details(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    conversation_id: int,
+    turns: Sequence[TurnRecord],
+) -> tuple[TurnDetailRecord, ...]:
+    message_ids: list[int] = [turn.request_message_id for turn in turns]
+    for turn in turns:
+        if turn.final_message_id is not None:
+            message_ids.append(turn.final_message_id)
+    loaded_messages = await MessageRepository(session).list_by_ids(
+        user_id,
+        conversation_id,
+        message_ids,
+    )
+    messages_by_id = {msg.id: msg for msg in loaded_messages}
+    items: list[TurnDetailRecord] = []
+    for turn in turns:
+        user_message = messages_by_id.get(turn.request_message_id)
+        if user_message is None:
+            raise turn_data_inconsistent()
+        final_message = (
+            messages_by_id.get(turn.final_message_id)
+            if turn.final_message_id is not None
+            else None
+        )
+        items.append(
+            TurnDetailRecord(
+                turn=turn,
+                user_message=user_message,
+                final_message=final_message,
+            )
+        )
+    return tuple(items)
 
 
 def _validate_limit(limit: int, *, maximum: int) -> None:
@@ -298,43 +307,3 @@ def _validate_limit(limit: int, *, maximum: int) -> None:
             message=f"Page size must be between 1 and {maximum}.",
             http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
         )
-
-
-def _conversation_not_found() -> AppError:
-    return AppError(
-        code="conversation_not_found",
-        message="Conversation not found.",
-        http_status=HTTPStatus.NOT_FOUND,
-    )
-
-
-def _turn_not_found() -> AppError:
-    return AppError(
-        code="turn_not_found",
-        message="Turn not found.",
-        http_status=HTTPStatus.NOT_FOUND,
-    )
-
-
-def _turn_data_inconsistent() -> AppError:
-    return AppError(
-        code="turn_data_inconsistent",
-        message="The requested turn data is inconsistent.",
-        http_status=HTTPStatus.INTERNAL_SERVER_ERROR,
-    )
-
-
-def _current_user_unavailable() -> AppError:
-    return AppError(
-        code="current_user_unavailable",
-        message="The current user is unavailable.",
-        http_status=HTTPStatus.SERVICE_UNAVAILABLE,
-    )
-
-
-def _conversation_busy() -> AppError:
-    return AppError(
-        code="conversation_agent_busy",
-        message="This conversation already has a running agent loop.",
-        http_status=HTTPStatus.CONFLICT,
-    )

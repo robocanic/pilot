@@ -17,7 +17,8 @@ pytestmark = pytest.mark.asyncio
 
 PREVIOUS_REVISION = "20260809_0002_phase15_auth"
 TURNS_REVISION = "20261205_0003_fix_phase1_turns"
-HEAD_REVISION = "20261205_0004_fix_phase1_f8_indexes"
+F8_REVISION = "20261205_0004_fix_phase1_f8_indexes"
+HEAD_REVISION = "20261205_0005_fix_phase1_f10_backend_hardening"
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -139,6 +140,7 @@ async def test_required_indexes_and_constraints_exist(database_engine: AsyncEngi
         }
         assert {
             "ix_conversations_user_status_updated_desc",
+            "ix_conversations_running_user",
             "ix_messages_user_conversation_status_sequence",
             "ix_messages_user_conversation_request_sequence",
             "ix_messages_user_conversation_turn_sequence",
@@ -153,6 +155,7 @@ async def test_required_indexes_and_constraints_exist(database_engine: AsyncEngi
             "ix_turns_user_conversation_status_turn_no_desc",
             "ix_turns_user_conversation_active_parent",
             "ix_turns_analytics_created_status_model",
+            "ix_turns_running_lease_expires",
         } <= indexes
         assert "uq_messages_conversation_tool_call" not in indexes
         assert "uq_messages_user_conversation_client_message" not in indexes
@@ -883,7 +886,7 @@ async def test_f8_indexes_migration_downgrade_and_upgrade_is_reversible(
         assert await _fk_count() == 0
 
         await database_engine.dispose()
-        await asyncio.to_thread(command.downgrade, alembic_config, "-1")
+        await asyncio.to_thread(command.downgrade, alembic_config, TURNS_REVISION)
 
         downgraded_indexes = await _fetch_index_names()
         assert "uq_messages_user_conversation_client_message" in downgraded_indexes
@@ -899,6 +902,59 @@ async def test_f8_indexes_migration_downgrade_and_upgrade_is_reversible(
         assert "ix_turns_active_conversation_turn_no_desc" in reupgraded_indexes
         assert "uq_messages_user_conversation_client_message" not in reupgraded_indexes
         assert await _fk_count() == 0
+    finally:
+        await database_engine.dispose()
+        await asyncio.to_thread(command.upgrade, alembic_config, "head")
+
+
+async def test_f10_backend_hardening_migration_reversible_and_offline_sql_works(
+    database_url: str,
+    database_engine: AsyncEngine,
+) -> None:
+    alembic_config = _alembic_config(database_url)
+    # Offline SQL generation across the full migration chain must succeed (0002 + 0005).
+    await asyncio.to_thread(command.upgrade, alembic_config, "head", True)
+
+    try:
+        await database_engine.dispose()
+        await asyncio.to_thread(command.downgrade, alembic_config, F8_REVISION)
+        async with database_engine.connect() as conn:
+            cols = {
+                str(name)
+                for name in (
+                    await conn.scalars(
+                        text(
+                            """
+                            SELECT column_name
+                            FROM information_schema.columns
+                            WHERE table_schema = current_schema() AND table_name = 'turns'
+                            """
+                        )
+                    )
+                ).all()
+            }
+            assert "lease_owner" not in cols
+            assert "lease_expires_at" not in cols
+
+        await database_engine.dispose()
+        await asyncio.to_thread(command.upgrade, alembic_config, "head")
+        async with database_engine.connect() as conn:
+            cols = {
+                str(name)
+                for name in (
+                    await conn.scalars(
+                        text(
+                            """
+                            SELECT column_name
+                            FROM information_schema.columns
+                            WHERE table_schema = current_schema() AND table_name = 'turns'
+                            """
+                        )
+                    )
+                ).all()
+            }
+            assert "lease_owner" in cols
+            assert "lease_expires_at" in cols
     finally:
         await database_engine.dispose()
         await asyncio.to_thread(command.upgrade, alembic_config, "head")

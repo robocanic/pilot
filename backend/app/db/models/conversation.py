@@ -29,6 +29,13 @@ class Conversation(AuditMixin, Base):
             "user_id",
             "status",
             text("updated_at DESC"),
+            text("id DESC"),
+        ),
+        Index(
+            "ix_conversations_running_user",
+            "user_id",
+            "id",
+            postgresql_where=text("status = 'normal' AND agent_status = 'running'"),
         ),
     )
 

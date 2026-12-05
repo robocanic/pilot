@@ -99,3 +99,18 @@
      `LoopCompletedData` 与 `LoopFailedData` 补齐 `model_calls`、`tool_calls`、`first_token_at`、
      `finished_at`（成功路径与 `complete_turn` 共用同一 UTC `finished_at`），前端收到 `[DONE]` /
      `agent.loop.failed` 原地收敛当前 `Turn`（零 HTTP 重载），删除 `useMessageStore` 与 `sessionStorage` 快照。
+- 2026-12-05 受控修订（`fix-phase1` v4.0 F10 — 后端并发、协程、数据结构与多 Worker 租约加固）：
+  1. **多 Worker Turn 租约与安全恢复**：`turns` 表新增 `lease_owner VARCHAR(128) NULL` 与
+     `lease_expires_at TIMESTAMPTZ NULL` 及部分索引 `ix_turns_running_lease_expires`。实例创建运行中
+     `Turn` 时写入本实例 `worker_id` 与初始租约过期时间；`AgentRunner` 运行期间通过受托管后台心跳协程
+     按 `agent.loop.lease_heartbeat_interval_seconds` 续约（续约失败说明租约已被回收，立即中止本轮）。
+     `LoopRecoveryService` 默认仅回收租约已过期或无租约的 `running` Turn（分批扫描且隔离单条异常），
+     并在孤儿会话修复与 `soft_delete_with_messages` 中显式确认无运行中 Turn，支持多 Worker 与零停机滚动发布。
+  2. **SSE 终态回放完整性、TTL 续期与鉴权节流**：SSE 观察到 `Turn` 进入非 `RUNNING` 终态时，先非阻塞
+     排空 `current` 之后全部剩余 Redis 条目再校验终态（失败路径带短暂有界排空窗口避免先落库后写事件误报
+     `terminal_stream_missing`）；`AgentRunner` 已写出 `agent.loop.completed` + `[DONE]` 后若
+     `complete_turn` 异常不再追加 `agent.loop.failed`；心跳复用原子 `EXPIRE` 续期活跃流并节流被动会话校验；
+     阻塞 `XREAD` 使用独立有界 Redis 连接池并设置全链路超时。
+  3. **多语句只读快照与资源/安全边界**：多语句只读查询使用 `REPEATABLE READ READ ONLY`；HTTP 不安全方法
+     先校验请求头再有界分块读取请求体；`web_fetch` 固定已校验公网 IP 建连、预构建 `SSLContext`、禁用压缩
+     解压放大；数据库与 Redis 客户端统一配置连接池上限与超时。

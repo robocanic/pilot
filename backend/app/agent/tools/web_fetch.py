@@ -1,17 +1,29 @@
-"""Allowlisted, bounded, no-auth HTTP GET Tool."""
+"""Allowlisted, bounded, no-auth HTTP GET Tool with SSRF IP pinning."""
+
+from __future__ import annotations
 
 import asyncio
 import ipaddress
 import socket
-from collections.abc import Awaitable, Callable, Sequence
+import ssl
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from typing import override
 
+import certifi
+import httpcore
 import httpx
 from backend.app.agent.models import AgentExecutionContext
 from backend.app.agent.tools.base import ToolDefinition, ToolOutput
+from backend.app.common.config import normalize_hostname
 from pydantic import BaseModel, ConfigDict, Field
 
 type HostResolver = Callable[[str, int], Awaitable[Sequence[str]]]
 type AsyncTransportFactory = Callable[[], httpx.AsyncBaseTransport]
+type SocketOption = (
+    tuple[int, int, int]
+    | tuple[int, int, bytes | bytearray]
+    | tuple[int, int, None, int]
+)
 
 _USER_AGENT = "Mera-WebFetch/1.0"
 _ACCEPT = "text/*, application/json, application/*+json, application/xml, application/*+xml"
@@ -37,6 +49,73 @@ class _WebFetchPolicyError(ValueError):
     def __init__(self, code: str) -> None:
         super().__init__(_ERROR_MESSAGES[code])
         self.code = code
+
+
+class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Connect strictly to pre-validated public IPs to prevent DNS rebinding TOCTOU."""
+
+    def __init__(self, pinned_ips: tuple[str, ...]) -> None:
+        if not pinned_ips:
+            raise ValueError("pinned_ips cannot be empty")
+        self._pinned_ips = pinned_ips
+        self._inner = httpcore.AnyIOBackend()
+
+    @override
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[SocketOption] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        del host
+        last_error: Exception | None = None
+        for pinned_ip in self._pinned_ips:
+            try:
+                return await self._inner.connect_tcp(
+                    host=pinned_ip,
+                    port=port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception as exc:
+                last_error = exc
+        assert last_error is not None
+        raise last_error
+
+    @override
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[SocketOption] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        del path, timeout, socket_options
+        raise httpcore.ConnectError("Unix sockets are disabled for web_fetch")
+
+    @override
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+class _PinnedAsyncHTTPTransport(httpx.AsyncHTTPTransport):
+    """HTTP transport backed by a pre-built SSLContext and IP-pinned network backend."""
+
+    def __init__(
+        self,
+        *,
+        ssl_context: ssl.SSLContext,
+        pinned_ips: tuple[str, ...],
+    ) -> None:
+        super().__init__(verify=ssl_context, trust_env=False)
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=ssl_context,
+            http1=True,
+            http2=False,
+            network_backend=_PinnedPublicNetworkBackend(pinned_ips),
+        )
 
 
 async def resolve_host_addresses(host: str, port: int) -> Sequence[str]:
@@ -68,9 +147,16 @@ def create_web_fetch_tool(
     if max_response_bytes <= 0:
         raise ValueError("web_fetch response limit must be positive")
     try:
-        normalized_hosts = frozenset(_normalize_host(host) for host in allowed_hosts)
+        normalized_hosts = frozenset(normalize_hostname(host) for host in allowed_hosts)
     except UnicodeError as exc:
         raise ValueError("web_fetch allowed_hosts contains an invalid host") from exc
+
+    # Build the CA trust store once at tool creation time instead of per async call.
+    ssl_context = (
+        ssl.create_default_context(cafile=certifi.where())
+        if transport_factory is None
+        else None
+    )
 
     async def execute(
         arguments: BaseModel,
@@ -79,16 +165,16 @@ def create_web_fetch_tool(
         del context
         parsed = WebFetchArguments.model_validate(arguments)
         try:
-            async with asyncio.timeout(request_timeout_seconds):
-                return await _fetch(
-                    parsed.url,
-                    allowed_hosts=normalized_hosts,
-                    allow_all_public_hosts=allow_all_public_hosts,
-                    max_response_bytes=max_response_bytes,
-                    host_resolver=host_resolver,
-                    transport_factory=transport_factory,
-                    request_timeout_seconds=request_timeout_seconds,
-                )
+            return await _fetch(
+                parsed.url,
+                allowed_hosts=normalized_hosts,
+                allow_all_public_hosts=allow_all_public_hosts,
+                max_response_bytes=max_response_bytes,
+                host_resolver=host_resolver,
+                transport_factory=transport_factory,
+                ssl_context=ssl_context,
+                request_timeout_seconds=request_timeout_seconds,
+            )
         except _WebFetchPolicyError as exc:
             return _policy_failure(exc.code)
         except httpx.TimeoutException as exc:
@@ -117,6 +203,7 @@ async def _fetch(
     max_response_bytes: int,
     host_resolver: HostResolver,
     transport_factory: AsyncTransportFactory | None,
+    ssl_context: ssl.SSLContext | None,
     request_timeout_seconds: float,
 ) -> ToolOutput:
     url, host, port = _parse_target(
@@ -128,13 +215,24 @@ async def _fetch(
     if not addresses or any(not address.is_global for address in addresses):
         raise _WebFetchPolicyError("target_not_public")
 
-    transport = transport_factory() if transport_factory is not None else None
+    if transport_factory is not None:
+        transport = transport_factory()
+    else:
+        assert ssl_context is not None
+        transport = _PinnedAsyncHTTPTransport(
+            ssl_context=ssl_context,
+            pinned_ips=tuple(str(address) for address in addresses),
+        )
     async with httpx.AsyncClient(
         transport=transport,
         timeout=httpx.Timeout(request_timeout_seconds),
         follow_redirects=False,
         trust_env=False,
-        headers={"User-Agent": _USER_AGENT, "Accept": _ACCEPT},
+        headers={
+            "User-Agent": _USER_AGENT,
+            "Accept": _ACCEPT,
+            "Accept-Encoding": "identity",
+        },
     ) as client:
         async with client.stream("GET", url) as response:
             if 300 <= response.status_code < 400:
@@ -158,7 +256,7 @@ async def _fetch(
                     "url": str(url),
                     "status_code": response.status_code,
                     "media_type": media_type,
-                    "content": _decode_body(bytes(body), response.encoding),
+                    "content": _decode_body(body, response.encoding),
                 }
             )
 
@@ -179,7 +277,7 @@ def _parse_target(
         raise _WebFetchPolicyError("invalid_url")
 
     try:
-        host = _normalize_host(url.host)
+        host = normalize_hostname(url.host)
     except UnicodeError as exc:
         raise _WebFetchPolicyError("invalid_url") from exc
     if not allow_all_public_hosts and host not in allowed_hosts:
@@ -188,10 +286,6 @@ def _parse_target(
     if url.port not in {None, expected_port}:
         raise _WebFetchPolicyError("target_not_allowed")
     return url, host, expected_port
-
-
-def _normalize_host(host: str) -> str:
-    return host.rstrip(".").casefold().encode("idna").decode("ascii")
 
 
 async def _resolve_target(
@@ -239,7 +333,7 @@ def _declared_too_large(response: httpx.Response, max_response_bytes: int) -> bo
         return False
 
 
-def _decode_body(body: bytes, encoding: str | None) -> str:
+def _decode_body(body: bytearray, encoding: str | None) -> str:
     selected = encoding or "utf-8"
     try:
         return body.decode(selected, errors="replace")

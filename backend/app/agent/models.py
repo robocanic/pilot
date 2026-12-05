@@ -176,16 +176,15 @@ class InternalToolStarted(FrozenModel):
 
 class InternalToolCompleted(FrozenModel):
     type: Literal["tool.completed"] = "tool.completed"
-    invocation: ToolInvocation
-    result: ToolExecutionResult
-    message: PersistedMessage
+    tool_call_id: str = Field(min_length=1)
+    message_id: int = Field(gt=0)
 
 
 class InternalToolFailed(FrozenModel):
     type: Literal["tool.failed"] = "tool.failed"
-    invocation: ToolInvocation
-    result: ToolExecutionResult
-    message: PersistedMessage
+    tool_call_id: str = Field(min_length=1)
+    message_id: int = Field(gt=0)
+    error_code: str = Field(min_length=1)
 
 
 InternalAgentEventValue = Annotated[

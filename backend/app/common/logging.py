@@ -1,12 +1,17 @@
-"""YAML-driven process logging with colored console and queued file output."""
+"""YAML-driven logging configuration with bounded non-blocking queue output."""
+
+from __future__ import annotations
 
 import logging
+import queue
+import threading
+from dataclasses import dataclass
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
-from queue import SimpleQueue
 
 from backend.app.common.config import LoggingSettings, LogOutput
 
-_ANSI_COLORS: dict[str, str] = {
+_ANSI_RESET = "\033[0m"
+_ANSI_COLORS = {
     "black": "\033[30m",
     "red": "\033[31m",
     "green": "\033[32m",
@@ -24,16 +29,13 @@ _ANSI_COLORS: dict[str, str] = {
     "bright_cyan": "\033[96m",
     "bright_white": "\033[97m",
 }
-_ANSI_RESET = "\033[0m"
-_UVICORN_LOGGER_NAMES: tuple[str, ...] = (
-    "uvicorn",
-    "uvicorn.error",
-    "uvicorn.access",
-)
+_UVICORN_LOGGER_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access")
+_MAX_LOG_QUEUE_SIZE = 10_000
+_LOGGING_LOCK = threading.Lock()
 
 
 class ColoredFormatter(logging.Formatter):
-    """Apply a configured ANSI color to the complete console log line."""
+    """Apply configured ANSI colors to console log records."""
 
     def __init__(
         self,
@@ -46,25 +48,39 @@ class ColoredFormatter(logging.Formatter):
         self._colors = colors
 
     def format(self, record: logging.LogRecord) -> str:
-        """Format one record and color it when its level has a mapping."""
-        message = super().format(record)
+        rendered = super().format(record)
         color = self._colors.get(record.levelname)
-        if color is None:
-            return message
-        return f"{color}{message}{_ANSI_RESET}"
+        if not color:
+            return rendered
+        return f"{color}{rendered}{_ANSI_RESET}"
 
 
-def configure_logging(settings: LoggingSettings) -> QueueListener | None:
-    """Replace root handlers from validated YAML logging settings."""
-    root_logger = logging.getLogger()
-    root_logger.handlers.clear()
-    root_logger.setLevel(settings.level.value)
+class _BoundedQueueHandler(QueueHandler):
+    """QueueHandler that drops records instead of blocking or growing without bound."""
 
-    for logger_name in _UVICORN_LOGGER_NAMES:
-        logger = logging.getLogger(logger_name)
-        logger.handlers.clear()
-        logger.setLevel(settings.level.value)
-        logger.propagate = True
+    def __init__(self, log_queue: queue.Queue[logging.LogRecord]) -> None:
+        super().__init__(log_queue)
+        self._bounded_queue = log_queue
+        self.dropped_count = 0
+
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self._bounded_queue.put_nowait(record)
+        except queue.Full:
+            self.dropped_count += 1
+
+
+@dataclass(frozen=True, slots=True)
+class LoggingRuntime:
+    """Handle owning the queued log listener and root QueueHandler for clean shutdown."""
+
+    listener: QueueListener
+    queue_handler: QueueHandler
+
+
+def configure_logging(settings: LoggingSettings) -> LoggingRuntime | None:
+    """Replace root handlers atomically from validated YAML logging settings."""
+    destinations: list[logging.Handler] = []
 
     if LogOutput.CONSOLE in settings.outputs:
         console_handler = logging.StreamHandler()
@@ -79,36 +95,66 @@ def configure_logging(settings: LoggingSettings) -> QueueListener | None:
                 },
             )
         )
-        root_logger.addHandler(console_handler)
+        destinations.append(console_handler)
 
-    if LogOutput.FILE not in settings.outputs:
+    if LogOutput.FILE in settings.outputs:
+        file_settings = settings.file
+        if file_settings is None:
+            raise RuntimeError("validated file logging settings are missing")
+        file_settings.path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            file_settings.path,
+            maxBytes=file_settings.max_bytes,
+            backupCount=file_settings.backup_count,
+            encoding="utf-8",
+            delay=True,
+        )
+        file_handler.setLevel(settings.level.value)
+        file_handler.setFormatter(logging.Formatter(settings.format, settings.date_format))
+        destinations.append(file_handler)
+
+    if not destinations:
         return None
 
-    file_settings = settings.file
-    if file_settings is None:
-        raise RuntimeError("validated file logging settings are missing")
+    log_queue: queue.Queue[logging.LogRecord] = queue.Queue(maxsize=_MAX_LOG_QUEUE_SIZE)
+    queue_handler = _BoundedQueueHandler(log_queue)
+    queue_handler.setLevel(settings.level.value)
+    listener = QueueListener(log_queue, *destinations, respect_handler_level=True)
 
-    file_settings.path.parent.mkdir(parents=True, exist_ok=True)
-    file_handler = RotatingFileHandler(
-        file_settings.path,
-        maxBytes=file_settings.max_bytes,
-        backupCount=file_settings.backup_count,
-        encoding="utf-8",
-        delay=True,
-    )
-    file_handler.setLevel(settings.level.value)
-    file_handler.setFormatter(logging.Formatter(settings.format, settings.date_format))
+    with _LOGGING_LOCK:
+        root_logger = logging.getLogger()
+        previous_handlers = tuple(root_logger.handlers)
+        listener.start()
+        root_logger.setLevel(settings.level.value)
+        root_logger.addHandler(queue_handler)
+        for previous in previous_handlers:
+            root_logger.removeHandler(previous)
+            if isinstance(previous, QueueHandler):
+                previous.close()
 
-    log_queue: SimpleQueue[logging.LogRecord] = SimpleQueue()
-    root_logger.addHandler(QueueHandler(log_queue))
-    listener = QueueListener(log_queue, file_handler, respect_handler_level=True)
-    listener.start()
-    return listener
+        for logger_name in _UVICORN_LOGGER_NAMES:
+            logger = logging.getLogger(logger_name)
+            logger.handlers.clear()
+            logger.setLevel(settings.level.value)
+            logger.propagate = True
+
+    return LoggingRuntime(listener=listener, queue_handler=queue_handler)
 
 
-def shutdown_logging(listener: QueueListener | None) -> None:
-    """Flush and close the optional queued file destination."""
-    if listener is not None:
-        listener.stop()
-        for handler in listener.handlers:
+def shutdown_logging(runtime: LoggingRuntime | QueueListener | None) -> None:
+    """Detach the QueueHandler, flush pending records, and close destinations."""
+    if runtime is None:
+        return
+    if isinstance(runtime, QueueListener):
+        runtime.stop()
+        for handler in runtime.handlers:
             handler.close()
+        return
+
+    with _LOGGING_LOCK:
+        root_logger = logging.getLogger()
+        root_logger.removeHandler(runtime.queue_handler)
+        runtime.queue_handler.close()
+    runtime.listener.stop()
+    for handler in runtime.listener.handlers:
+        handler.close()

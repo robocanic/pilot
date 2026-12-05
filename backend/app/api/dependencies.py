@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
-from typing import cast, override
+from typing import Annotated, cast, override
 from uuid import uuid4
 
 from backend.app.agent import (
@@ -17,21 +17,23 @@ from backend.app.agent import (
     BaseConversationStreamAccess,
     TurnStreamState,
 )
+from backend.app.api.errors import auth_service_unavailable
 from backend.app.api.security import (
+    get_settings,
     mark_clear_session_cookie,
     read_session_token,
     verify_csrf_header,
 )
 from backend.app.auth import BaseTokenCodec
 from backend.app.auth.models import AuthServiceUnavailable, SessionTokenInvalid
-from backend.app.common.config import Settings
 from backend.app.common.errors import AppError
 from backend.app.db import (
     AsyncSessionFactory,
     TurnRepository,
     UserRecord,
-    session_scope,
+    read_only_scope,
 )
+from backend.app.schemas.common import EntityId
 from backend.app.services.authentication import (
     AuthenticatedSession,
     AuthenticationRequired,
@@ -40,11 +42,18 @@ from backend.app.services.authentication import (
 from backend.app.services.conversations import ConversationService
 from backend.app.services.message_submission import MessageSubmissionService
 from backend.app.services.streaming import RedisAgentEventSink
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Path, Request
 from redis.asyncio import Redis
 
-CurrentUserIdDependency = Callable[[Request], Awaitable[int]]
-CurrentSessionDependency = Callable[[Request], Awaitable[AuthenticatedSession | int]]
+CurrentSessionDependency = Callable[[Request], Awaitable[AuthenticatedSession]]
+ConversationIdPath = Annotated[
+    EntityId,
+    Path(pattern=r"^[1-9][0-9]*$", max_length=19),
+]
+TurnIdPath = Annotated[
+    EntityId,
+    Path(pattern=r"^[1-9][0-9]*$", max_length=19),
+]
 
 
 class BaseCurrentUserProvider(ABC):
@@ -83,11 +92,7 @@ class SessionCurrentUserProvider(BaseCurrentUserProvider):
                 http_status=HTTPStatus.UNAUTHORIZED,
             ) from error
         except AuthServiceUnavailable as error:
-            raise AppError(
-                code="auth_service_unavailable",
-                message="Authentication is temporarily unavailable.",
-                http_status=HTTPStatus.SERVICE_UNAVAILABLE,
-            ) from error
+            raise auth_service_unavailable() from error
         request.state.authenticated_session = authenticated
         return authenticated
 
@@ -122,11 +127,6 @@ async def get_current_user(request: Request) -> UserRecord:
     return (await get_authenticated_session(request)).user
 
 
-async def get_current_user_id(request: Request) -> int:
-    """Reuse the configured identity boundary for SSE authorization."""
-    return (await get_current_user(request)).id
-
-
 async def require_authenticated_write(request: Request) -> None:
     authenticated = await get_authenticated_session(request)
     codec = cast(BaseTokenCodec, request.app.state.auth_token_codec)
@@ -153,7 +153,8 @@ def get_conversation_service(request: Request) -> ConversationService:
 def get_message_submission_service(request: Request) -> MessageSubmissionService:
     factory = cast(AsyncSessionFactory, request.app.state.session_factory)
     launcher = cast(BaseAgentLoopLauncher, request.app.state.agent_loop_launcher)
-    settings = cast(Settings, request.app.state.settings)
+    settings = get_settings(request)
+    worker_id = getattr(request.app.state, "worker_id", None)
     return MessageSubmissionService(
         factory,
         launcher,
@@ -161,6 +162,12 @@ def get_message_submission_service(request: Request) -> MessageSubmissionService
         max_message_length=settings.agent.messages.max_message_length,
         provider_name=settings.llm.provider.value,
         model_name=settings.llm.model,
+        lease_owner=worker_id if isinstance(worker_id, str) else None,
+        lease_ttl_seconds=(
+            settings.agent.loop.lease_ttl_seconds
+            if isinstance(worker_id, str)
+            else None
+        ),
     )
 
 
@@ -185,7 +192,7 @@ class RepositoryConversationStreamAccess(BaseConversationStreamAccess):
         conversation_id: int,
         turn_id: int,
     ) -> TurnStreamState | None:
-        async with session_scope(self._session_factory) as session:
+        async with read_only_scope(self._session_factory) as session:
             return await TurnRepository(session).get_turn_stream_state(
                 user_id,
                 conversation_id,

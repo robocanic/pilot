@@ -1,8 +1,14 @@
 """FastAPI application assembly with no import-time external I/O."""
 
+import asyncio
+import contextlib
+import logging
+import os
+import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import cast
+from uuid import uuid4
 
 from backend.app.agent import (
     BaseChatModelAdapter,
@@ -50,6 +56,11 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 _PHASE1_SYSTEM_PROMPT = "You are a helpful assistant."
+_LOGGER = logging.getLogger(__name__)
+
+
+def _generate_worker_id() -> str:
+    return f"{socket.gethostname()[:64]}-{os.getpid()}-{uuid4().hex[:12]}"
 
 
 class AgentRuntimeComponents:
@@ -79,33 +90,82 @@ class _ApplicationResources:
         *,
         engine: AsyncEngine,
         redis: Redis,
+        sse_redis: Redis,
         task_registry: TaskRegistry,
         recovery: LoopRecoveryService,
         password_hasher: BasePasswordHasher,
+        lease_recovery_interval_seconds: float,
     ) -> None:
         self.engine = engine
         self.redis = redis
+        self.sse_redis = sse_redis
         self.task_registry = task_registry
         self.recovery = recovery
         self.password_hasher = password_hasher
+        self.lease_recovery_interval_seconds = lease_recovery_interval_seconds
+
+
+async def _periodic_lease_recovery(
+    recovery: LoopRecoveryService,
+    *,
+    interval_seconds: float,
+) -> None:
+    """Periodically reap expired running Turn leases for multi-worker deployments."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await recovery.recover_all_users()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _LOGGER.warning(
+                "Periodic lease recovery pass failed (exception_type=%s)",
+                type(exc).__name__,
+            )
 
 
 @asynccontextmanager
 async def application_lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Repair stale loops before readiness and close resources in dependency order."""
+    """Repair expired leases before readiness and close every resource safely on shutdown."""
     resources = cast(_ApplicationResources, app.state.resources)
+    recovery_task: asyncio.Task[None] | None = None
     try:
         app.state.ready = False
         await resources.recovery.recover_all_users()
+        recovery_task = asyncio.create_task(
+            _periodic_lease_recovery(
+                resources.recovery,
+                interval_seconds=resources.lease_recovery_interval_seconds,
+            ),
+            name="loop-lease-recovery",
+        )
         app.state.ready = True
         yield
     finally:
         app.state.ready = False
-        await resources.task_registry.shutdown()
-        await resources.password_hasher.aclose()
-        await resources.redis.aclose()
-        await resources.engine.dispose()
-        shutdown_logging(app.state.logging_listener)
+        if recovery_task is not None:
+            recovery_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await recovery_task
+        for name, closer in (
+            ("task_registry", resources.task_registry.shutdown),
+            ("password_hasher", resources.password_hasher.aclose),
+            ("sse_redis", resources.sse_redis.aclose),
+            ("redis", resources.redis.aclose),
+            ("engine", resources.engine.dispose),
+        ):
+            try:
+                await closer()
+            except Exception as exc:
+                _LOGGER.error(
+                    "Application shutdown step failed (resource=%s, exception_type=%s)",
+                    name,
+                    type(exc).__name__,
+                )
+        try:
+            shutdown_logging(app.state.logging_listener)
+        except Exception:
+            pass
 
 
 def create_app(
@@ -118,7 +178,21 @@ def create_app(
     logging_listener = configure_logging(resolved_settings.logging)
     engine = create_engine(resolved_settings.database)
     session_factory = create_session_factory(engine)
-    redis = Redis.from_url(str(resolved_settings.redis.url), decode_responses=True)
+    redis = Redis.from_url(
+        str(resolved_settings.redis.url),
+        decode_responses=True,
+        max_connections=resolved_settings.redis.max_connections,
+        socket_connect_timeout=resolved_settings.redis.socket_connect_timeout_seconds,
+        socket_timeout=resolved_settings.redis.socket_timeout_seconds,
+    )
+    sse_redis = Redis.from_url(
+        str(resolved_settings.redis.url),
+        decode_responses=True,
+        max_connections=resolved_settings.redis.sse_max_connections,
+        socket_connect_timeout=resolved_settings.redis.socket_connect_timeout_seconds,
+        socket_timeout=None,
+    )
+    worker_id = _generate_worker_id()
     token_codec = HmacTokenCodec(resolved_settings.auth)
     password_hasher = BoundedArgon2PasswordHasher(
         resolved_settings.auth,
@@ -157,6 +231,11 @@ def create_app(
         context_message_limit=resolved_settings.agent.messages.context_message_limit,
         max_model_calls=resolved_settings.agent.loop.max_model_calls_per_loop,
         max_tool_calls=resolved_settings.agent.loop.max_tool_calls_per_loop,
+        lease_owner=worker_id,
+        lease_ttl_seconds=resolved_settings.agent.loop.lease_ttl_seconds,
+        lease_heartbeat_interval_seconds=(
+            resolved_settings.agent.loop.lease_heartbeat_interval_seconds
+        ),
     )
     task_registry = TaskRegistry(runner)
     recovery = LoopRecoveryService(session_factory, persistence)
@@ -172,12 +251,17 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.logging_listener = logging_listener
     app.state.ready = False
+    app.state.worker_id = worker_id
     app.state.resources = _ApplicationResources(
         engine=engine,
         redis=redis,
+        sse_redis=sse_redis,
         task_registry=task_registry,
         recovery=recovery,
         password_hasher=password_hasher,
+        lease_recovery_interval_seconds=(
+            resolved_settings.agent.loop.lease_recovery_interval_seconds
+        ),
     )
     configure_http_api(
         app,
@@ -188,7 +272,7 @@ def create_app(
         token_codec=token_codec,
     )
     streaming_service = ConversationStreamingService(
-        redis,
+        sse_redis,
         RepositoryConversationStreamAccess(session_factory),
         heartbeat_seconds=resolved_settings.events.sse.heartbeat_seconds,
         event_ttl_seconds=resolved_settings.events.redis_stream.ttl_seconds,

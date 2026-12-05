@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
+from backend.app.schemas.primitives import (
+    ApiModel,
+    EntityId,
+    SequenceNumber,
+    UtcDatetime,
+)
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
-    PlainSerializer,
     RootModel,
     model_validator,
 )
@@ -18,22 +20,11 @@ from pydantic import (
 if TYPE_CHECKING:
     from backend.app.agent.models import TurnUsage
 
-
-def _serialize_sse_utc_datetime(value: datetime) -> str:
-    normalized = value.astimezone(UTC)
-    return normalized.isoformat().replace("+00:00", "Z")
+SseUtcDatetime = UtcDatetime
 
 
-SseUtcDatetime = Annotated[
-    datetime,
-    PlainSerializer(_serialize_sse_utc_datetime, return_type=str),
-]
-
-
-class FrozenSchema(BaseModel):
+class FrozenSchema(ApiModel):
     """Immutable schema with strict unknown-field rejection."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class ChatCompletionObject(StrEnum):
@@ -107,12 +98,12 @@ class LoopStartedData(FrozenSchema):
 
 
 class PublicToolCallFunction(FrozenSchema):
-    name: str
+    name: str = Field(min_length=1)
     arguments: str
 
 
 class PublicToolCall(FrozenSchema):
-    id: str
+    id: str = Field(min_length=1)
     type: Literal["function"] = "function"
     function: PublicToolCallFunction
 
@@ -132,9 +123,9 @@ class TurnUsageResponse(FrozenSchema):
 
 
 class PublicMessage(FrozenSchema):
-    id: str = Field(pattern=r"^[1-9][0-9]*$")
-    turn_id: str = Field(pattern=r"^[1-9][0-9]*$")
-    sequence_no: str = Field(pattern=r"^[1-9][0-9]*$")
+    id: EntityId
+    turn_id: EntityId
+    sequence_no: SequenceNumber
     role: Literal["assistant", "tool"]
     content: str | None
     tool_calls: tuple[PublicToolCall, ...] | None = None
@@ -184,7 +175,7 @@ class ToolStartedData(FrozenSchema):
 
 class ToolCompletedData(FrozenSchema):
     tool_call_id: str
-    message_id: str
+    message_id: EntityId
 
 
 class ToolFailedData(ToolCompletedData):
@@ -193,7 +184,7 @@ class ToolFailedData(ToolCompletedData):
 
 
 class LoopCompletedData(FrozenSchema):
-    final_message_id: str = Field(pattern=r"^[1-9][0-9]*$")
+    final_message_id: EntityId
     usage: TurnUsageResponse | None = None
     model_calls: int = Field(ge=0)
     tool_calls: int = Field(ge=0)
@@ -230,8 +221,8 @@ AgentEventData = Annotated[
 
 class AgentEventEnvelope(FrozenSchema):
     schema_version: Literal[1] = 1
-    conversation_id: str = Field(pattern=r"^[1-9][0-9]*$")
-    turn_id: str = Field(pattern=r"^[1-9][0-9]*$")
+    conversation_id: EntityId
+    turn_id: EntityId
     type: AgentEventType
     created_at: SseUtcDatetime
     data: AgentEventData

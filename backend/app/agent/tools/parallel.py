@@ -1,4 +1,4 @@
-"""Parallel Tool execution with deterministic result commit ordering."""
+"""Application-level parallel Tool execution with ordered result commits."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
@@ -19,45 +19,49 @@ type ToolResultCommitter = Callable[
 
 
 class ParallelToolBatch:
-    """Run handlers concurrently and commit their results by Tool Call index."""
+    """Run one assistant message's Tool Calls concurrently and commit by index."""
 
     def __init__(self, invocations: Sequence[ToolInvocation]) -> None:
-        ordered = tuple(sorted(invocations, key=lambda invocation: invocation.index))
-        if not ordered:
+        if not invocations:
             raise ToolBatchRegistrationError(
                 ToolBatchErrorCode.INVALID_BATCH,
                 "Tool Call batch cannot be empty.",
             )
-        indexes = tuple(invocation.index for invocation in ordered)
-        if indexes != tuple(range(len(ordered))):
-            raise ToolBatchRegistrationError(
-                ToolBatchErrorCode.INVALID_BATCH,
-                "Tool Call indexes must be unique and contiguous from zero.",
-            )
-        tool_call_ids = tuple(invocation.tool_call_id for invocation in ordered)
-        if len(set(tool_call_ids)) != len(tool_call_ids):
-            raise ToolBatchRegistrationError(
-                ToolBatchErrorCode.DUPLICATE_CALL,
-                "Tool Call IDs must be unique within a batch.",
-            )
-        contexts = {invocation.context for invocation in ordered}
-        if len(contexts) != 1:
-            raise ToolBatchRegistrationError(
-                ToolBatchErrorCode.INVALID_BATCH,
-                "Tool Calls in a batch must share one execution context.",
-            )
+        ordered = tuple(invocations)
+        expected_context = ordered[0].context
+        positions: dict[str, int] = {}
+        by_id: dict[str, ToolInvocation] = {}
+        for expected_index, invocation in enumerate(ordered):
+            if invocation.context != expected_context:
+                raise ToolBatchRegistrationError(
+                    ToolBatchErrorCode.INVALID_BATCH,
+                    "Tool Call batch must belong to one Agent execution context.",
+                )
+            if invocation.index != expected_index:
+                raise ToolBatchRegistrationError(
+                    ToolBatchErrorCode.INVALID_BATCH,
+                    "Tool Call batch indexes must be contiguous from 0.",
+                )
+            if invocation.tool_call_id in positions:
+                raise ToolBatchRegistrationError(
+                    ToolBatchErrorCode.DUPLICATE_CALL,
+                    "Tool Call batch contains duplicate tool_call_id values.",
+                )
+            positions[invocation.tool_call_id] = expected_index
+            by_id[invocation.tool_call_id] = invocation
 
-        self._positions = {
-            invocation.tool_call_id: position
-            for position, invocation in enumerate(ordered)
-        }
-        self._invocations = {
-            invocation.tool_call_id: invocation for invocation in ordered
-        }
-        self._condition = asyncio.Condition()
-        self._next_commit_position = 0
+        self._positions = positions
+        self._invocations = by_id
         self._entered: set[str] = set()
+        self._next_commit_position = 0
         self._aborted = False
+        self._slot_events = tuple(asyncio.Event() for _ in ordered)
+        self._slot_events[0].set()
+
+    @property
+    def is_aborted(self) -> bool:
+        """Return whether this batch has been permanently aborted."""
+        return self._aborted
 
     async def execute(
         self,
@@ -69,11 +73,11 @@ class ParallelToolBatch:
     ) -> ToolExecutionResult:
         """Execute immediately, then wait to commit the result by array index."""
         try:
-            await self._enter(invocation)
+            self._enter(invocation)
         except (ToolBatchRegistrationError, ToolBatchAbortedError):
             raise
         except asyncio.CancelledError:
-            await self.abort()
+            self.abort()
             raise
 
         try:
@@ -81,79 +85,73 @@ class ParallelToolBatch:
             result = await executor.execute(invocation)
             await self._wait_for_commit(invocation)
             await commit_result(invocation, result)
-            await self._finish_commit(invocation)
+            self._finish_commit(invocation)
         except ToolBatchAbortedError:
             raise
         except asyncio.CancelledError:
-            await self.abort()
+            self.abort()
             raise
         except Exception:
-            await self.abort()
+            self.abort()
             raise
         return result
 
-    async def abort(self) -> None:
-        """Wake all commit waiters and permanently fail this batch."""
-        async with self._condition:
-            self._aborted = True
-            self._condition.notify_all()
+    def abort(self) -> None:
+        """Synchronously wake all commit waiters and permanently fail this batch."""
+        self._aborted = True
+        for event in self._slot_events:
+            event.set()
 
-    async def _enter(self, invocation: ToolInvocation) -> None:
+    def _enter(self, invocation: ToolInvocation) -> None:
         position = self._positions.get(invocation.tool_call_id)
         expected = self._invocations.get(invocation.tool_call_id)
-
-        async with self._condition:
-            if (
-                position is None
-                or position != invocation.index
-                or expected != invocation
-            ):
-                self._aborted = True
-                self._condition.notify_all()
-                raise ToolBatchRegistrationError(
-                    ToolBatchErrorCode.INVALID_BATCH,
-                    "Invocation does not belong to this Tool Call batch.",
-                )
-            if invocation.tool_call_id in self._entered:
-                raise ToolBatchRegistrationError(
-                    ToolBatchErrorCode.DUPLICATE_CALL,
-                    "Tool Call has already entered this batch.",
-                )
-            if self._aborted:
-                raise ToolBatchAbortedError(
-                    ToolBatchErrorCode.ABORTED,
-                    "Tool Call batch was aborted.",
-                )
-            self._entered.add(invocation.tool_call_id)
+        if (
+            position is None
+            or position != invocation.index
+            or expected != invocation
+        ):
+            self.abort()
+            raise ToolBatchRegistrationError(
+                ToolBatchErrorCode.INVALID_BATCH,
+                "Invocation does not belong to this Tool Call batch.",
+            )
+        if invocation.tool_call_id in self._entered:
+            raise ToolBatchRegistrationError(
+                ToolBatchErrorCode.DUPLICATE_CALL,
+                "Tool Call has already entered this batch.",
+            )
+        if self._aborted:
+            raise ToolBatchAbortedError(
+                ToolBatchErrorCode.ABORTED,
+                "Tool Call batch was aborted.",
+            )
+        self._entered.add(invocation.tool_call_id)
 
     async def _wait_for_commit(self, invocation: ToolInvocation) -> None:
         position = self._positions[invocation.tool_call_id]
-        async with self._condition:
-            while position != self._next_commit_position and not self._aborted:
-                await self._condition.wait()
-            if self._aborted:
-                raise ToolBatchAbortedError(
-                    ToolBatchErrorCode.ABORTED,
-                    "Tool Call batch was aborted.",
-                )
+        await self._slot_events[position].wait()
+        if self._aborted:
+            raise ToolBatchAbortedError(
+                ToolBatchErrorCode.ABORTED,
+                "Tool Call batch was aborted.",
+            )
 
-    async def _finish_commit(self, invocation: ToolInvocation) -> None:
-        async with self._condition:
-            if self._aborted:
-                raise ToolBatchAbortedError(
-                    ToolBatchErrorCode.ABORTED,
-                    "Tool Call batch was aborted.",
-                )
-            position = self._positions[invocation.tool_call_id]
-            if position != self._next_commit_position:
-                self._aborted = True
-                self._condition.notify_all()
-                raise ToolBatchAbortedError(
-                    ToolBatchErrorCode.ABORTED,
-                    "Tool Call batch committed out of order.",
-                )
-            self._next_commit_position += 1
-            self._condition.notify_all()
+    def _finish_commit(self, invocation: ToolInvocation) -> None:
+        if self._aborted:
+            raise ToolBatchAbortedError(
+                ToolBatchErrorCode.ABORTED,
+                "Tool Call batch was aborted.",
+            )
+        position = self._positions[invocation.tool_call_id]
+        if position != self._next_commit_position:
+            self.abort()
+            raise ToolBatchAbortedError(
+                ToolBatchErrorCode.ABORTED,
+                "Tool Call batch committed out of order.",
+            )
+        self._next_commit_position += 1
+        if self._next_commit_position < len(self._slot_events):
+            self._slot_events[self._next_commit_position].set()
 
 
 class ParallelToolCoordinator:
@@ -163,5 +161,4 @@ class ParallelToolCoordinator:
         self,
         invocations: Sequence[ToolInvocation],
     ) -> ParallelToolBatch:
-        """Validate and register one complete assistant Tool Call batch."""
         return ParallelToolBatch(invocations)

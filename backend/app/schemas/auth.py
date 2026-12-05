@@ -46,3 +46,19 @@ class AuthenticatedBootstrapResponse(ApiModel):
     user: AuthenticatedUserResponse
     csrf_token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
     config: AuthenticatedFrontendConfigResponse
+
+    @classmethod
+    def from_parts(
+        cls,
+        *,
+        user: UserRecord,
+        csrf_token: str,
+        max_message_length: int,
+    ) -> Self:
+        return cls(
+            user=AuthenticatedUserResponse.from_record(user),
+            csrf_token=csrf_token,
+            config=AuthenticatedFrontendConfigResponse(
+                max_message_length=max_message_length,
+            ),
+        )

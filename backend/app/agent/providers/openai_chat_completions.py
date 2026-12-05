@@ -15,6 +15,7 @@ from backend.app.agent.providers.base import (
     ProviderConfigurationError,
 )
 from backend.app.agent.providers.profiles import get_profile_capabilities
+from backend.app.agent.tools.base import TOOL_JSON_OBJECT_ADAPTER
 from backend.app.common.provider import CompatibilityProfile, ProviderName
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import (
@@ -29,9 +30,9 @@ from langchain_core.messages import (
 )
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_openai import ChatOpenAI
-from pydantic import JsonValue, PrivateAttr, TypeAdapter, ValidationError
+from pydantic import PrivateAttr, ValidationError
 
-_TOOL_ARGUMENTS = TypeAdapter(dict[str, JsonValue])
+_TOOL_ARGUMENTS = TOOL_JSON_OBJECT_ADAPTER
 _PROFILE_STATE_FIELD = "compatibility_profile"
 _REASONING_STATE_FIELD = "reasoning_content"
 

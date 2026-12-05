@@ -34,6 +34,7 @@ class Turn(AuditMixin, Base):
             """
             (
                 turn_status = 'running'
+                AND final_message_id IS NULL
                 AND finished_at IS NULL
                 AND error_code IS NULL
                 AND error_message IS NULL
@@ -41,6 +42,7 @@ class Turn(AuditMixin, Base):
             OR
             (
                 turn_status = 'completed'
+                AND final_message_id IS NOT NULL
                 AND finished_at IS NOT NULL
                 AND error_code IS NULL
                 AND error_message IS NULL
@@ -48,11 +50,23 @@ class Turn(AuditMixin, Base):
             OR
             (
                 turn_status = 'failed'
+                AND final_message_id IS NULL
                 AND finished_at IS NOT NULL
                 AND error_code IS NOT NULL
+                AND error_message IS NOT NULL
             )
             """,
             name="terminal_shape",
+        ),
+        CheckConstraint(
+            """
+            model_calls >= 0
+            AND tool_calls >= 0
+            AND (input_tokens IS NULL OR input_tokens >= 0)
+            AND (output_tokens IS NULL OR output_tokens >= 0)
+            AND (total_tokens IS NULL OR total_tokens >= 0)
+            """,
+            name="counters_non_negative",
         ),
         UniqueConstraint(
             "conversation_id",
@@ -105,6 +119,12 @@ class Turn(AuditMixin, Base):
             "provider",
             "model",
         ),
+        Index(
+            "ix_turns_running_lease_expires",
+            "lease_expires_at",
+            "id",
+            postgresql_where=text("status = 'normal' AND turn_status = 'running'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -137,3 +157,8 @@ class Turn(AuditMixin, Base):
     total_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )

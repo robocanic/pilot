@@ -8,7 +8,7 @@ Create Date: 2026-08-09
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 revision: str = "20260809_0002_phase15_auth"
 down_revision: str | None = "20260726_0001"
@@ -22,27 +22,28 @@ def upgrade() -> None:
         "users",
         sa.Column("password_hash", sa.String(length=512), nullable=True),
     )
-    bind = op.get_bind()
-    duplicate_groups = bind.scalar(
-        sa.text(
-            """
-            SELECT count(*)
-            FROM (
-                SELECT lower(email)
-                FROM users
-                WHERE email IS NOT NULL AND status = 'normal'
-                GROUP BY lower(email)
-                HAVING count(*) > 1
-            ) AS duplicate_normal_emails
-            """
+    if not context.is_offline_mode():
+        bind = op.get_bind()
+        duplicate_groups = bind.scalar(
+            sa.text(
+                """
+                SELECT count(*)
+                FROM (
+                    SELECT lower(email)
+                    FROM users
+                    WHERE email IS NOT NULL AND status = 'normal'
+                    GROUP BY lower(email)
+                    HAVING count(*) > 1
+                ) AS duplicate_normal_emails
+                """
+            )
         )
-    )
-    if duplicate_groups is None or not isinstance(duplicate_groups, int):
-        raise RuntimeError("normal email uniqueness preflight did not return a count")
-    if duplicate_groups > 0:
-        raise RuntimeError(
-            f"cannot create normal email unique index: {duplicate_groups} duplicate groups"
-        )
+        if duplicate_groups is None or not isinstance(duplicate_groups, int):
+            raise RuntimeError("normal email uniqueness preflight did not return a count")
+        if duplicate_groups > 0:
+            raise RuntimeError(
+                f"cannot create normal email unique index: {duplicate_groups} duplicate groups"
+            )
     op.create_index(
         "uq_users_normal_email_ci",
         "users",

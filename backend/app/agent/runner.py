@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Literal, override
 
@@ -21,7 +22,8 @@ from backend.app.agent.contracts import (
     BaseToolRegistry,
 )
 from backend.app.agent.factory import AgentFactory
-from backend.app.agent.middleware.limits import AgentLimitError, LimitMiddleware
+from backend.app.agent.middleware._common import AgentFatalError
+from backend.app.agent.middleware.limits import LimitMiddleware
 from backend.app.agent.middleware.message_persistence import (
     AgentPersistenceError,
     MessagePersistenceMiddleware,
@@ -29,7 +31,6 @@ from backend.app.agent.middleware.message_persistence import (
 )
 from backend.app.agent.middleware.tool_execution import (
     ToolExecutionMiddleware,
-    ToolExecutionStateError,
 )
 from backend.app.agent.models import (
     AgentExecutionContext,
@@ -128,6 +129,9 @@ class AgentRunner:
         max_model_calls: int,
         max_tool_calls: int,
         cancel_repair_timeout_seconds: float = 5.0,
+        lease_owner: str | None = None,
+        lease_ttl_seconds: float = 60.0,
+        lease_heartbeat_interval_seconds: float = 20.0,
     ) -> None:
         if context_message_limit < 1:
             raise ValueError("context_message_limit must be positive")
@@ -136,6 +140,13 @@ class AgentRunner:
             or cancel_repair_timeout_seconds <= 0
         ):
             raise ValueError("cancel_repair_timeout_seconds must be positive")
+        if not math.isfinite(lease_ttl_seconds) or lease_ttl_seconds <= 0:
+            raise ValueError("lease_ttl_seconds must be positive")
+        if (
+            not math.isfinite(lease_heartbeat_interval_seconds)
+            or lease_heartbeat_interval_seconds <= 0
+        ):
+            raise ValueError("lease_heartbeat_interval_seconds must be positive")
         self._provider_adapter = provider_adapter
         self._provider_config = provider_config
         self._persistence = persistence
@@ -150,6 +161,9 @@ class AgentRunner:
         self._max_model_calls = max_model_calls
         self._max_tool_calls = max_tool_calls
         self._cancel_repair_timeout_seconds = cancel_repair_timeout_seconds
+        self._lease_owner = lease_owner
+        self._lease_ttl_seconds = lease_ttl_seconds
+        self._lease_heartbeat_interval_seconds = lease_heartbeat_interval_seconds
 
     async def run(
         self,
@@ -163,6 +177,58 @@ class AgentRunner:
             context=context,
         )
         first_token_at: datetime | None = None
+        completed_events_emitted = False
+        lease_lost = False
+        heartbeat_task: asyncio.Task[None] | None = None
+        if self._lease_owner is not None:
+            runner_task = asyncio.current_task()
+            assert runner_task is not None
+
+            async def _lease_heartbeat() -> None:
+                nonlocal lease_lost
+                assert self._lease_owner is not None
+                while True:
+                    await asyncio.sleep(self._lease_heartbeat_interval_seconds)
+                    try:
+                        renewed = await self._persistence.renew_lease(
+                            context,
+                            lease_owner=self._lease_owner,
+                            lease_ttl_seconds=self._lease_ttl_seconds,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        _LOGGER.warning(
+                            "Agent turn lease renewal failed "
+                            "(conversation_id=%s, turn_id=%s, exception_type=%s)",
+                            context.conversation_id,
+                            context.turn_id,
+                            type(exc).__name__,
+                            extra={
+                                "conversation_id": context.conversation_id,
+                                "turn_id": context.turn_id,
+                                "request_message_id": context.request_message_id,
+                                "exception_type": type(exc).__name__,
+                            },
+                        )
+                        continue
+                    if not renewed:
+                        lease_lost = True
+                        runner_task.cancel()
+                        return
+
+            heartbeat_task = asyncio.create_task(
+                _lease_heartbeat(),
+                name=f"turn-lease-heartbeat-{context.turn_id}",
+            )
+
+        async def _stop_heartbeat() -> None:
+            if heartbeat_task is None:
+                return
+            heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat_task
+
         try:
             await outbound.append(self._loop_started(context))
             persisted_context = await self._persistence.load_context(context)
@@ -205,66 +271,71 @@ class AgentRunner:
             )
             completion_window: _CompletionWindow | None = None
             tool_calls_count = 0
-            async for raw_item in graph.astream(
+            stream = graph.astream(
                 _agent_input(initial_messages),
                 stream_mode=_STREAM_MODES,
                 version=_STREAM_VERSION,
-            ):
-                mode, payload = _parse_stream_item(raw_item)
-                if mode == "messages":
-                    message, metadata = _parse_message_payload(payload)
-                    if (
-                        not isinstance(message, AIMessageChunk)
-                        or metadata.get("langgraph_node") != "model"
-                    ):
-                        continue
-                    if completion_window is None:
-                        completion_window = _CompletionWindow(
-                            completion_id=self._completion_id_factory.create(),
-                            created=int(self._clock.now().timestamp()),
-                        )
-                        completion_tracker.start(completion_window.completion_id)
-                    if message.id is not None:
-                        completion_tracker.observe(message.id)
-                    chunk = _to_openai_chunk(
-                        message,
-                        completion_window,
-                        model=self._provider_config.model,
-                    )
-                    if chunk is not None:
-                        if first_token_at is None and (
-                            chunk.choices[0].delta.content is not None
-                            or chunk.choices[0].delta.tool_calls is not None
+            )
+            try:
+                async for raw_item in stream:
+                    mode, payload = _parse_stream_item(raw_item)
+                    if mode == "messages":
+                        message, metadata = _parse_message_payload(payload)
+                        if (
+                            not isinstance(message, AIMessageChunk)
+                            or metadata.get("langgraph_node") != "model"
                         ):
-                            first_token_at = self._clock.now()
-                        await outbound.append(
-                            OutboundStreamEvent(
-                                root=OutboundChatCompletion(data=chunk)
+                            continue
+                        if completion_window is None:
+                            completion_window = _CompletionWindow(
+                                completion_id=self._completion_id_factory.create(),
+                                created=int(self._clock.now().timestamp()),
                             )
+                            completion_tracker.start(completion_window.completion_id)
+                        if message.id is not None:
+                            completion_tracker.observe(message.id)
+                        chunk = _to_openai_chunk(
+                            message,
+                            completion_window,
+                            model=self._provider_config.model,
                         )
-                    if message.chunk_position == "last":
-                        if message.id is None:
-                            raise AgentPersistenceError(
-                                "agent_model_message_id_missing",
-                                "The model response did not include a message identifier.",
+                        if chunk is not None:
+                            if first_token_at is None and (
+                                chunk.choices[0].delta.content is not None
+                                or chunk.choices[0].delta.tool_calls is not None
+                            ):
+                                first_token_at = self._clock.now()
+                            await outbound.append(
+                                OutboundStreamEvent(
+                                    root=OutboundChatCompletion(data=chunk)
+                                )
                             )
-                        completion_tracker.finish(message.id)
-                        completion_window = None
-                elif mode == "custom":
-                    internal = InternalAgentEvent.model_validate(payload)
-                    if (
-                        isinstance(internal.root, InternalMessagePersisted)
-                        and internal.root.message.role is MessageRole.TOOL
-                    ):
-                        tool_calls_count += 1
-                    await outbound.append(
-                        self._to_outbound_internal(context, internal)
-                    )
-                elif mode != "updates":
-                    raise AgentPersistenceError(
-                        "agent_stream_mode_invalid",
-                        "The Agent runtime returned an unknown stream mode.",
-                    )
+                        if message.chunk_position == "last":
+                            if message.id is None:
+                                raise AgentPersistenceError(
+                                    "agent_model_message_id_missing",
+                                    "The model response did not include a message identifier.",
+                                )
+                            completion_tracker.finish(message.id)
+                            completion_window = None
+                    elif mode == "custom":
+                        internal = InternalAgentEvent.model_validate(payload)
+                        if (
+                            isinstance(internal.root, InternalMessagePersisted)
+                            and internal.root.message.role is MessageRole.TOOL
+                        ):
+                            tool_calls_count += 1
+                        await outbound.append(
+                            self._to_outbound_internal(context, internal)
+                        )
+                    elif mode != "updates":
+                        raise AgentPersistenceError(
+                            "agent_stream_mode_invalid",
+                            "The Agent runtime returned an unknown stream mode.",
+                        )
+            finally:
+                if isinstance(stream, AsyncGenerator):
+                    await stream.aclose()
             if completion_window is not None:
                 raise AgentPersistenceError(
                     "agent_completion_incomplete",
@@ -299,6 +370,7 @@ class AgentRunner:
             await outbound.append(
                 OutboundStreamEvent(root=OutboundDone())
             )
+            completed_events_emitted = True
             if on_before_complete is not None:
                 on_before_complete()
             await self._persistence.complete_turn(
@@ -308,11 +380,27 @@ class AgentRunner:
                 finished_at=finished_at,
             )
         except asyncio.CancelledError:
+            await _stop_heartbeat()
             if on_before_complete is not None:
                 on_before_complete()
+            if lease_lost:
+                _LOGGER.warning(
+                    "Agent loop aborted because turn lease was lost "
+                    "(conversation_id=%s, turn_id=%s, request_message_id=%s)",
+                    context.conversation_id,
+                    context.turn_id,
+                    context.request_message_id,
+                    extra={
+                        "conversation_id": context.conversation_id,
+                        "turn_id": context.turn_id,
+                        "request_message_id": context.request_message_id,
+                    },
+                )
+                return
             await self._repair_cancelled(context, first_token_at=first_token_at)
             raise
         except Exception as exc:
+            await _stop_heartbeat()
             code, safe_message = _map_fatal_error(exc)
             _LOGGER.error(
                 "Agent loop failed "
@@ -361,6 +449,8 @@ class AgentRunner:
                 raise AgentRunnerFatalError(
                     "The Agent fatal boundary could not repair persistence."
                 ) from repair_exc
+            if completed_events_emitted:
+                return
             if terminal_summary is not None:
                 failed_usage = (
                     TurnUsageResponse.from_domain(terminal_summary.usage)
@@ -393,6 +483,8 @@ class AgentRunner:
                     created_at=failed_finished_at,
                 )
             )
+        finally:
+            await _stop_heartbeat()
 
     async def _repair_cancelled(
         self,
@@ -503,23 +595,18 @@ class AgentRunner:
                 context,
                 AgentEventType.TOOL_COMPLETED,
                 ToolCompletedData(
-                    tool_call_id=value.invocation.tool_call_id,
-                    message_id=str(value.message.id),
+                    tool_call_id=value.tool_call_id,
+                    message_id=str(value.message_id),
                 ),
             )
         if isinstance(value, InternalToolFailed):
-            if value.result.error_code is None:
-                raise AgentPersistenceError(
-                    "agent_tool_error_code_missing",
-                    "A failed Tool result omitted its stable error code.",
-                )
             return self._agent_event(
                 context,
                 AgentEventType.TOOL_FAILED,
                 ToolFailedData(
-                    tool_call_id=value.invocation.tool_call_id,
-                    message_id=str(value.message.id),
-                    code=value.result.error_code,
+                    tool_call_id=value.tool_call_id,
+                    message_id=str(value.message_id),
+                    code=value.error_code,
                     message="The tool could not complete the request.",
                 ),
             )
@@ -663,22 +750,20 @@ def _to_openai_chunk(
     tool_calls: list[ChunkToolCall] = []
     for call in message.tool_call_chunks:
         index = call.get("index")
-        if not isinstance(index, int):
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
             raise AgentPersistenceError(
                 "agent_tool_call_index_missing",
                 "The model returned a Tool Call without an array index.",
             )
+        raw_call_id = call.get("id")
+        call_id = raw_call_id if isinstance(raw_call_id, str) and raw_call_id else None
         name = call.get("name")
         arguments = call.get("args")
         tool_calls.append(
             ChunkToolCall(
                 index=index,
-                id=call.get("id"),
-                type=(
-                    ToolCallType.FUNCTION
-                    if call.get("id") is not None
-                    else None
-                ),
+                id=call_id,
+                type=ToolCallType.FUNCTION if call_id is not None else None,
                 function=ChunkToolFunction(
                     name=name if isinstance(name, str) and name else None,
                     arguments=(
@@ -778,14 +863,7 @@ def _public_message(
 
 
 def _map_fatal_error(exc: Exception) -> tuple[str, str]:
-    if isinstance(
-        exc,
-        (
-            AgentLimitError,
-            AgentPersistenceError,
-            ToolExecutionStateError,
-        ),
-    ):
+    if isinstance(exc, AgentFatalError):
         return exc.code, exc.safe_message
     if isinstance(exc, (ContextBuildError, ProviderConfigurationError)):
         return exc.code, str(exc)

@@ -1,14 +1,16 @@
 """Top-level API v1 router assembly."""
 
-from http import HTTPStatus
-
-from backend.app.api.errors import ErrorEnvelopeRoute
+from backend.app.api.errors import (
+    API_FALLBACK_METHODS,
+    ErrorEnvelopeRoute,
+    method_not_allowed,
+    route_not_found,
+)
 from backend.app.api.v1 import (
     build_auth_router,
     build_conversations_router,
     build_system_router,
 )
-from backend.app.common.errors import AppError
 from fastapi import APIRouter
 from fastapi.routing import APIRoute
 from starlette.requests import Request
@@ -39,7 +41,7 @@ def build_api_router(*, events_router: APIRouter | None = None) -> APIRouter:
 
     @router.api_route(
         "/{unmatched_path:path}",
-        methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        methods=list(API_FALLBACK_METHODS),
         include_in_schema=False,
     )
     async def unmatched_api_v1_route(
@@ -53,16 +55,8 @@ def build_api_router(*, events_router: APIRouter | None = None) -> APIRouter:
             if route.path_regex.match(relative_path) is not None:
                 matching_methods.update(route.methods or ())
         if matching_methods:
-            raise AppError(
-                code="method_not_allowed",
-                message="The request method is not allowed for this resource.",
-                http_status=HTTPStatus.METHOD_NOT_ALLOWED,
-            )
-        raise AppError(
-            code="route_not_found",
-            message="API route not found.",
-            http_status=HTTPStatus.NOT_FOUND,
-        )
+            raise method_not_allowed()
+        raise route_not_found()
 
     return router
 

@@ -42,15 +42,14 @@
 - 所有环境都通过 register/login 建立 Redis Session；无有效 Session 的 bootstrap 返回 `401 auth_required`。
 - 历史开发 Session 通过新的 local Cookie 名称失效；即使 Redis Key 仍存在，NULL email/hash User 也会被认证边界拒绝并撤销 Session。
 
-## D07：注册跨 PostgreSQL/Redis 的失败补偿
+## D07：注册跨 PostgreSQL/Redis 的解耦提交与失败补偿（2026-12-05 F10 受控修订）
 
-注册顺序固定为：hash → PostgreSQL transaction insert/flush → Redis create → PostgreSQL commit → 写响应 Cookie。Redis 失败回滚 User；数据库 commit 失败 best-effort 删除 Redis key。Cookie 只在 commit 后写出。未返回的孤立随机 token 无法被客户端使用并最终 TTL 清理；不宣称分布式强原子。
+注册顺序固定为：hash → 短 PostgreSQL 事务 insert + commit → 事务外 Redis create（不删除 `old_token`）→ 成功后 best-effort 删除 `old_token` → 写响应 Cookie。PostgreSQL 事务内不再持锁等待外部 Redis 网络 I/O，避免 Redis 抖动级联拖垮数据库连接池，同时确保失败时不会不可逆销毁用户原有有效会话。若 DB 提交后 Redis 故障，返回 `503 auth_service_unavailable`（用户账号已落库，客户端可直接登录或重试）；未返回的孤立随机 token 由 TTL 自动清理。
 
-## D08：登录重新验证并旋转当前会话
+## D08：登录持锁校验、再签发并 best-effort 撤销旧会话（2026-12-05 F10 受控修订）
 
-- 第一次认证投影读取后在事务外 verify；verify 成功后，以新事务重新读取 normal User 并确认 hash 未变化。
-- 新 Session 创建与旧合法 Session 删除由同一 Redis Lua 脚本完成。新 key 碰撞时保留旧 key并重试；创建成功后才删除旧 key。
-- rehash 只在密码正确且参数落后时尝试，使用 compare-and-swap 更新。rehash 失败记录脱敏 warning，但不把正确密码变成登录失败。
+- 第一次认证投影读取后在事务外 verify；verify 成功后，以短 PostgreSQL 事务 `lock_normal_by_id` 锁定用户行，复核 `status=normal` 且 `password_hash` 未变化；若需要 rehash，在当前短事务内完成 compare-and-swap（若 CAS 失配说明凭据并发变更，立即拒绝登录返回 `401 invalid_credentials`），随后立即提交并释放数据库连接。
+- 提交完成后在事务外调用 Redis 创建新 Session（不提前删除 `old_token`）；新 Session 创建成功后再 best-effort `revoke(old_token)`。若新 Session 创建超时/失败，保留原有效会话并返回 `503`。
 
 ## D09：登录枚举防护
 

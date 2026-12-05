@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from backend.app.agent import AgentStatus, TurnStatus
 from backend.app.db.base import RecordStatus
 from backend.app.db.entities import (
@@ -12,7 +14,7 @@ from backend.app.db.entities import (
 )
 from backend.app.db.models import Conversation, Message, Turn
 from backend.app.db.repositories.mappers import to_conversation_record
-from sqlalchemy import and_, func, insert, or_, select, true, update
+from sqlalchemy import and_, exists, func, insert, literal, select, true, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -39,16 +41,19 @@ class ConversationRepository:
         command: CreateConversation,
     ) -> ConversationRecord:
         """Insert a Conversation already claimed in RUNNING state with agent_started_at set."""
+        now_ts = datetime.now(UTC)
         statement = (
             insert(Conversation)
             .values(
                 user_id=user_id,
                 title=command.title,
                 agent_status=AgentStatus.RUNNING,
-                agent_started_at=func.clock_timestamp(),
+                agent_started_at=now_ts,
                 agent_finished_at=None,
                 last_error_code=None,
                 last_error_message=None,
+                created_at=now_ts,
+                updated_at=now_ts,
             )
             .returning(Conversation)
         )
@@ -130,19 +135,16 @@ class ConversationRepository:
         cursor: ConversationCursor | None,
         limit: int,
     ) -> tuple[ConversationRecord, ...]:
+        if limit <= 0:
+            return ()
         statement = select(Conversation).where(
             Conversation.user_id == user_id,
             Conversation.status == RecordStatus.NORMAL,
         )
         if cursor is not None:
             statement = statement.where(
-                or_(
-                    Conversation.updated_at < cursor.updated_at,
-                    and_(
-                        Conversation.updated_at == cursor.updated_at,
-                        Conversation.id < cursor.id,
-                    ),
-                )
+                tuple_(Conversation.updated_at, Conversation.id)
+                < tuple_(literal(cursor.updated_at), literal(cursor.id))
             )
         statement = statement.order_by(
             Conversation.updated_at.desc(),
@@ -182,6 +184,7 @@ class ConversationRepository:
         conversation_id: int,
     ) -> ConversationRecord | None:
         """Atomically claim a non-running Conversation after lock-order checks."""
+        now_ts = datetime.now(UTC)
         return await self._update_and_return(
             user_id,
             conversation_id,
@@ -190,9 +193,9 @@ class ConversationRepository:
                 "agent_status": AgentStatus.RUNNING,
                 "last_error_code": None,
                 "last_error_message": None,
-                "agent_started_at": func.clock_timestamp(),
+                "agent_started_at": now_ts,
                 "agent_finished_at": None,
-                "updated_at": func.clock_timestamp(),
+                "updated_at": now_ts,
             },
         )
 
@@ -201,15 +204,17 @@ class ConversationRepository:
         user_id: int,
         conversation_id: int,
     ) -> ConversationRecord | None:
+        now_ts = datetime.now(UTC)
         return await self._update_and_return(
             user_id,
             conversation_id,
+            extra_predicate=Conversation.agent_status == AgentStatus.RUNNING,
             values={
                 "agent_status": AgentStatus.IDLE,
                 "last_error_code": None,
                 "last_error_message": None,
-                "agent_finished_at": func.clock_timestamp(),
-                "updated_at": func.clock_timestamp(),
+                "agent_finished_at": now_ts,
+                "updated_at": now_ts,
             },
         )
 
@@ -221,15 +226,17 @@ class ConversationRepository:
         error_code: str,
         error_message: str,
     ) -> ConversationRecord | None:
+        now_ts = datetime.now(UTC)
         return await self._update_and_return(
             user_id,
             conversation_id,
+            extra_predicate=Conversation.agent_status == AgentStatus.RUNNING,
             values={
                 "agent_status": AgentStatus.FAILED,
                 "last_error_code": error_code,
                 "last_error_message": error_message,
-                "agent_finished_at": func.clock_timestamp(),
-                "updated_at": func.clock_timestamp(),
+                "agent_finished_at": now_ts,
+                "updated_at": now_ts,
             },
         )
 
@@ -239,11 +246,22 @@ class ConversationRepository:
         conversation_id: int,
     ) -> ConversationRecord | None:
         """Soft-delete a non-running Conversation, its Turns, and its Messages."""
-        changed_at = func.clock_timestamp()
+        changed_at = datetime.now(UTC)
+        no_running_turn = ~exists(
+            select(1).where(
+                Turn.user_id == user_id,
+                Turn.conversation_id == conversation_id,
+                Turn.status == RecordStatus.NORMAL,
+                Turn.turn_status == TurnStatus.RUNNING,
+            )
+        )
         conversation = await self._update_and_return(
             user_id,
             conversation_id,
-            extra_predicate=Conversation.agent_status != AgentStatus.RUNNING,
+            extra_predicate=and_(
+                Conversation.agent_status != AgentStatus.RUNNING,
+                no_running_turn,
+            ),
             values={"status": RecordStatus.DELETED, "updated_at": changed_at},
         )
         if conversation is None:
@@ -268,34 +286,40 @@ class ConversationRepository:
         )
         return conversation
 
-    async def list_running_for_recovery(self, user_id: int) -> tuple[ConversationRecord, ...]:
-        """Return this user's stale running Conversations for startup repair."""
+    async def list_running_for_recovery_batch(
+        self,
+        *,
+        user_id: int | None = None,
+        after_id: int = 0,
+        limit: int = 200,
+    ) -> tuple[ConversationRecord, ...]:
+        """Return one bounded keyset batch of running Conversations for orphan repair."""
+        if limit <= 0:
+            return ()
+        predicates: list[ColumnElement[bool]] = [
+            Conversation.status == RecordStatus.NORMAL,
+            Conversation.agent_status == AgentStatus.RUNNING,
+            Conversation.id > after_id,
+        ]
+        if user_id is not None:
+            predicates.append(Conversation.user_id == user_id)
         models = (
             await self._session.scalars(
                 select(Conversation)
-                .where(
-                    Conversation.user_id == user_id,
-                    Conversation.status == RecordStatus.NORMAL,
-                    Conversation.agent_status == AgentStatus.RUNNING,
-                )
-                .order_by(Conversation.id)
+                .where(*predicates)
+                .order_by(Conversation.id.asc())
+                .limit(limit)
             )
         ).all()
         return tuple(to_conversation_record(model) for model in models)
 
+    async def list_running_for_recovery(self, user_id: int) -> tuple[ConversationRecord, ...]:
+        """Return this user's stale running Conversations for startup repair."""
+        return await self.list_running_for_recovery_batch(user_id=user_id, limit=200)
+
     async def list_all_running_for_recovery(self) -> tuple[ConversationRecord, ...]:
         """Return every stale loop for the internal startup recovery process."""
-        models = (
-            await self._session.scalars(
-                select(Conversation)
-                .where(
-                    Conversation.status == RecordStatus.NORMAL,
-                    Conversation.agent_status == AgentStatus.RUNNING,
-                )
-                .order_by(Conversation.user_id, Conversation.id)
-            )
-        ).all()
-        return tuple(to_conversation_record(model) for model in models)
+        return await self.list_running_for_recovery_batch(user_id=None, limit=200)
 
     async def _update_and_return(
         self,

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, override
 
 from backend.app.agent.contracts import BaseChatModelAdapter, BaseMessagePersistence
+from backend.app.agent.middleware._common import (
+    AgentFatalError,
+    extract_normalized_tool_calls,
+    write_internal_event,
+)
 from backend.app.agent.models import (
     AgentExecutionContext,
     InternalAgentEvent,
@@ -21,6 +25,7 @@ from backend.app.agent.models import (
     TurnTerminalSummary,
     TurnUsage,
 )
+from backend.app.agent.tools.base import format_tool_error_content
 from backend.app.db import (
     AsyncSessionFactory,
     ConversationRepository,
@@ -36,24 +41,15 @@ from backend.app.db import (
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolCall
-from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
-from pydantic import JsonValue, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
     from backend.app.agent.middleware.tool_execution import ToolExecutionMiddleware
 
-_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
-
-class AgentPersistenceError(RuntimeError):
+class AgentPersistenceError(AgentFatalError):
     """Stable fatal error for invalid state or unavailable persistence."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.safe_message = message
 
 
 class ModelCompletionTracker:
@@ -61,6 +57,7 @@ class ModelCompletionTracker:
 
     def __init__(self) -> None:
         self._active_completion_id: str | None = None
+        self._last_observed_message_id: str | None = None
         self._by_message_id: dict[str, str] = {}
 
     @property
@@ -74,26 +71,22 @@ class ModelCompletionTracker:
                 "The agent produced overlapping model calls.",
             )
         self._active_completion_id = completion_id
+        self._last_observed_message_id = None
 
     def finish(self, message_id: str) -> str:
-        completion_id = self._active_completion_id
-        if completion_id is None:
-            raise AgentPersistenceError(
-                "agent_completion_missing",
-                "The agent model completion could not be identified.",
-            )
-        existing = self._by_message_id.get(message_id)
-        if existing is not None and existing != completion_id:
-            raise AgentPersistenceError(
-                "agent_completion_duplicate",
-                "The agent reused a completed model message identifier.",
-            )
-        self._by_message_id[message_id] = completion_id
+        completion_id = self._record(message_id)
         self._active_completion_id = None
+        self._last_observed_message_id = None
         return completion_id
 
     def observe(self, message_id: str) -> None:
         """Associate a model-window chunk ID without closing that window."""
+        if message_id == self._last_observed_message_id and self._active_completion_id is not None:
+            return
+        self._record(message_id)
+        self._last_observed_message_id = message_id
+
+    def _record(self, message_id: str) -> str:
         completion_id = self._active_completion_id
         if completion_id is None:
             raise AgentPersistenceError(
@@ -107,6 +100,7 @@ class ModelCompletionTracker:
                 "The agent reused a model message identifier.",
             )
         self._by_message_id[message_id] = completion_id
+        return completion_id
 
     def get(self, message_id: str | None) -> str:
         if message_id is None:
@@ -306,39 +300,38 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                 context.conversation_id,
                 turn_id=context.turn_id,
             )
-            for call in unmatched:
-                sequence_no = await messages.next_sequence_no_while_conversation_locked(
+            if unmatched:
+                next_sequence = await messages.next_sequence_no_while_conversation_locked(
                     context.user_id,
                     context.conversation_id,
                 )
-                await messages.create_tool(
-                    context.user_id,
-                    context.conversation_id,
-                    CreateToolMessage(
-                        sequence_no=sequence_no,
-                        request_message_id=call.request_message_id,
-                        turn_id=call.turn_id,
-                        tool_call_id=call.tool_call.id,
-                        content=json.dumps(
-                            {
-                                "error": {
-                                    "code": (
-                                        "server_restarted"
-                                        if code == "server_restarted"
-                                        else "tool_not_executed"
-                                    ),
-                                    "message": (
-                                        "The server restarted before the tool completed."
-                                        if code == "server_restarted"
-                                        else "The Agent Loop ended before the tool completed."
-                                    ),
-                                }
-                            },
-                            separators=(",", ":"),
-                            sort_keys=True,
+                repair_error_code = (
+                    "server_restarted"
+                    if code == "server_restarted"
+                    else "tool_not_executed"
+                )
+                repair_error_message = (
+                    "The server restarted before the tool completed."
+                    if code == "server_restarted"
+                    else "The Agent Loop ended before the tool completed."
+                )
+                repair_content = format_tool_error_content(
+                    repair_error_code,
+                    repair_error_message,
+                )
+                for call in unmatched:
+                    await messages.create_tool(
+                        context.user_id,
+                        context.conversation_id,
+                        CreateToolMessage(
+                            sequence_no=next_sequence,
+                            request_message_id=call.request_message_id,
+                            turn_id=call.turn_id,
+                            tool_call_id=call.tool_call.id,
+                            content=repair_content,
                         ),
-                    ),
-                )
+                    )
+                    next_sequence += 1
             updated_conversation = await conversations.mark_failed(
                 context.user_id,
                 context.conversation_id,
@@ -351,6 +344,23 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                     "The Agent Loop conversation no longer exists.",
                 )
             return _to_terminal_summary(updated_turn)
+
+    @override
+    async def renew_lease(
+        self,
+        context: AgentExecutionContext,
+        *,
+        lease_owner: str,
+        lease_ttl_seconds: float,
+    ) -> bool:
+        async with session_scope(self._session_factory) as session:
+            return await TurnRepository(session).renew_lease(
+                context.user_id,
+                context.conversation_id,
+                context.turn_id,
+                lease_owner=lease_owner,
+                lease_ttl_seconds=lease_ttl_seconds,
+            )
 
     def _assistant_command(
         self,
@@ -411,7 +421,11 @@ class MessagePersistenceMiddleware(AgentMiddleware[AgentState[None], None]):
                 "agent_invalid_model_response",
                 "The model returned an invalid assistant message.",
             )
-        recoverable_invalid = _extract_recoverable_invalid_tool_calls(message)
+        normalized_calls = extract_normalized_tool_calls(
+            message,
+            error_factory=AgentPersistenceError,
+        )
+        recoverable_invalid = tuple(call for call in normalized_calls if call.is_invalid)
         completion_id = self._completion_tracker.get(message.id)
         persisted, usage = await self._persistence.persist_assistant(
             self._context,
@@ -422,12 +436,11 @@ class MessagePersistenceMiddleware(AgentMiddleware[AgentState[None], None]):
         )
         self.cumulative_usage = usage
         self.model_calls += 1
-        has_tool_calls = bool(message.tool_calls or recoverable_invalid)
-        if has_tool_calls:
-            self._tool_execution.register_batch(message)
+        if normalized_calls:
+            self._tool_execution.register_normalized_batch(normalized_calls)
         else:
             self.final_message_id = persisted.id
-        _write_internal_event(
+        write_internal_event(
             InternalAgentEvent(
                 root=InternalMessagePersisted(
                     message=persisted,
@@ -442,12 +455,12 @@ class MessagePersistenceMiddleware(AgentMiddleware[AgentState[None], None]):
             *message.tool_calls,
             *(
                 ToolCall(
-                    id=tool_call_id,
-                    name=name,
+                    id=call.tool_call_id,
+                    name=call.name,
                     args={},
                     type="tool_call",
                 )
-                for tool_call_id, name, _ in recoverable_invalid
+                for call in recoverable_invalid
             ),
         ]
         normalized_message = message.model_copy(
@@ -533,98 +546,21 @@ def _assistant_content(message: AIMessage) -> str | None:
     )
 
 
-def _extract_recoverable_invalid_tool_calls(
-    message: AIMessage,
-) -> tuple[tuple[str, str, str], ...]:
-    """Validate and extract (id, name, raw_args) tuples from invalid_tool_calls."""
-    extracted: list[tuple[str, str, str]] = []
-    for invalid_call in message.invalid_tool_calls:
-        tool_call_id = invalid_call.get("id")
-        name = invalid_call.get("name")
-        raw_args = invalid_call.get("args")
-        if (
-            not isinstance(tool_call_id, str)
-            or not tool_call_id.strip()
-            or not isinstance(name, str)
-            or not name.strip()
-        ):
-            raise AgentPersistenceError(
-                "agent_invalid_tool_call",
-                "The model returned a malformed Tool Call.",
-            )
-        if raw_args is None:
-            arguments = ""
-        elif isinstance(raw_args, str):
-            arguments = raw_args
-        else:
-            raise AgentPersistenceError(
-                "agent_invalid_tool_call",
-                "The model returned a malformed Tool Call.",
-            )
-        extracted.append((tool_call_id, name, arguments))
-    return tuple(extracted)
-
-
 def _persisted_tool_calls(message: AIMessage) -> tuple[PersistedToolCall, ...]:
-    calls: list[PersistedToolCall] = []
-    seen_ids: set[str] = set()
-    for call in message.tool_calls:
-        tool_call_id = call["id"]
-        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-            raise AgentPersistenceError(
-                "agent_tool_call_id_missing",
-                "The model returned a Tool Call without an identifier.",
-            )
-        if tool_call_id in seen_ids:
-            raise AgentPersistenceError(
-                "agent_duplicate_tool_call_id",
-                "The model returned duplicate Tool Call identifiers.",
-            )
-        seen_ids.add(tool_call_id)
-        name = call["name"]
-        if not isinstance(name, str) or not name.strip():
-            raise AgentPersistenceError(
-                "agent_invalid_tool_call",
-                "The model returned a malformed Tool Call.",
-            )
-        try:
-            arguments = _JSON_OBJECT.validate_python(call["args"])
-        except ValidationError as exc:
-            raise AgentPersistenceError(
-                "agent_invalid_tool_arguments",
-                "The model returned invalid tool arguments.",
-            ) from exc
-        calls.append(
-            PersistedToolCall(
-                id=tool_call_id,
-                function=ToolCallFunction(
-                    name=name,
-                    arguments=json.dumps(
-                        arguments,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                        sort_keys=True,
-                    ),
-                ),
-            )
+    normalized = extract_normalized_tool_calls(
+        message,
+        error_factory=AgentPersistenceError,
+    )
+    return tuple(
+        PersistedToolCall(
+            id=call.tool_call_id,
+            function=ToolCallFunction(
+                name=call.name,
+                arguments=call.arguments,
+            ),
         )
-    for tool_call_id, name, raw_args in _extract_recoverable_invalid_tool_calls(message):
-        if tool_call_id in seen_ids:
-            raise AgentPersistenceError(
-                "agent_duplicate_tool_call_id",
-                "The model returned duplicate Tool Call identifiers.",
-            )
-        seen_ids.add(tool_call_id)
-        calls.append(
-            PersistedToolCall(
-                id=tool_call_id,
-                function=ToolCallFunction(
-                    name=name,
-                    arguments=raw_args,
-                ),
-            )
-        )
-    return tuple(calls)
+        for call in normalized
+    )
 
 
 def _to_terminal_summary(turn: TurnRecord) -> TurnTerminalSummary:
@@ -661,7 +597,3 @@ def _to_persisted(record: MessageRecord) -> PersistedMessage:
         provider_state=record.provider_state,
         created_at=record.created_at,
     )
-
-
-def _write_internal_event(event: InternalAgentEvent) -> None:
-    get_stream_writer()(event.model_dump(mode="json"))

@@ -30,6 +30,7 @@ from redis.exceptions import RedisError
 _SESSION_DOMAIN = b"mera-session-v1\0"
 _CSRF_DOMAIN = b"mera-csrf-v1\0"
 _LUA_DIRECTORY = Path(__file__).with_name("lua")
+_MAX_CLOCK_SKEW_MS = 5_000
 
 
 class HmacTokenCodec(BaseTokenCodec):
@@ -108,11 +109,8 @@ class RedisSessionStore(BaseSessionStore):
         self._create_script = redis.register_script(
             (_LUA_DIRECTORY / "create_or_rotate.lua").read_text()
         )
-        self._active_script = redis.register_script(
-            (_LUA_DIRECTORY / "active_touch.lua").read_text()
-        )
-        self._passive_script = redis.register_script(
-            (_LUA_DIRECTORY / "passive_check.lua").read_text()
+        self._check_script = redis.register_script(
+            (_LUA_DIRECTORY / "check_session.lua").read_text()
         )
 
     async def issue(
@@ -127,11 +125,16 @@ class RedisSessionStore(BaseSessionStore):
         for _ in range(3):
             token = self._codec.generate()
             digest = self._codec.digest(token)
-            result = await self._eval(
-                self._create_script,
-                (self._key(digest), old_key),
-                (str(user_id), str(self._idle_ms), str(self._absolute_ms)),
-            )
+            new_key = self._key(digest)
+            try:
+                result = await self._eval(
+                    self._create_script,
+                    (new_key, old_key),
+                    (str(user_id), str(self._idle_ms), str(self._absolute_ms)),
+                )
+            except BaseException:
+                await self._best_effort_delete_key(new_key)
+                raise
             if result[0] == "created":
                 return IssuedSession(
                     token=token,
@@ -145,20 +148,27 @@ class RedisSessionStore(BaseSessionStore):
     async def active_check(self, token: SessionToken) -> SessionCheck:
         digest = self._codec.digest(token)
         result = await self._eval(
-            self._active_script,
+            self._check_script,
             (self._key(digest),),
-            (str(self._idle_ms), str(self._write_interval_ms)),
+            ("active", str(_MAX_CLOCK_SKEW_MS), str(self._idle_ms), str(self._write_interval_ms)),
         )
         return self._parse_check(result, digest)
 
     async def passive_check(self, token: SessionToken) -> SessionCheck:
         digest = self._codec.digest(token)
         result = await self._eval(
-            self._passive_script,
+            self._check_script,
             (self._key(digest),),
-            (),
+            ("passive", str(_MAX_CLOCK_SKEW_MS)),
         )
         return self._parse_check(result, digest)
+
+    async def _best_effort_delete_key(self, key: str) -> None:
+        try:
+            async with asyncio.timeout(min(self._timeout, 0.5)):
+                await self._redis.delete(key)
+        except (TimeoutError, RedisError, asyncio.CancelledError):
+            return
 
     async def revoke(self, token: SessionToken) -> None:
         digest = self._codec.digest(token)

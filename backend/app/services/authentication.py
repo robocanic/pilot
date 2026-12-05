@@ -19,7 +19,7 @@ from backend.app.auth import (
 from backend.app.auth.models import AuthServiceUnavailable
 from backend.app.db.entities import EmailUnavailable, UserRecord
 from backend.app.db.repositories.users import UserRepository
-from backend.app.db.session import AsyncSessionFactory
+from backend.app.db.session import AsyncSessionFactory, read_only_scope, session_scope
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -94,32 +94,18 @@ class AuthenticationService:
         if not 1 <= len(normalized_name) <= 200:
             raise DisplayNameInvalid
         password_hash = await self._password_hasher.hash_password(password)
-        issued: IssuedSession | None = None
         try:
-            async with self._session_factory() as session:
-                async with session.begin():
-                    user = await UserRepository(session).create_registered_user(
-                        normalized_email=normalized_email,
-                        display_name=normalized_name,
-                        password_hash=password_hash,
-                    )
-                    issued = await self._session_store.issue(
-                        user_id=user.id,
-                        old_token=old_token,
-                    )
+            async with session_scope(self._session_factory) as session:
+                user = await UserRepository(session).create_registered_user(
+                    normalized_email=normalized_email,
+                    display_name=normalized_name,
+                    password_hash=password_hash,
+                )
         except EmailUnavailable as error:
             raise RegistrationEmailUnavailable from error
         except SQLAlchemyError as error:
-            if issued is not None:
-                await self._best_effort_revoke(issued.token)
             raise AuthServiceUnavailable("user store is unavailable") from error
-        except BaseException:
-            if issued is not None:
-                await self._best_effort_revoke(issued.token)
-            raise
-        if issued is None:
-            raise AuthServiceUnavailable("registration did not create a session")
-        return self._result(user, issued)
+        return await self._issue_and_rotate(user, old_token=old_token)
 
     async def login(
         self,
@@ -140,43 +126,41 @@ class AuthenticationService:
             except AuthServiceUnavailable:
                 logger.warning("auth_password_rehash_skipped")
 
-        issued: IssuedSession | None = None
         try:
-            async with self._session_factory() as session:
-                async with session.begin():
-                    users = UserRepository(session)
-                    user = await users.get_normal_by_id(credential.user_id)
-                    if (
-                        user is None
-                        or user.password_hash is None
-                        or not hmac.compare_digest(
-                            user.password_hash.get_secret_value(),
-                            credential.password_hash,
-                        )
-                    ):
-                        raise InvalidCredentials
-                    issued = await self._session_store.issue(
-                        user_id=user.id,
-                        old_token=old_token,
+            async with session_scope(self._session_factory) as session:
+                users = UserRepository(session)
+                user = await users.lock_normal_by_id(credential.user_id)
+                if (
+                    user is None
+                    or user.password_hash is None
+                    or not hmac.compare_digest(
+                        user.password_hash.get_secret_value(),
+                        credential.password_hash,
                     )
-                    if replacement_hash is not None:
-                        updated = await users.compare_and_swap_password_hash(
-                            user_id=user.id,
-                            expected_hash=user.password_hash,
-                            replacement_hash=replacement_hash,
-                        )
-                        if not updated:
-                            logger.warning("auth_password_rehash_cas_missed")
+                ):
+                    raise InvalidCredentials
+                if replacement_hash is not None:
+                    updated = await users.compare_and_swap_password_hash(
+                        user_id=user.id,
+                        expected_hash=user.password_hash,
+                        replacement_hash=replacement_hash,
+                    )
+                    if not updated:
+                        logger.warning("auth_password_rehash_cas_missed")
+                        raise InvalidCredentials
         except SQLAlchemyError as error:
-            if issued is not None:
-                await self._best_effort_revoke(issued.token)
             raise AuthServiceUnavailable("user store is unavailable") from error
-        except BaseException:
-            if issued is not None:
-                await self._best_effort_revoke(issued.token)
-            raise
-        if issued is None:
-            raise AuthServiceUnavailable("login did not create a session")
+        return await self._issue_and_rotate(user, old_token=old_token)
+
+    async def _issue_and_rotate(
+        self,
+        user: UserRecord,
+        *,
+        old_token: SessionToken | None,
+    ) -> AuthenticatedSession:
+        issued = await self._session_store.issue(user_id=user.id, old_token=None)
+        if old_token is not None and old_token != issued.token:
+            await self._best_effort_revoke(old_token)
         return self._result(user, issued)
 
     async def authenticate_active(self, token: SessionToken) -> AuthenticatedSession:
@@ -196,7 +180,7 @@ class AuthenticationService:
         password: str,
     ) -> _VerifiedCredential | None:
         try:
-            async with self._session_factory() as session:
+            async with read_only_scope(self._session_factory) as session:
                 user = await UserRepository(session).get_normal_by_normalized_email(
                     normalized_email
                 )
@@ -225,7 +209,7 @@ class AuthenticationService:
         if user_id is None or key_digest is None:
             raise AuthenticationRequired
         try:
-            async with self._session_factory() as session:
+            async with read_only_scope(self._session_factory) as session:
                 user = await UserRepository(session).get_normal_by_id(user_id)
         except SQLAlchemyError as error:
             raise AuthServiceUnavailable("user store is unavailable") from error

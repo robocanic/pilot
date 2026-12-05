@@ -13,6 +13,7 @@ from backend.app.common.errors import AppError
 from fastapi import Request, Response
 
 MAX_AUTH_JSON_BODY_BYTES = 4 * 1024
+MAX_API_JSON_BODY_BYTES = 2 * 1024 * 1024
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
@@ -24,22 +25,51 @@ def csrf_failed() -> AppError:
     )
 
 
+def _body_too_large_error() -> AppError:
+    return AppError(
+        code="request_validation_failed",
+        message="The request is invalid.",
+        http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
+    )
+
+
+async def _read_bounded_body(request: Request, *, max_bytes: int) -> bytes:
+    """Read and cache the request body incrementally without unbounded buffering."""
+    cached = getattr(request, "_body", None)
+    if isinstance(cached, bytes):
+        if len(cached) > max_bytes:
+            raise _body_too_large_error()
+        return cached
+
+    content_lengths = request.headers.getlist("content-length")
+    if len(content_lengths) > 1:
+        raise _body_too_large_error()
+    if len(content_lengths) == 1:
+        try:
+            declared = int(content_lengths[0].strip())
+        except ValueError as error:
+            raise _body_too_large_error() from error
+        if declared < 0 or declared > max_bytes:
+            raise _body_too_large_error()
+
+    buffer = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buffer) + len(chunk) > max_bytes:
+            raise _body_too_large_error()
+        buffer.extend(chunk)
+    body = bytes(buffer)
+    request._body = body
+    return body
+
+
 async def validate_unsafe_request_metadata(request: Request) -> None:
-    """Fail closed on body shape, Fetch Metadata, and cross-origin requests."""
+    """Fail closed on Fetch Metadata, cross-origin headers, and bounded request body shape."""
     if request.method not in UNSAFE_METHODS:
         return
-    settings = _settings(request)
-    body = await request.body()
-    if request.url.path.startswith("/api/v1/auth/") and len(body) > MAX_AUTH_JSON_BODY_BYTES:
-        raise AppError(
-            code="request_validation_failed",
-            message="The request is invalid.",
-            http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
-        )
-    if body:
-        content_types = request.headers.getlist("content-type")
-        if len(content_types) != 1 or not _is_json_content_type(content_types[0]):
-            raise csrf_failed()
+    settings = get_settings(request)
+
     fetch_sites = request.headers.getlist("sec-fetch-site")
     if fetch_sites and (len(fetch_sites) != 1 or fetch_sites[0] != "same-origin"):
         raise csrf_failed()
@@ -63,6 +93,17 @@ async def validate_unsafe_request_metadata(request: Request) -> None:
     if supplied != expected:
         raise csrf_failed()
 
+    max_bytes = (
+        MAX_AUTH_JSON_BODY_BYTES
+        if request.url.path.startswith("/api/v1/auth/")
+        else MAX_API_JSON_BODY_BYTES
+    )
+    body = await _read_bounded_body(request, max_bytes=max_bytes)
+    if body:
+        content_types = request.headers.getlist("content-type")
+        if len(content_types) != 1 or not _is_json_content_type(content_types[0]):
+            raise csrf_failed()
+
 
 def read_session_token(
     request: Request,
@@ -70,7 +111,7 @@ def read_session_token(
     token_codec: BaseTokenCodec,
 ) -> SessionToken | None:
     """Read exactly one configured opaque session Cookie."""
-    cookie_name = _settings(request).auth.cookie.name
+    cookie_name = get_settings(request).auth.cookie.name
     values: list[str] = []
     for header in request.headers.getlist("cookie"):
         occurrences = sum(
@@ -105,33 +146,37 @@ def verify_csrf_header(
 
 
 def set_session_cookie(response: Response, token: SessionToken, settings: Settings) -> None:
-    attributes = [
-        f"{settings.auth.cookie.name}={token.reveal()}",
-        "Path=/",
-    ]
-    if settings.auth.cookie.secure:
-        attributes.append("Secure")
-    attributes.extend(("HttpOnly", "SameSite=Strict"))
-    response.headers.append(
-        "Set-Cookie",
-        "; ".join(attributes),
-    )
+    _append_session_cookie(response, settings, value=token.reveal(), extra_attributes=())
 
 
 def clear_session_cookie(response: Response, settings: Settings) -> None:
+    _append_session_cookie(
+        response,
+        settings,
+        value="",
+        extra_attributes=(
+            "Max-Age=0",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        ),
+    )
+
+
+def _append_session_cookie(
+    response: Response,
+    settings: Settings,
+    *,
+    value: str,
+    extra_attributes: tuple[str, ...],
+) -> None:
     attributes = [
-        f"{settings.auth.cookie.name}=",
+        f"{settings.auth.cookie.name}={value}",
         "Path=/",
-        "Max-Age=0",
-        "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        *extra_attributes,
     ]
     if settings.auth.cookie.secure:
         attributes.append("Secure")
     attributes.extend(("HttpOnly", "SameSite=Strict"))
-    response.headers.append(
-        "Set-Cookie",
-        "; ".join(attributes),
-    )
+    response.headers.append("Set-Cookie", "; ".join(attributes))
 
 
 def mark_clear_session_cookie(request: Request) -> None:
@@ -140,12 +185,12 @@ def mark_clear_session_cookie(request: Request) -> None:
 
 def apply_deferred_auth_headers(request: Request, response: Response) -> None:
     if bool(getattr(request.state, "clear_auth_cookie", False)):
-        clear_session_cookie(response, _settings(request))
+        clear_session_cookie(response, get_settings(request))
     if _is_auth_response_path(request.url.path):
         response.headers["Cache-Control"] = "no-store"
 
 
-def _settings(request: Request) -> Settings:
+def get_settings(request: Request) -> Settings:
     settings = getattr(request.app.state, "settings", None)
     if not isinstance(settings, Settings):
         raise RuntimeError("application Settings are not configured")

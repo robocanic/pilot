@@ -2,24 +2,12 @@
 
 from pathlib import Path, PurePosixPath
 
-from backend.app.api.errors import ErrorEnvelopeRoute
-from backend.app.common.errors import AppError
+from backend.app.api.errors import API_FALLBACK_METHODS, ErrorEnvelopeRoute, route_not_found
 from fastapi import APIRouter, FastAPI
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
-
-_API_METHODS = (
-    "GET",
-    "HEAD",
-    "POST",
-    "PUT",
-    "PATCH",
-    "DELETE",
-    "OPTIONS",
-    "TRACE",
-)
 
 
 class SPAStaticFiles(StaticFiles):
@@ -55,21 +43,17 @@ def _build_api_namespace_fallback_router() -> APIRouter:
 
     @router.api_route(
         "",
-        methods=list(_API_METHODS),
+        methods=list(API_FALLBACK_METHODS),
         include_in_schema=False,
     )
     @router.api_route(
         "/{unmatched_path:path}",
-        methods=list(_API_METHODS),
+        methods=list(API_FALLBACK_METHODS),
         include_in_schema=False,
     )
     async def unmatched_api_route(unmatched_path: str = "") -> None:
         del unmatched_path
-        raise AppError(
-            code="route_not_found",
-            message="API route not found.",
-            http_status=404,
-        )
+        raise route_not_found()
 
     return router
 

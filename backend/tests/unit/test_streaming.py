@@ -42,6 +42,55 @@ from backend.app.services import (
 from redis.asyncio import Redis
 
 
+class _FakeStreamPipeline:
+    """Minimal async pipeline supporting xadd + expire for FakeStreamRedis."""
+
+    def __init__(self, redis: FakeStreamRedis) -> None:
+        self._redis = redis
+        self._ops: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+
+    async def __aenter__(self) -> _FakeStreamPipeline:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        *,
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> None:
+        self._ops.append(("xadd", (name, fields), {"maxlen": maxlen, "approximate": approximate}))
+
+    def expire(self, name: str, time: int) -> None:
+        self._ops.append(("expire", (name, time), {}))
+
+    async def execute(self) -> list[object]:
+        results: list[object] = []
+        for op, args, kwargs in self._ops:
+            if op == "xadd":
+                name, fields = args
+                assert isinstance(name, str) and isinstance(fields, dict)
+                maxlen = kwargs["maxlen"]
+                assert maxlen is None or isinstance(maxlen, int)
+                results.append(
+                    await self._redis.xadd(
+                        name,
+                        fields,
+                        maxlen=maxlen,
+                        approximate=bool(kwargs["approximate"]),
+                    )
+                )
+            elif op == "expire":
+                name, ttl = args
+                assert isinstance(name, str) and isinstance(ttl, int)
+                results.append(await self._redis.expire(name, ttl))
+        return results
+
+
 class FakeStreamRedis:
     """In-memory async Redis subset supporting turn-isolated Streams and blocking XREAD."""
 
@@ -52,6 +101,10 @@ class FakeStreamRedis:
         self._notify: dict[str, asyncio.Event] = {}
         self.xread_started = asyncio.Event()
         self.xread_blocks: list[int | None] = []
+
+    def pipeline(self, *, transaction: bool = False) -> _FakeStreamPipeline:
+        del transaction
+        return _FakeStreamPipeline(self)
 
     async def xadd(
         self,

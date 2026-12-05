@@ -1269,10 +1269,10 @@ class TestMiddlewareInvalidToolCalls:
             if isinstance(event.root, InternalMessagePersisted)
         ]
         assert {e.invocation.tool_call_id for e in started_events} == {"good_1", "bad_1"}
-        assert [e.invocation.tool_call_id for e in completed_events] == ["good_1"]
+        assert [e.tool_call_id for e in completed_events] == ["good_1"]
         assert len(failed_events) == 1
-        assert failed_events[0].invocation.tool_call_id == "bad_1"
-        assert failed_events[0].result.error_code == "tool_invalid_arguments"
+        assert failed_events[0].tool_call_id == "bad_1"
+        assert failed_events[0].error_code == "tool_invalid_arguments"
         assert persisted_events[-1].usage == TurnUsage(
             input_tokens=25,
             output_tokens=9,
@@ -1351,8 +1351,8 @@ class TestMiddlewareInvalidToolCalls:
             if isinstance(event.root, InternalToolFailed)
         ]
         assert len(failed_events) == 1
-        assert failed_events[0].invocation.tool_call_id == "bad_only"
-        assert failed_events[0].result.error_code == "tool_invalid_arguments"
+        assert failed_events[0].tool_call_id == "bad_only"
+        assert failed_events[0].error_code == "tool_invalid_arguments"
 
     async def test_mixed_slow_valid_and_invalid_tool_call_commits_in_index_order(
         self,

@@ -101,6 +101,7 @@ class TaskRegistry(BaseAgentLoopLauncher):
         tasks = set(self._active_tasks.values()) | set(self._draining_tasks)
         for task in tasks:
             task.cancel()
+        pending: set[asyncio.Task[None]] = set()
         if tasks:
             done, pending = await asyncio.wait(tasks, timeout=timeout)
             for task in done:
@@ -116,6 +117,8 @@ class TaskRegistry(BaseAgentLoopLauncher):
                 )
         self._active_tasks.clear()
         self._draining_tasks.clear()
+        # Retain strong references to still-running tasks until _on_done removes them.
+        self._draining_tasks.update(task for task in pending if not task.done())
 
     def _on_done(
         self,

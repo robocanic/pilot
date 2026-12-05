@@ -120,10 +120,12 @@ class MessageRepository:
         user_id: int,
         conversation_id: int,
         turn_ids: Sequence[int],
+        *,
+        max_rows: int = 5_000,
     ) -> tuple[MessageRecord, ...]:
         """Return normal step messages for requested normal Turns ordered by sequence_no ASC."""
         unique_turn_ids = tuple(dict.fromkeys(turn_ids))
-        if not unique_turn_ids:
+        if not unique_turn_ids or max_rows <= 0:
             return ()
         models = (
             await self._session.scalars(
@@ -144,6 +146,7 @@ class MessageRepository:
                     Turn.status == RecordStatus.NORMAL,
                 )
                 .order_by(Message.sequence_no.asc(), Message.id.asc())
+                .limit(max_rows)
             )
         ).all()
         return tuple(to_message_record(model) for model in models)
@@ -156,6 +159,8 @@ class MessageRepository:
         sequence_cursor: int | None,
         limit: int,
     ) -> tuple[MessageRecord, ...]:
+        if limit <= 0:
+            return ()
         statement = select(Message).where(
             Message.user_id == user_id,
             Message.conversation_id == conversation_id,

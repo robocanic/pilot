@@ -41,18 +41,16 @@ Redis type 固定 Hash，字段和值均为 ASCII：
 
 调用方 collision 最多重新生成 token 3 次，仍冲突则 `503`。registration 传空 old key。
 
-### `active_touch(key, idle_ms, write_interval_ms)`
+### `active_touch` / `passive_check`（2026-12-05 F10 合并为参数化校验脚本 `check_session.lua`）
 
-- key 不存在：`{"missing"}`。
-- corrupt：删除后 `{"corrupt"}`。
-- `now_ms >= absolute_expires_at_ms`：删除后 `{"expired"}`。
-- `remaining=min(idle_ms, absolute-now)`；原子 `PEXPIRE`。
-- 仅当 `now-last_seen >= write_interval_ms` 才更新 `last_seen_at_ms`，但每次合法 active touch 都可以续 TTL。
-- 返回 `{"valid", user_id, remaining_ms, last_seen_updated_0_or_1}`；fixture 所列公开 adapter 状态必须一致。
-
-### `passive_check(key)`
-
-执行同样 schema/absolute 校验，但绝不 HSET/PEXPIRE。返回 `valid/missing/corrupt/expired` 与 user ID/当前 PTTL。用于 SSE；PTTL<=0 视为 invalid。
+- 两种模式共享同一套 Hash 结构、TTL 与时间关系校验，消除脚本漂移；对有界 NTP 壁钟回拨（`0 < last_seen_at_ms - now_ms <= 5000` ms）将有效时间钳位至 `last_seen_at_ms`，仅对超出容忍阈值的异常未来时间判为 `corrupt` 并删除。
+- **active 模式**：
+  - key 不存在：`{"missing"}`；corrupt：删除后 `{"corrupt"}`；`effective_now >= absolute_expires_at_ms`：删除后 `{"expired"}`。
+  - `remaining=min(idle_ms, absolute-effective_now)`；原子 `PEXPIRE`。
+  - 仅当 `effective_now-last_seen >= write_interval_ms` 才更新 `last_seen_at_ms`，但每次合法 active touch 都可以续 TTL。
+  - 返回 `{"valid", user_id, remaining_ms, last_seen_updated_0_or_1}`；fixture 所列公开 adapter 状态必须一致。
+- **passive 模式**：
+  - 执行同样 schema/absolute 校验，但绝不 HSET/PEXPIRE。返回 `valid/missing/corrupt/expired` 与 user ID/当前 PTTL。用于 SSE；PTTL<=0 视为 invalid。
 
 ### `revoke(key)`
 

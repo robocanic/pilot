@@ -21,11 +21,13 @@ from backend.app.db.repositories import (
     MessageRepository,
     TurnRepository,
     UserRepository,
+    extract_constraint_name,
 )
 from backend.app.db.session import (
     AsyncSessionFactory,
     create_engine,
     create_session_factory,
+    read_only_scope,
     session_scope,
 )
 
@@ -56,5 +58,7 @@ __all__ = [
     "UserRole",
     "create_engine",
     "create_session_factory",
+    "extract_constraint_name",
+    "read_only_scope",
     "session_scope",
 ]

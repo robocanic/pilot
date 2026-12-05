@@ -13,14 +13,10 @@ from backend.app.api.dependencies import (
     get_session_factory,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
-from backend.app.common.config import Settings
+from backend.app.api.security import get_settings
 from backend.app.common.errors import AppError
 from backend.app.db import AsyncSessionFactory
-from backend.app.schemas.auth import (
-    AuthenticatedBootstrapResponse,
-    AuthenticatedFrontendConfigResponse,
-    AuthenticatedUserResponse,
-)
+from backend.app.schemas.auth import AuthenticatedBootstrapResponse
 from backend.app.schemas.system import (
     HealthLiveResponse,
     HealthReadyResponse,
@@ -43,14 +39,12 @@ def build_system_router() -> APIRouter:
     async def get_bootstrap(
         request: Request,
     ) -> AuthenticatedBootstrapResponse:
-        settings = cast(Settings, request.app.state.settings)
+        settings = get_settings(request)
         authenticated = await get_authenticated_session(request)
-        return AuthenticatedBootstrapResponse(
-            user=AuthenticatedUserResponse.from_record(authenticated.user),
+        return AuthenticatedBootstrapResponse.from_parts(
+            user=authenticated.user,
             csrf_token=authenticated.csrf_token.reveal(),
-            config=AuthenticatedFrontendConfigResponse(
-                max_message_length=settings.agent.messages.max_message_length,
-            ),
+            max_message_length=settings.agent.messages.max_message_length,
         )
 
     @router.get(
@@ -67,14 +61,27 @@ def build_system_router() -> APIRouter:
         tags=["system"],
     )
     async def get_ready(
+        request: Request,
         session_factory: Annotated[AsyncSessionFactory, Depends(get_session_factory)],
         redis: Annotated[Redis, Depends(get_redis)],
     ) -> HealthReadyResponse:
+        if not bool(getattr(request.app.state, "ready", False)):
+            raise AppError(
+                code="service_not_ready",
+                message="A required service is unavailable.",
+                http_status=HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+
+        async def _check_postgres() -> None:
+            async with session_factory() as session:
+                await session.execute(text("SELECT 1"))
+
+        async def _check_redis() -> None:
+            await cast(Awaitable[bool], redis.ping())
+
         try:
             async with asyncio.timeout(_READINESS_TIMEOUT_SECONDS):
-                async with session_factory() as session:
-                    await session.execute(text("SELECT 1"))
-                await cast(Awaitable[bool], redis.ping())
+                await asyncio.gather(_check_postgres(), _check_redis())
         except Exception as exc:
             raise AppError(
                 code="service_not_ready",

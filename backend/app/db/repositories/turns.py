@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
-from backend.app.agent import TurnStatus, TurnStreamState, TurnUsage
+from backend.app.agent import MessageRole, TurnStatus, TurnStreamState, TurnUsage
 from backend.app.db.base import RecordStatus
 from backend.app.db.entities import CreateTurn, TurnRecord
-from backend.app.db.models import Conversation, Turn
+from backend.app.db.models import Conversation, Message, Turn
 from backend.app.db.repositories.mappers import to_turn_record
-from sqlalchemy import and_, func, insert, select, update
+from sqlalchemy import and_, exists, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -41,6 +41,12 @@ class TurnRepository:
         command: CreateTurn,
     ) -> TurnRecord:
         """Insert a running Turn and return the database-populated immutable record."""
+        now_ts = datetime.now(UTC)
+        lease_expires_at: object = (
+            func.clock_timestamp() + timedelta(seconds=command.lease_ttl_seconds)
+            if command.lease_ttl_seconds is not None
+            else None
+        )
         statement = (
             insert(Turn)
             .values(
@@ -54,12 +60,46 @@ class TurnRepository:
                 turn_status=TurnStatus.RUNNING,
                 provider=command.provider,
                 model=command.model,
-                started_at=func.clock_timestamp(),
+                started_at=now_ts,
+                created_at=now_ts,
+                updated_at=now_ts,
+                lease_owner=command.lease_owner,
+                lease_expires_at=lease_expires_at,
             )
             .returning(Turn)
         )
         model = (await self._session.scalars(statement)).one()
         return to_turn_record(model)
+
+    async def renew_lease(
+        self,
+        user_id: int,
+        conversation_id: int,
+        turn_id: int,
+        *,
+        lease_owner: str,
+        lease_ttl_seconds: float,
+    ) -> bool:
+        """Extend the lease for a running Turn owned by lease_owner."""
+        if lease_ttl_seconds <= 0:
+            raise ValueError("lease_ttl_seconds must be positive")
+        statement = (
+            update(Turn)
+            .where(
+                Turn.id == turn_id,
+                Turn.user_id == user_id,
+                Turn.conversation_id == conversation_id,
+                Turn.status == RecordStatus.NORMAL,
+                Turn.turn_status == TurnStatus.RUNNING,
+                or_(Turn.lease_owner == lease_owner, Turn.lease_owner.is_(None)),
+            )
+            .values(
+                lease_owner=lease_owner,
+                lease_expires_at=func.clock_timestamp() + timedelta(seconds=lease_ttl_seconds),
+            )
+            .returning(Turn.id)
+        )
+        return (await self._session.scalar(statement)) is not None
 
     async def get_normal_for_user(
         self,
@@ -208,39 +248,65 @@ class TurnRepository:
             turn_status=turn_status,
         )
 
-    async def list_running_for_recovery(self, user_id: int) -> tuple[TurnRecord, ...]:
-        """Return this user's stale running Turns for startup repair."""
+    async def list_running_for_recovery_batch(
+        self,
+        *,
+        user_id: int | None = None,
+        after_id: int = 0,
+        limit: int = 200,
+        include_unexpired: bool = False,
+    ) -> tuple[TurnRecord, ...]:
+        """Return one bounded keyset batch of stale running Turns eligible for recovery."""
+        if limit <= 0:
+            return ()
+        predicates: list[ColumnElement[bool]] = [
+            Turn.status == RecordStatus.NORMAL,
+            Turn.turn_status == TurnStatus.RUNNING,
+            Turn.id > after_id,
+        ]
+        if user_id is not None:
+            predicates.append(Turn.user_id == user_id)
+        if not include_unexpired:
+            predicates.append(
+                or_(
+                    Turn.lease_expires_at.is_(None),
+                    Turn.lease_expires_at <= func.clock_timestamp(),
+                )
+            )
         models = (
             await self._session.scalars(
                 select(Turn)
-                .where(
-                    Turn.user_id == user_id,
-                    Turn.status == RecordStatus.NORMAL,
-                    Turn.turn_status == TurnStatus.RUNNING,
-                )
-                .order_by(Turn.conversation_id.asc(), Turn.turn_no.asc(), Turn.id.asc())
+                .where(*predicates)
+                .order_by(Turn.id.asc())
+                .limit(limit)
             )
         ).all()
         return tuple(to_turn_record(model) for model in models)
 
-    async def list_all_running_for_recovery(self) -> tuple[TurnRecord, ...]:
-        """Return every stale running Turn for the internal startup recovery process."""
-        models = (
-            await self._session.scalars(
-                select(Turn)
-                .where(
-                    Turn.status == RecordStatus.NORMAL,
-                    Turn.turn_status == TurnStatus.RUNNING,
-                )
-                .order_by(
-                    Turn.user_id.asc(),
-                    Turn.conversation_id.asc(),
-                    Turn.turn_no.asc(),
-                    Turn.id.asc(),
-                )
-            )
-        ).all()
-        return tuple(to_turn_record(model) for model in models)
+    async def list_running_for_recovery(
+        self,
+        user_id: int,
+        *,
+        include_unexpired: bool = False,
+    ) -> tuple[TurnRecord, ...]:
+        """Return this user's stale running Turns for recovery."""
+        return await self.list_running_for_recovery_batch(
+            user_id=user_id,
+            limit=200,
+            include_unexpired=include_unexpired,
+        )
+
+    async def list_all_running_for_recovery(
+        self,
+        *,
+        include_unexpired: bool = False,
+    ) -> tuple[TurnRecord, ...]:
+        """Return stale running Turns across all users for recovery."""
+        return await self.list_running_for_recovery_batch(
+            user_id=None,
+            limit=200,
+            include_unexpired=include_unexpired,
+        )
 
     async def record_model_step(
         self,
@@ -307,24 +373,34 @@ class TurnRepository:
         first_token_at: datetime | None,
         finished_at: datetime | None = None,
     ) -> TurnRecord | None:
-        completed_at: object = (
-            finished_at if finished_at is not None else func.clock_timestamp()
-        )
+        completed_at = finished_at if finished_at is not None else datetime.now(UTC)
         values: dict[str, object] = {
             "turn_status": TurnStatus.COMPLETED,
             "final_message_id": final_message_id,
             "finished_at": completed_at,
             "error_code": None,
             "error_message": None,
+            "lease_owner": None,
+            "lease_expires_at": None,
             "updated_at": completed_at,
         }
         if first_token_at is not None:
             values["first_token_at"] = func.coalesce(Turn.first_token_at, first_token_at)
+        final_message_valid = exists(
+            select(1).where(
+                Message.id == final_message_id,
+                Message.user_id == user_id,
+                Message.conversation_id == conversation_id,
+                Message.turn_id == turn_id,
+                Message.role == MessageRole.ASSISTANT,
+                Message.status == RecordStatus.NORMAL,
+            )
+        )
         return await self._update_and_return(
             user_id,
             conversation_id,
             turn_id,
-            extra_predicate=Turn.turn_status == TurnStatus.RUNNING,
+            extra_predicate=and_(Turn.turn_status == TurnStatus.RUNNING, final_message_valid),
             values=values,
         )
 
@@ -338,12 +414,14 @@ class TurnRepository:
         error_message: str,
         first_token_at: datetime | None,
     ) -> TurnRecord | None:
-        finished_at = func.clock_timestamp()
+        finished_at = datetime.now(UTC)
         values: dict[str, object] = {
             "turn_status": TurnStatus.FAILED,
             "finished_at": finished_at,
             "error_code": error_code,
             "error_message": error_message,
+            "lease_owner": None,
+            "lease_expires_at": None,
             "updated_at": finished_at,
         }
         if first_token_at is not None:

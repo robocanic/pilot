@@ -57,18 +57,20 @@ def _group_messages(
             continue
 
         expected_ids = tuple(tool_call.id for tool_call in message.tool_calls)
-        if len(set(expected_ids)) != len(expected_ids):
+        expected_id_set = set(expected_ids)
+        if len(expected_id_set) != len(expected_ids):
             raise ContextBuildError(
                 "duplicate_tool_call_id",
                 "An assistant message contains duplicate tool call identifiers.",
             )
         group: list[PersistedMessage] = [message]
         observed_ids: list[str] = []
+        observed_id_set: set[str] = set()
         index += 1
         while index < len(messages) and messages[index].role is MessageRole.TOOL:
             tool_message = messages[index]
             tool_call_id = tool_message.tool_call_id
-            if tool_call_id not in expected_ids or tool_call_id in observed_ids:
+            if tool_call_id not in expected_id_set or tool_call_id in observed_id_set:
                 raise ContextBuildError(
                     "dangling_tool_message",
                     "A tool message does not match the active assistant tool calls.",
@@ -84,9 +86,10 @@ def _group_messages(
                     "A tool message does not belong to the assistant turn.",
                 )
             observed_ids.append(tool_call_id)
+            observed_id_set.add(tool_call_id)
             group.append(tool_message)
             index += 1
-        if set(observed_ids) != set(expected_ids):
+        if observed_id_set != expected_id_set:
             raise ContextBuildError(
                 "missing_tool_result",
                 "An assistant tool call is missing its complete tool result.",

@@ -98,9 +98,17 @@ class ApplicationSettings(_SettingsGroup):
 
 
 class DatabaseSettings(_SettingsGroup):
-    """PostgreSQL connection settings."""
+    """PostgreSQL connection, pool, and timeout settings."""
 
     url: PostgresDsn
+    pool_size: int = Field(default=10, ge=1, le=200)
+    max_overflow: int = Field(default=20, ge=0, le=200)
+    pool_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    pool_recycle_seconds: int = Field(default=1_800, ge=60, le=86_400)
+    connect_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    command_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    statement_timeout_ms: int = Field(default=30_000, ge=1_000, le=300_000)
+    lock_timeout_ms: int = Field(default=10_000, ge=500, le=120_000)
 
     @model_validator(mode="after")
     def require_asyncpg_driver(self) -> Self:
@@ -111,9 +119,13 @@ class DatabaseSettings(_SettingsGroup):
 
 
 class RedisSettings(_SettingsGroup):
-    """Redis connection settings."""
+    """Redis connection, pool, and timeout settings."""
 
     url: RedisDsn
+    max_connections: int = Field(default=64, ge=4, le=1_024)
+    sse_max_connections: int = Field(default=128, ge=4, le=4_096)
+    socket_connect_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    socket_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
 
 
 class AuthSecretsSettings(_SettingsGroup):
@@ -141,7 +153,12 @@ class AuthSecretsSettings(_SettingsGroup):
 class AuthCookieSettings(_SettingsGroup):
     """Browser Session Cookie settings."""
 
-    name: str = Field(default="mera_session", min_length=1, max_length=128)
+    name: str = Field(
+        default="mera_session",
+        min_length=1,
+        max_length=128,
+        pattern=r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$",
+    )
     secure: bool = False
 
     @model_validator(mode="after")
@@ -255,11 +272,23 @@ class LLMSettings(_SettingsGroup):
 
 
 class AgentLoopSettings(_SettingsGroup):
-    """Agent loop concurrency and call limits."""
+    """Agent loop concurrency, call limits, and multi-worker lease settings."""
 
     max_active_loops_per_user: int = Field(ge=1, le=100)
     max_model_calls_per_loop: int = Field(ge=1, le=100)
     max_tool_calls_per_loop: int = Field(ge=1, le=1000)
+    lease_ttl_seconds: float = Field(default=60.0, gt=0, le=600)
+    lease_heartbeat_interval_seconds: float = Field(default=20.0, gt=0, le=300)
+    lease_recovery_interval_seconds: float = Field(default=30.0, gt=0, le=600)
+
+    @model_validator(mode="after")
+    def validate_lease_timings(self) -> Self:
+        if self.lease_ttl_seconds <= self.lease_heartbeat_interval_seconds:
+            raise ValueError(
+                "agent.loop.lease_ttl_seconds must be greater than "
+                "agent.loop.lease_heartbeat_interval_seconds"
+            )
+        return self
 
 
 class AgentMessageSettings(_SettingsGroup):
@@ -282,6 +311,12 @@ _WEB_FETCH_DOMAIN = re.compile(
 )
 
 
+def normalize_hostname(raw_host: str) -> str:
+    """Normalize a hostname to canonical lowercase ASCII IDNA without trailing dot."""
+    host = raw_host.strip().rstrip(".").casefold()
+    return host.encode("idna").decode("ascii")
+
+
 class WebFetchSettings(_SettingsGroup):
     """Outbound HTTP GET Tool settings."""
 
@@ -300,9 +335,8 @@ class WebFetchSettings(_SettingsGroup):
         for item in value:
             if not isinstance(item, str):
                 raise ValueError("web_fetch allowed hosts must be strings")
-            host = item.strip().rstrip(".").casefold()
             try:
-                ascii_host = host.encode("idna").decode("ascii")
+                ascii_host = normalize_hostname(item)
             except UnicodeError as exc:
                 raise ValueError("web_fetch allowed host is invalid") from exc
             if not _WEB_FETCH_DOMAIN.fullmatch(ascii_host):

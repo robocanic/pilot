@@ -10,21 +10,15 @@ from backend.app.agent.contracts import BaseToolExecutor
 from backend.app.agent.models import ToolExecutionResult, ToolInvocation
 from backend.app.agent.tools.base import (
     RESERVED_CONTEXT_FIELDS,
+    TOOL_JSON_OBJECT_ADAPTER,
     ToolDefinition,
     ToolErrorCode,
     ToolOutput,
+    tool_error_result,
 )
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, ValidationError
 
 _LOGGER = logging.getLogger(__name__)
-_ARGUMENTS_ADAPTER = TypeAdapter(dict[str, JsonValue])
-_ERROR_MESSAGE = {
-    ToolErrorCode.NOT_FOUND: "The requested tool is not available.",
-    ToolErrorCode.INVALID_ARGUMENTS: "The tool arguments are invalid.",
-    ToolErrorCode.TIMEOUT: "The tool did not finish within its time limit.",
-    ToolErrorCode.OUTPUT_TOO_LARGE: "The tool result exceeded its size limit.",
-    ToolErrorCode.EXECUTION_FAILED: "The tool could not complete the request.",
-}
 _SENSITIVE_VALUE = re.compile(
     r"(?i)(\b(?:api[_-]?key|authorization|password|secret|token)\b"
     r"\s*[:=]\s*)([\"']?)[^,\s}\"']+\2"
@@ -72,20 +66,20 @@ class ToolExecutor(BaseToolExecutor):
         """Validate, run, redact, and bound one explicitly registered Tool."""
         definition = self._definitions.get(invocation.name)
         if definition is None:
-            return _failure(ToolErrorCode.NOT_FOUND)
+            return tool_error_result(ToolErrorCode.NOT_FOUND)
 
         try:
-            raw_arguments = _ARGUMENTS_ADAPTER.validate_json(invocation.arguments)
+            raw_arguments = TOOL_JSON_OBJECT_ADAPTER.validate_json(invocation.arguments)
         except ValidationError:
-            return _failure(ToolErrorCode.INVALID_ARGUMENTS)
+            return tool_error_result(ToolErrorCode.INVALID_ARGUMENTS)
 
         if RESERVED_CONTEXT_FIELDS.intersection(raw_arguments):
-            return _failure(ToolErrorCode.INVALID_ARGUMENTS)
+            return tool_error_result(ToolErrorCode.INVALID_ARGUMENTS)
 
         try:
             arguments = definition.args_schema.model_validate(raw_arguments)
         except ValidationError:
-            return _failure(ToolErrorCode.INVALID_ARGUMENTS)
+            return tool_error_result(ToolErrorCode.INVALID_ARGUMENTS)
 
         timeout_seconds = definition.timeout_seconds or self._default_timeout_seconds
         try:
@@ -100,7 +94,7 @@ class ToolExecutor(BaseToolExecutor):
                     exception=exc,
                 ),
             )
-            return _failure(ToolErrorCode.TIMEOUT)
+            return tool_error_result(ToolErrorCode.TIMEOUT)
         except Exception as exc:
             _LOGGER.error(
                 "Tool execution failed",
@@ -110,24 +104,24 @@ class ToolExecutor(BaseToolExecutor):
                     exception=exc,
                 ),
             )
-            return _failure(ToolErrorCode.EXECUTION_FAILED)
+            return tool_error_result(ToolErrorCode.EXECUTION_FAILED)
 
         if not isinstance(output, ToolOutput):
-            return _failure(ToolErrorCode.EXECUTION_FAILED)
+            return tool_error_result(ToolErrorCode.EXECUTION_FAILED)
 
-        serialized = _serialize_output(ToolOutput(root=_redact_json(output.root)))
+        serialized = _serialize_value(_redact_json(output.root))
         max_output_bytes = definition.max_output_bytes or self._default_max_output_bytes
         if len(serialized.encode("utf-8")) > max_output_bytes:
-            return _failure(ToolErrorCode.OUTPUT_TOO_LARGE)
+            return tool_error_result(ToolErrorCode.OUTPUT_TOO_LARGE)
 
         return ToolExecutionResult(success=True, content=serialized)
 
 
-def _serialize_output(output: ToolOutput) -> str:
-    if isinstance(output.root, str):
-        return output.root
+def _serialize_value(value: JsonValue) -> str:
+    if isinstance(value, str):
+        return value
     return json.dumps(
-        output.root,
+        value,
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
@@ -179,21 +173,3 @@ def _log_extra(
         "error_code": error_code.value,
         "exception_type": type(exception).__name__,
     }
-
-
-def _failure(code: ToolErrorCode) -> ToolExecutionResult:
-    content = json.dumps(
-        {
-            "error": {
-                "code": code.value,
-                "message": _ERROR_MESSAGE[code],
-            }
-        },
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return ToolExecutionResult(
-        success=False,
-        content=content,
-        error_code=code.value,
-    )

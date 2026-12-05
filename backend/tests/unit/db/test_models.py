@@ -110,6 +110,7 @@ def test_turn_model_uses_frozen_indexes_and_constraints() -> None:
         "ix_turns_user_conversation_status_turn_no_desc",
         "ix_turns_user_conversation_active_parent",
         "ix_turns_analytics_created_status_model",
+        "ix_turns_running_lease_expires",
     }
     active_page_index = next(
         index for index in table.indexes if index.name == "ix_turns_active_conversation_turn_no_desc"
@@ -123,9 +124,17 @@ def test_turn_model_uses_frozen_indexes_and_constraints() -> None:
         "ck_turns_turn_no_positive",
         "ck_turns_attempt_no_positive",
         "ck_turns_terminal_shape",
+        "ck_turns_counters_non_negative",
         "uq_turns_conversation_turn_no",
         "uq_turns_conversation_request_attempt",
     } <= constraint_names
+    assert "uq_users_normal_email_ci" in {index.name for index in User.__table__.indexes}
+    assert "ix_conversations_running_user" in {
+        index.name for index in Conversation.__table__.indexes
+    }
+    assert "ck_messages_sequence_no_positive" in {
+        constraint.name for constraint in Message.__table__.constraints
+    }
 
 
 def test_user_password_hash_is_nullable_and_eagerly_mapped() -> None:

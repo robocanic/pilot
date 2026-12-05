@@ -20,8 +20,50 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 REQUEST_ID_HEADER = "X-Request-ID"
+API_FALLBACK_METHODS = (
+    "GET",
+    "HEAD",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "TRACE",
+)
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _LOGGER = logging.getLogger(__name__)
+
+
+def request_validation_failed() -> AppError:
+    return AppError(
+        code="request_validation_failed",
+        message="The request is invalid.",
+        http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
+    )
+
+
+def auth_service_unavailable() -> AppError:
+    return AppError(
+        code="auth_service_unavailable",
+        message="Authentication is temporarily unavailable.",
+        http_status=HTTPStatus.SERVICE_UNAVAILABLE,
+    )
+
+
+def route_not_found() -> AppError:
+    return AppError(
+        code="route_not_found",
+        message="API route not found.",
+        http_status=HTTPStatus.NOT_FOUND,
+    )
+
+
+def method_not_allowed() -> AppError:
+    return AppError(
+        code="method_not_allowed",
+        message="The request method is not allowed for this resource.",
+        http_status=HTTPStatus.METHOD_NOT_ALLOWED,
+    )
 
 
 class ErrorEnvelopeRoute(APIRoute):

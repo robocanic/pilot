@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TypeVar, cast
@@ -88,12 +89,20 @@ class BoundedArgon2PasswordHasher(BasePasswordHasher):
         if self._closed:
             return
         self._closed = True
-        pending = tuple(self._jobs)
-        if pending:
-            _, unfinished = await asyncio.wait(pending, timeout=self._operation_timeout)
-            for future in unfinished:
-                future.cancel()
-        self._executor.shutdown(wait=False, cancel_futures=False)
+        deadline = time.monotonic() + self._operation_timeout
+        try:
+            while self._jobs:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                pending = tuple(self._jobs)
+                _, unfinished = await asyncio.wait(pending, timeout=remaining)
+                if unfinished:
+                    for future in unfinished:
+                        future.cancel()
+                    break
+        finally:
+            self._executor.shutdown(wait=False, cancel_futures=True)
 
     def _verify_sync(self, password: str, encoded_hash: str) -> PasswordVerification:
         try:
@@ -121,9 +130,16 @@ class BoundedArgon2PasswordHasher(BasePasswordHasher):
         except TimeoutError as error:
             raise AuthServiceUnavailable("password hasher capacity is exhausted") from error
 
+        if self._closed:
+            self._capacity.release()
+            raise AuthServiceUnavailable("password hasher is closed")
+
         loop = asyncio.get_running_loop()
         try:
             concurrent_future: Future[_RESULT] = self._executor.submit(function, *arguments)
+        except RuntimeError as error:
+            self._capacity.release()
+            raise AuthServiceUnavailable("password hasher is closed") from error
         except BaseException:
             self._capacity.release()
             raise
@@ -145,8 +161,14 @@ class BoundedArgon2PasswordHasher(BasePasswordHasher):
                 timeout=self._operation_timeout,
             )
         except TimeoutError as error:
+            concurrent_future.cancel()
             raise AuthServiceUnavailable("password operation timed out") from error
+        except asyncio.CancelledError:
+            concurrent_future.cancel()
+            raise
 
     def _complete_job(self, future: asyncio.Future[object]) -> None:
         self._jobs.discard(future)
+        if future.done() and not future.cancelled():
+            _ = future.exception()
         self._capacity.release()

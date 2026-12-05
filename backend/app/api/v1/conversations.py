@@ -6,6 +6,8 @@ from http import HTTPStatus
 from typing import Annotated
 
 from backend.app.api.dependencies import (
+    ConversationIdPath,
+    TurnIdPath,
     get_conversation_service,
     get_current_user,
     get_message_submission_service,
@@ -44,16 +46,8 @@ from backend.app.schemas.turn import (
 )
 from backend.app.services.conversations import ConversationService, TurnDetailRecord
 from backend.app.services.message_submission import MessageSubmissionService
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
-ConversationIdPath = Annotated[
-    EntityId,
-    Path(pattern=r"^[1-9][0-9]*$", max_length=20),
-]
-TurnIdPath = Annotated[
-    EntityId,
-    Path(pattern=r"^[1-9][0-9]*$", max_length=20),
-]
 ConversationPageParams = Annotated[CursorPageQuery, Query()]
 TurnPageParams = Annotated[TurnPageQuery, Query()]
 

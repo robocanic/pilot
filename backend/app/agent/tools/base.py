@@ -1,12 +1,23 @@
 """Typed application Tool definitions and stable Tool-system errors."""
 
+import json
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 
-from backend.app.agent.models import AgentExecutionContext
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_validator
+from backend.app.agent.models import AgentExecutionContext, ToolExecutionResult
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    RootModel,
+    TypeAdapter,
+    model_validator,
+)
 
 type ToolHandler = Callable[[BaseModel, AgentExecutionContext], Awaitable["ToolOutput"]]
+
+TOOL_JSON_OBJECT_ADAPTER: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 
 RESERVED_CONTEXT_FIELDS = frozenset(
     {
@@ -26,6 +37,33 @@ class ToolErrorCode(StrEnum):
     TIMEOUT = "tool_timeout"
     OUTPUT_TOO_LARGE = "tool_output_too_large"
     EXECUTION_FAILED = "tool_execution_failed"
+
+
+TOOL_ERROR_MESSAGES: dict[ToolErrorCode, str] = {
+    ToolErrorCode.NOT_FOUND: "The requested tool is not available.",
+    ToolErrorCode.INVALID_ARGUMENTS: "The tool arguments are invalid.",
+    ToolErrorCode.TIMEOUT: "The tool did not finish within its time limit.",
+    ToolErrorCode.OUTPUT_TOO_LARGE: "The tool result exceeded its size limit.",
+    ToolErrorCode.EXECUTION_FAILED: "The tool could not complete the request.",
+}
+
+
+def format_tool_error_content(code: str, message: str) -> str:
+    """Serialize the canonical tool error JSON envelope."""
+    return json.dumps(
+        {"error": {"code": code, "message": message}},
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def tool_error_result(code: ToolErrorCode) -> ToolExecutionResult:
+    """Build a canonical recoverable ToolExecutionResult failure."""
+    return ToolExecutionResult(
+        success=False,
+        content=format_tool_error_content(code.value, TOOL_ERROR_MESSAGES[code]),
+        error_code=code.value,
+    )
 
 
 class ToolRegistrationError(ValueError):

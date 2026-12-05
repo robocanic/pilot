@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 from http import HTTPStatus
-from typing import Annotated, NoReturn, cast
+from typing import Annotated, NoReturn
 
 from backend.app.api.dependencies import (
     get_authentication_service,
     get_token_codec,
 )
-from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
+from backend.app.api.errors import (
+    ErrorEnvelopeRoute,
+    auth_service_unavailable,
+    document_error_responses,
+    request_validation_failed,
+)
 from backend.app.api.security import (
     clear_session_cookie,
+    get_settings,
     read_session_token,
     set_session_cookie,
     verify_csrf_header,
@@ -27,8 +33,6 @@ from backend.app.common.config import Settings
 from backend.app.common.errors import AppError
 from backend.app.schemas.auth import (
     AuthenticatedBootstrapResponse,
-    AuthenticatedFrontendConfigResponse,
-    AuthenticatedUserResponse,
     LoginRequest,
     RegisterRequest,
 )
@@ -59,7 +63,7 @@ def build_auth_router() -> APIRouter:
         service: Annotated[AuthenticationService, Depends(get_authentication_service)],
         codec: Annotated[BaseTokenCodec, Depends(get_token_codec)],
     ) -> AuthenticatedBootstrapResponse:
-        settings = _settings(request)
+        settings = get_settings(request)
         try:
             result = await service.register(
                 email=body.email,
@@ -84,7 +88,7 @@ def build_auth_router() -> APIRouter:
         service: Annotated[AuthenticationService, Depends(get_authentication_service)],
         codec: Annotated[BaseTokenCodec, Depends(get_token_codec)],
     ) -> AuthenticatedBootstrapResponse:
-        settings = _settings(request)
+        settings = get_settings(request)
         try:
             result = await service.login(
                 email=body.email,
@@ -106,28 +110,17 @@ def build_auth_router() -> APIRouter:
         service: Annotated[AuthenticationService, Depends(get_authentication_service)],
         codec: Annotated[BaseTokenCodec, Depends(get_token_codec)],
     ) -> Response:
-        settings = _settings(request)
+        settings = get_settings(request)
         body = await request.body()
         if body or request.headers.getlist("content-type"):
-            raise AppError(
-                code="request_validation_failed",
-                message="The request is invalid.",
-                http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
-            )
-        try:
-            token = read_session_token(request, token_codec=codec)
-        except SessionTokenInvalid:
-            token = None
+            raise request_validation_failed()
+        token = _optional_old_token(request, codec)
         if token is None:
-            response = Response(status_code=HTTPStatus.NO_CONTENT)
-            clear_session_cookie(response, settings)
-            return response
+            return _cleared_no_content_response(settings)
         try:
             authenticated = await service.authenticate_passive(token)
         except AuthenticationRequired:
-            response = Response(status_code=HTTPStatus.NO_CONTENT)
-            clear_session_cookie(response, settings)
-            return response
+            return _cleared_no_content_response(settings)
         except AuthServiceUnavailable as error:
             _raise_public_auth_error(error)
         verify_csrf_header(request, token=authenticated.token, token_codec=codec)
@@ -135,9 +128,7 @@ def build_auth_router() -> APIRouter:
             await service.logout(authenticated.token)
         except AuthServiceUnavailable as error:
             _raise_public_auth_error(error)
-        response = Response(status_code=HTTPStatus.NO_CONTENT)
-        clear_session_cookie(response, settings)
-        return response
+        return _cleared_no_content_response(settings)
 
     document_error_responses(
         router,
@@ -150,10 +141,6 @@ def build_auth_router() -> APIRouter:
     return router
 
 
-def _settings(request: Request) -> Settings:
-    return cast(Settings, request.app.state.settings)
-
-
 def _optional_old_token(request: Request, codec: BaseTokenCodec) -> SessionToken | None:
     try:
         return read_session_token(request, token_codec=codec)
@@ -161,16 +148,20 @@ def _optional_old_token(request: Request, codec: BaseTokenCodec) -> SessionToken
         return None
 
 
+def _cleared_no_content_response(settings: Settings) -> Response:
+    response = Response(status_code=HTTPStatus.NO_CONTENT)
+    clear_session_cookie(response, settings)
+    return response
+
+
 def _response(
     result: AuthenticatedSession,
     settings: Settings,
 ) -> AuthenticatedBootstrapResponse:
-    return AuthenticatedBootstrapResponse(
-        user=AuthenticatedUserResponse.from_record(result.user),
+    return AuthenticatedBootstrapResponse.from_parts(
+        user=result.user,
         csrf_token=result.csrf_token.reveal(),
-        config=AuthenticatedFrontendConfigResponse(
-            max_message_length=settings.agent.messages.max_message_length,
-        ),
+        max_message_length=settings.agent.messages.max_message_length,
     )
 
 
@@ -188,20 +179,12 @@ def _raise_public_auth_error(error: BaseException) -> NoReturn:
             http_status=HTTPStatus.CONFLICT,
         )
     elif isinstance(error, AuthServiceUnavailable):
-        public = AppError(
-            code="auth_service_unavailable",
-            message="Authentication is temporarily unavailable.",
-            http_status=HTTPStatus.SERVICE_UNAVAILABLE,
-        )
+        public = auth_service_unavailable()
     elif isinstance(
         error,
         (EmailNormalizationError, PasswordPolicyViolation, DisplayNameInvalid),
     ):
-        public = AppError(
-            code="request_validation_failed",
-            message="The request is invalid.",
-            http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
-        )
+        public = request_validation_failed()
     else:
         raise error
     raise public from error

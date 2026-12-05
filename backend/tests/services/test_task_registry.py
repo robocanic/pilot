@@ -231,7 +231,8 @@ async def test_task_registry_allows_next_turn_after_on_before_complete_and_bound
         bounded_registry.start(launch_request(conversation_id=99, turn_id=1))
         await stubborn_started.wait()
         await asyncio.wait_for(bounded_registry.shutdown(), timeout=1.0)
-        assert bounded_registry.active_count == 0
+        # Timed-out live tasks retain strong references until they actually terminate.
+        assert bounded_registry.active_count == 1
         assert warning_logged.is_set()
         assert any(
             getattr(record, "remaining_count", None) == 1
@@ -241,3 +242,5 @@ async def test_task_registry_allows_next_turn_after_on_before_complete_and_bound
         logger.removeHandler(handler)
         release_stubborn.set()
         await asyncio.wait_for(stubborn_exited.wait(), timeout=1.0)
+    await asyncio.sleep(0)
+    assert bounded_registry.active_count == 0

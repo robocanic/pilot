@@ -1,6 +1,7 @@
 """Explicit application Tool registration and LangChain conversion."""
 
 from collections.abc import Sequence
+from types import MappingProxyType
 
 from backend.app.agent.contracts import (
     BaseToolExecutor,
@@ -22,8 +23,9 @@ class ToolRegistry(BaseToolRegistry):
         default_max_output_bytes: int,
     ) -> None:
         self._definitions: dict[str, ToolDefinition] = {}
+        self._cached_snapshot: tuple[BaseTool, ...] | None = None
         self._executor = ToolExecutor(
-            self._definitions,
+            MappingProxyType(self._definitions),
             default_timeout_seconds=default_timeout_seconds,
             default_max_output_bytes=default_max_output_bytes,
         )
@@ -38,14 +40,17 @@ class ToolRegistry(BaseToolRegistry):
         if definition.name in self._definitions:
             raise ToolRegistrationError(f"Tool is already registered: {definition.name}")
         self._definitions[definition.name] = definition
+        self._cached_snapshot = None
 
     def snapshot(self, context: AgentExecutionContext) -> Sequence[BaseTool]:
         """Return an immutable, insertion-ordered LangChain Tool view."""
         del context
-        return tuple(
-            self._as_langchain_tool(definition)
-            for definition in self._definitions.values()
-        )
+        if self._cached_snapshot is None:
+            self._cached_snapshot = tuple(
+                self._as_langchain_tool(definition)
+                for definition in self._definitions.values()
+            )
+        return self._cached_snapshot
 
     def _as_langchain_tool(
         self,

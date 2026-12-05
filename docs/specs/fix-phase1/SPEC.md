@@ -1,7 +1,7 @@
-# 麦芽（Mera） Phase 1 维护修复规范：Turn 模型、主 Agent Loop 竞态修复与 Turn-First 协议重构
+# 麦芽（Mera） Phase 1 维护修复规范：Turn 模型、主 Agent Loop 竞态修复、Turn-First 协议重构与前后端工程治理
 
-> 状态：Implemented（2026-12-05，v1.0 F0–F7 / P01–P07 与 v2.0 F8 / P08–P12 及全仓 7 项门禁全部通过）  
-> 规范版本：2.0  
+> 状态：Completed（v1.0 F0–F7、v2.0 F8、v3.0 F9 与 v4.0 F10 全部验收通过）  
+> 规范版本：4.0  
 > 适用阶段：Phase 1 维护修复（`fix-phase1`）  
 > 前置基线：Phase 1（P01–P15）、Phase 1.1（P01–P08）、Phase 1.2（P01）  
 > 仓库路线图：`docs/plans/overview.md`
@@ -457,3 +457,217 @@ v1.0（P01–P07）在后端引入了 `turns` 表并收口了主 Loop 竞态，�
   4. 前端单测覆盖：`useTurnStore` 倒序分页前置合并、紧接 `GET /turns` 的单次批量 `GET /messages` 补齐、终态零重载原地收敛、无 `sessionStorage` 依赖、内联轮次错误展示、无顶部会话累计 Token。
   5. Playwright E2E 覆盖：草稿页与续轮统一入口、超 1 页长对话首屏 + 折叠卡片点开无额外请求 + 向上翻页、终态零全量重载、内联错误、运行中刷新页面通过 `turns/{turn_id}/events?after=0-0` 恢复。
   6. 全仓 7 项门禁全绿（`ruff`、`mypy`、`pytest`、`typecheck`、`vitest`、`vite build` + `build-frontend.sh`、Playwright E2E）。
+
+---
+
+## 9. v3.0 增量收口：前端错误展示规范、HTTP/SSE 边界、组件复用与 Store/Router 治理（F9）
+
+### 9.1 背景与目标
+
+在完成 v2.0（F8）Turn-First 重构后，对前端全量源码（`frontend/src/**`）的架构与体验 Review 暴露出 4 类基础工程债，若不先收口，将在 Phase 2（待办面板）、Phase 3（产物预览）引入更多页面与交互后持续放大：
+
+1. **错误展示无统一规范**：
+   - `AppStatusBanner` 放在 `AppShell` 默认插槽 `.app-shell__content` 内，在空态（`.app-shell--empty-stage` 设置 `margin-top: auto`）下会被挤到屏幕正中央；
+   - 除登录/注册/退出登录三处各自手写 `switch (code)` 外，工作区、启动页、重连态、轮次与工具错误均直接渲染后端原始英文 `error.message`（出现 `"操作失败 Conversation not found."` 之类的中英混排）；
+   - 访问不存在的 `/c/:conversationId`（404）后仍显示空态欢迎页但输入框锁死，状态自相矛盾；
+   - 发送消息失败同时触发顶部 `AppStatusBanner` 与输入框 `validationError` 双重报错；
+   - 缺乏瞬时轻提示（Toast）载体，一次性操作错误全部塞进不自动消失的横幅；
+   - `conversations.error`、`turns.buckets[].error` 只写不读，`hydrateTurnMessages` 后台补拉失败与复制失败被静默吞错。
+2. **HTTP/SSE 封装存在健壮性与扩展短板**：
+   - `BrowserHttpTransport` 缺少请求超时，且主动 `AbortError` 被吞成 `network_error`；
+   - `logout` 与 `deleteConversation` 绕过 `#request` 重复手写 `#send` 与不一致的状态码判据；
+   - `EventSource` 遇到 401/404 时无法读状态码，会停在 `reconnecting` 无限重连；`403 csrf_failed` 无统一恢复策略；
+   - `api/http.ts`（435 行）耦合传输层与全量业务接口，且依赖模块级可变回调 `configureBrowserApiAuthentication` 与 `createAppRouter()` 内隐式副作用装配。
+3. **组件重复、职责过重与流式性能隐患**：
+   - 桌面侧栏与移动抽屉重复 70+ 行账号菜单与主题按钮，主题按钮在 `AppAuthLayout` 重复第 3 遍；
+   - 删除确认与快捷键弹窗各自手写 backdrop（缺焦点陷阱/滚动锁），且快捷键业务弹窗侵入通用布局壳 `AppShell`；
+   - `AppLoginForm` / `AppRegisterForm` 重复密码输入框与校验逻辑，且 `submit()` 未拦截前端校验失败；
+   - `AppMessageList.vue`（390 行）职责过重，且流式 `watch` 在每个 token 到达时拼接整段会话全量内容做 diff（`O(总文本长度)`）；
+   - `AppMessageBubble.vue` 残留无调用方的 `assistant`/`streaming` 死分支，`AppStatusBanner.vue` 残留无调用方的 `failed` 分支。
+4. **Store 与 Router 边界耦合与路由缺陷**：
+   - 缺少 `/:pathMatch(.*)*` 兜底路由，`/c/:conversationId` 未在路由层约束正整数格式（导致首次加载与页内跳转行为不一致）；
+   - `App.vue` 启动重试成功后若原本停在 `/login` 等 `anonymousOnly` 路由，不会重定向至主页；
+   - `ConversationWorkspaceView.vue` 的 `route.params` `watch` 与 `useConversationWorkspace.ts` 之间靠脆弱的 `skipNextOpenConversationId` 标志位协调；
+   - `useConversationStreamStore` 直接跨 Store 改写 `conversations.current` 并将 `EventSource` 句柄存进 Pinia `state`；`useConversationStreaming` 与 `useConversationWorkspace` 形成双层重叠 Facade；`inputEnabled` / `activeTurnId` 多源定义；`session` 存在重复别名；`conversations.refresh()` 误用 `upsert()` 会将旧会话置顶；`turns.buckets` 无容量上限。
+
+#### 目标（Goals）
+- 建立全仓统一的**前端错误翻译层**与**5 级错误展示载体规范**，彻底消灭英文直出、Banner 居中错位、发送双报、404 锁死空态与静默吞错。
+- 加固并模块化 `frontend/src/api/`：补齐默认超时与取消区分、统一无响应体请求、显式装配认证生命周期、收口 SSE 鉴权/失效探测与 `csrf_failed` 恢复。
+- 抽离高频复用基础组件，解耦 `AppShell` 与 `AppMessageList`，修复流式渲染 `O(N)` `watch` 性能隐患与认证表单校验拦截缺陷，清理演进死代码。
+- 补齐 Router 兜底路由、参数正则与启动重试跳转闭环；收口 Store 职责、移除非状态连接句柄与多源真相，为 Phase 2/3 提供干净可扩展的前端基线。
+
+#### 非目标与反目标（Non-Goals / Anti-Goals）
+- **不修改任何后端代码、数据库 Schema 或已冻结的 HTTP/SSE 契约**（纯前端工程治理，完全消费现有 `docs/contracts/phase1/` 与 `fix-phase1` v2.0 协议）。
+- **不引入 Phase 2–5 任何业务能力**（待办面板、产物列表、重新生成按钮、取消生成、多主题皮肤等）。
+- **不得降低 TypeScript 严格检查选项**，不得在生产代码中使用 `any`、`as any` 或把测试专用后门写入 `frontend/src/`。
+- **不得引入新的重型状态管理或路由库**；继续在现有 Vue 3 + Pinia + Vue Router + Element Plus / Element-Plus-X 栈内完成收口。
+
+---
+
+### 9.2 备选方案对比与选型决策
+
+| 方案 | 概述 | 取舍 |
+| --- | --- | --- |
+| **方案 A：全量结构化前端治理（已选定，分波次实施）** | 统一错误规范（映射表 + Toast + 独立 `#banner` 槽 + 404 状态页）+ HTTP/SSE 封装加固与按领域拆分 + 复用组件抽离与性能修复 + Store/Router 边界收口，按 P0 → P1 → P2 拆 Plan 渐进交付。 | 一次清零前端 4 类基础工程债，建立长期可复用的错误与组件规范，直接服务 Phase 2/3 开发；零后端改动风险。 |
+| 方案 B：仅做 P0 缺陷止血 | 只修 `AppStatusBanner` 布局错位、英文直出、404 状态与路由守卫 bug，保留组件重复、API 膨胀与 Store/Router 耦合。 | 短期改动少，但错误载体仍缺 Toast 规范、流式性能与组件/Store 债务会直接带入 Phase 2，后续二次返工成本更高。 |
+
+选定 **方案 A**，合并纳入 `fix-phase1` v3.0（F9），不另开新 Phase。
+
+---
+
+### 9.3 前端错误展示规范（冻结前端约定）
+
+#### 1. 唯一错误语义翻译层（`frontend/src/errors/`）
+- 所有面向用户的错误文案必须经由唯一翻译入口（例如 `resolveUserError(error, context)`）产出强类型 `UserFacingError`：
+  ```ts
+  export type ErrorSeverity = "error" | "warning" | "info";
+  export type UserFacingError = Readonly<{
+    code: string;
+    message: string;
+    severity: ErrorSeverity;
+    retryable: boolean;
+    requestId: string | null;
+  }>;
+  ```
+- **严格禁止在 UI 层直接渲染原始 `error.message`**（包括后端英文文案与浏览器原生异常文案）。
+- `ERROR_CATALOG` 必须覆盖当前所有后端稳定错误码与前端传输错误码，并按需支持场景化中文兜底：
+  - **认证与安全**：`invalid_credentials`、`email_unavailable`、`auth_required`、`auth_service_unavailable`、`csrf_failed`、`request_validation_failed`；
+  - **会话与消息提交**：`conversation_not_found`、`turn_not_found`、`conversation_agent_busy`、`invalid_message_content`、`message_too_long`、`invalid_conversation_title`、`client_message_id_conflict`、`agent_loop_quota_exceeded`、`agent_launcher_unavailable`、`agent_launcher_closed`、`message_persistence_failed`、`invalid_cursor`、`invalid_page_size`、`invalid_turn_ids`、`turn_data_inconsistent`、`current_user_unavailable`；
+  - **Agent Loop 与 Tool**：`agent_execution_failed`、`agent_invalid_tool_call`、`server_restarted`、`tool_not_found`、`tool_invalid_arguments`、`tool_timeout`、`tool_output_too_large`、`tool_execution_failed`、`tool_batch_invalid`、`tool_call_duplicate`、`tool_batch_aborted`、`invalid_url`、`target_not_allowed`、`target_not_public`、`redirect_not_followed`、`unsupported_content_type`、`response_too_large`（以及流重置原因 `cursor_expired` / `stream_missing` / `terminal_stream_missing` / `corrupt_event`）；
+  - **前端传输与通用码**：`network_error`、`request_timeout`、`request_aborted`（主动取消默认静默，不提示错误）、`invalid_server_response`、`unexpected_http_error`、`stream_interrupted`、`internal_server_error`、`service_not_ready`、`route_not_found`、`method_not_allowed`。
+- 删除分散在 `LoginView.vue`、`RegisterView.vue`、`ConversationWorkspaceView.vue`、`useConversationWorkspace.ts` 及各 Store 中的局部 `describe*Error` / `mapStoreError` 重复函数。
+
+#### 2. 5 级错误展示载体规范（按作用域×生命周期严格分流，禁止一错双报）
+
+| 层级 | 展示载体 | 适用范围 | 约束 |
+| --- | --- | --- | --- |
+| **L1 表单/输入内联** | 字段或输入区下方提示（绑定 `aria-describedby`） | 前端可判定的校验错误：登录/注册字段校验、输入框空内容/超长、重命名空标题 | 用户修改输入即清除；不弹 Toast 或 Banner |
+| **L2 瞬时轻提示（Toast）** | 统一通知服务（薄封装 `ElMessage`，不占用文档流） | 一次性非阻断操作失败：重命名失败、删除失败、加载更多/更早失败、发送消息失败、退出登录失败、复制回复失败 | 3–5 秒自动消失、可手动关闭、同消息防抖去重；**发送失败仅通过 L2 Toast 反馈（同时保留草稿），Composer 不再重复显示第二条错误文案** |
+| **L3 持久状态条（Banner）** | `AppStatusBanner`，通过 `AppShell` 独立 `#banner` 插槽渲染于 `header` 下方、`content` 上方 | **仅承载持续性连接/系统态**：SSE `reconnecting`、流 `recovery`（带「重新连接」动作按钮） | **脱离 `.app-shell__content`**，在 `empty-stage` 下保持贴紧顶栏不居中漂移；不再承接一次性 `actionError`；移除无用的 `failed` 分支 |
+| **L4 实体/区块内联** | 归属实体卡片内的错误块（`role="alert"`） | 单轮失败（`AppAgentLoop`）、单次 Tool 失败（`AppToolCallCard`）、`hydrateTurnMessages` 步骤补拉失败（在受影响轮次或步骤区展示局部「步骤详情加载失败 + 重试」提示） | 经过统一错误翻译层转为中文；不上升到全局 Banner |
+| **L5 页面级状态** | 全页/主区居中可恢复状态页 | 启动 `bootstrap` 连接失败（`App.vue` 中文文案 + 重试按钮）；访问不存在的会话（`/c/:id` 返回 `conversation_not_found`） | 会话 404 展示明确中文状态页（「该对话不存在或已被删除」+「开始新对话」主按钮），**禁用或隐藏误导性的新对话欢迎页，绝不出现“假草稿空态 + 锁死输入框”** |
+
+#### 3. 无障碍与状态清理
+- 仅需要立即打断读屏的错误使用 `role="alert"`；重连/加载中保持 `role="status"`；图标与文字并行，不单靠颜色传达状态。
+- 清理全仓无消费方的 `conversations.error`；`turns.buckets[id]` 仅保留真正被 UI 消费的局部步骤补拉失败状态（如 `messagesError`），消除死字段。
+
+---
+
+### 9.4 HTTP 与 SSE 统一封装加固
+
+1. **请求超时与取消语义**：
+   - `BrowserHttpTransport` 支持可配置默认超时（默认 `15_000ms`，允许单次请求覆写或传入外部 `AbortSignal` 合并）；
+   - 区分 `AbortError`（主动取消 → `code = "request_aborted"`）、超时中止（`code = "request_timeout"`）与网络不可达（`code = "network_error"`），避免主动切会话/卸载取消被误报为网络故障。
+2. **统一无响应体请求通道与异常链保留**：
+   - 在 `ApiClient` 内抽出 `#requestVoid(method, path, expectedStatus, signal?, authentication?)`，收口 `logout`（204）与 `deleteConversation`（204），消除与 `#request` 割裂的手写 `#send` 分支；
+   - `mapHttpError` 在解析 `ErrorEnvelope` 失败时将捕获到的 `error` 透传给 `ApiError.originalCause`。
+3. **按领域拆分 `frontend/src/api/`**：
+   - 拆分为请求内核（`client.ts`：传输抽象、`ApiError`、`requestJson` / `requestVoid`、CSRF/401 钩子）+ 按领域组织的端点模块（`auth.ts`、`conversations.ts`、`turns.ts`）+ `event-stream.ts` + 统一聚合导出 `index.ts`（对外保持 `apiClient` 组合门面，平滑兼容调用方与测试）。
+4. **显式认证生命周期装配与鉴权/SSE 断连闭环**：
+   - 移除 `createAppRouter()` 内隐式调用 `installAuthLifecycle(router)`，改为在 `main.ts` 显式装配（单测按需显式调用或构造独立实例），消除路由工厂的隐藏全局副作用；
+   - **HTTP `403 csrf_failed` 恢复**：受保护写请求收到 `403 csrf_failed` 时，通过受控一次性 `bootstrap()` 刷新 CSRF Token（或检测已 401 走登出收敛）后按契约给出明确恢复行为（不陷入死循环重试）；
+   - **SSE 断连鉴权/失效探测**：`EventSource` 触发 `error` 进入 `reconnecting` 时，受控触发一次单飞探测（复核当前 Turn 或 Session 状态）：若返回 `401` 则走统一 `onUnauthorized` 登出跳登录；若 Turn 已进入终态或 `404` 则原地收敛并关闭流，**禁止在 401/404 下无限 `reconnecting`**。
+
+---
+
+### 9.5 组件复用抽离、瘦身与性能优化
+
+1. **抽取高频复用组件**：
+   - **`AppThemeToggle.vue`**：统一 `AppShell`（桌面/移动）与 `AppAuthLayout` 共 3 处重复的主题切换按钮与图标过渡。
+   - **`AppAccountMenu.vue`**：统一 `AppShell` 桌面侧栏与移动抽屉中重复的账号头像、菜单触发器与菜单项（采用 `ElDropdown` 替代手写全局 `document` 点击监听，通过 prop 控制是否展示“快捷键说明”）。
+   - **`AppModal.vue` + `AppConfirmDialog.vue` + `AppShortcutsDialog.vue`**：统一替换 `ConversationWorkspaceView.vue` 和 `AppShell.vue` 中的手写 `.mera-dialog-backdrop`，提供一致的遮罩、ESC 关闭、滚动锁与无障碍焦点管理（焦点陷阱 + 关闭后焦点归位），并将快捷键说明业务弹窗移出通用布局壳 `AppShell`。
+   - **`AppPasswordInput.vue`** 与共享认证校验函数（`src/components/auth-validation.ts`）：收口 `AppLoginForm.vue` 与 `AppRegisterForm.vue` 重复的密码显隐控件、邮箱/密码校验规则与错误摘要聚焦逻辑；**修复两表单 `submit()` 不拦截前端校验失败仍直接触发提交的缺陷**。
+   - **`AppBrandLockup.vue`**（或扩展 `AppBrandMark.vue` 支持品牌名锁排）：收口 `App.vue`、`AppAuthLayout.vue`、`AppConversationSidebar.vue` 3 处重复结构。
+2. **拆分过重组件与修复流式性能隐患**：
+   - 拆分 **`AppEmptyStage.vue`**（承载欢迎语与快捷提问列表）与 **`useMessageListScroll.ts`**（承载自动跟随底部、`IntersectionObserver` 顶部触发、前置翻页 `scrollTop` 锚定），将 `AppMessageList.vue` 瘦身为清晰的列表编排组件。
+   - **修复流式 `O(N)` `watch` 性能隐患**：将 `AppMessageList.vue` 中每次 token 到达时拼接整段会话全量正文的 `watch`，改为仅观察 `O(1)` 轻指标（条目数、末条/活跃轮次条目数与最新流式内容字符长度、工具数/状态签名），确保长对话流式输出零全量字符串拼接开销。
+3. **清理演进死代码**：
+   - 精简 `AppMessageBubble.vue`（移除已由 `AppAgentLoop` 完全取代的 `assistant` / `streaming` 死分支，或清晰重命名/限定为纯用户消息展示，同时保持测试选择器兼容）；
+   - 移除 `AppStatusBanner.vue` 无调用方的 `failed` 类型与分支。
+
+---
+
+### 9.6 Store 与 Router 边界治理
+
+#### Router 治理
+1. **兜底路由与参数正则约束**：
+   - 将会话路由收紧为 `path: "/c/:conversationId([1-9][0-9]*)"`；
+   - 新增通配兜底路由 `/:pathMatch(.*)*`：已登录用户访问未知路径或非法会话 ID 时展示明确中文 404 状态页（提供「返回首页 / 开始新对话」按钮），未登录用户经守卫统一跳转 `/login`（不绕过鉴权，也不渲染白屏）。
+2. **修复 `App.vue` 启动重试后的路由死锁**：
+   - 点击连接失败页「重试」使 `session.bootstrap()` 成功后，若当前路由为 `anonymousOnly`（如 `/login`、`/register`），自动重定向到 `sanitizeRedirect(route.query.redirect)`；若变为 `anonymous` 且当前路由需鉴权，则跳转 `login`。
+3. **消除路由同步撕裂与 `skipNextOpenConversationId` 标志位**：
+   - 将 `route.params.conversationId` 的初始化与变化监听统一收口到工作区路由同步逻辑中，依靠 `openConversation` 既有幂等守卫与请求代次 token 防竞态，**彻底删除 `skipNextOpenConversationId` 脆弱标志位**；
+   - 移除 `useConversationWorkspace.initialize()` 中与 `router.beforeEach` 重复的 `session.load()` 调用（若需兼容独立单测可保留显式前置契约）。
+
+#### Store 治理
+1. **非状态连接句柄移出 Pinia `state`**：
+   - 将活跃 `BaseStreamSubscription`（`EventSource` 连接实例）移出 `useConversationStreamStore` 的响应式 `state`，改由模块级/实例作用域的连接控制器持有，Store `state` 仅保留纯状态字段（`stream`、`connectionState`、`transportError`）。
+2. **明确跨 Store 写入与 Facade 边界**：
+   - `useConversationStreamStore` 不再直接覆写 `conversations.current = ...`，改为调用 `useConversationStore` 提供的明确语义 action（如 `acceptSubmitted(conversation)`）；
+   - 合并或清晰分层 `useConversationStreaming` 与 `useConversationWorkspace`：消除同一视图同时直接读写 4 个 Store 又套一层重叠 Facade 的现象，保证工作区对会话/轮次/流的编排只有单一清晰入口。
+3. **消除多源真相与冗余别名**：
+   - 统一收敛 `inputEnabled` 与 `activeTurnId` 的单一计算口径（明确优先以 `stream` 活跃态 → `turns.activeTurnId` → `conversations.current.active_turn_id` 的一致推导，不在 4 处重复拼装）；
+   - 清理 `useSessionStore` 中重复别名（统一保留 `isAuthenticated`、`bootstrap()`、`markAnonymous()`，淘汰冗余的 `isReady` / `load()` / `clear()`）。
+4. **修复隐蔽行为瑕疵与内存治理**：
+   - 修复 `conversations.refresh()` 误用 `upsert()` 导致后台刷新旧会话时强行置顶侧栏的问题，改为 `updateInPlace()`；
+   - 为 `useTurnStore.buckets` 引入有界 LRU 淘汰策略（默认保留最近 10 个非活跃会话，永不淘汰当前打开或运行中的会话），防止长会话切换持续增长内存。
+
+---
+
+### 9.7 F9 留给实施阶段（Builder）的决策项与完成定义（DoD）
+
+#### Builder 自主决策项
+- Toast 服务内部直接基于 `ElMessage` 还是自定义轻量浮层组件实现（需满足：不占位文档流、自动消失、可手动关闭、可单测注入/拦截、满足无障碍与语义 CSS Token 规范）。
+- `AppModal` 采用薄封装 `ElDialog` 还是自研无障碍对话框（需确保具备焦点陷阱、滚动锁、ESC 关闭与焦点归位）。
+- 新抽离组件使用 `<style scoped>` 还是按模块拆分 `frontend/src/styles/`；是否同步将 `ElementPlus` / `ElementPlusX` 调整为按需引入以优化产物体积。
+- `useTurnStore.buckets` LRU 默认上限常数（建议 10）与 SSE 断连探测的最小退避间隔。
+
+#### F9 完成定义（Definition of Done）
+1. **错误展示规范落地**：
+   - 全仓所有面向用户的错误路径均走 `frontend/src/errors/` 统一中文翻译，前端单测覆盖所有已冻结错误码与未知码兜底，无任何后端英文 `error.message` 透出；
+   - `AppShell` 提供独立 `#banner` 插槽，空态下持久横幅贴紧顶栏不居中漂移；
+   - 一次性操作错误走 Toast，发送失败不再出现 Banner + Composer 双报；
+   - 访问不存在的 `/c/:id`（404）展示明确中文状态页及「开始新对话」主按钮，不再呈现“欢迎空态 + 锁死输入框”；
+   - `hydrateTurnMessages` 补拉失败提供局部重试提示，不再静默吞错。
+2. **HTTP/SSE 封装加固**：
+   - 单测覆盖默认超时（`request_timeout`）、主动取消（`request_aborted`）、`#requestVoid`（`logout`/`deleteConversation`）、`403 csrf_failed` 恢复、SSE 401/404 探测收敛（不无限重连）以及 `main.ts` 显式认证装配。
+3. **组件复用与性能修复**：
+   - 完成 `AppThemeToggle`、`AppAccountMenu`、`AppModal` / `AppConfirmDialog` / `AppShortcutsDialog`、`AppPasswordInput`、`AppEmptyStage`、`useMessageListScroll` 抽离与死代码清理；
+   - 单测覆盖认证表单前端校验拦截（非法表单不触发 submit）与 `AppMessageList` 滚动跟随/前置锚定行为，确认流式 `watch` 不再拼接整段历史正文。
+4. **Store & Router 治理**：
+   - 单测覆盖兜底 404 路由、非法 `/c/abc` 路由拦截、`App.vue` 重试后 `anonymousOnly` 自动重定向、无 `skipNextOpenConversationId` 幂等导航、`EventSource` 句柄不在 Pinia state、`conversations.refresh()` 保持原排序不置顶、`turns.buckets` LRU 淘汰与活跃会话豁免。
+5. **全仓门禁与静态产物**：
+   - `pnpm --dir frontend typecheck`
+   - `pnpm --dir frontend test`
+   - `pnpm --dir frontend build` & `./scripts/build-frontend.sh`
+   - Playwright E2E（覆盖 404 会话状态页与恢复、发送失败单出口 Toast + 草稿保留、空态持久横幅位置、表单校验拦截及既有核心回归用例）
+   - 后端门禁保持零回退（`uv run ruff check backend`、`uv run mypy backend/app`、`uv run pytest`）。
+
+---
+
+## 10. F10：后端并发、协程、数据结构、多 Worker 租约与代码去重加固（v4.0）
+
+### 10.1 目标与范围
+
+基于全量后端 Review，针对 Phase 1 / 1.1 / 1.2 / `fix-phase1` 后端代码执行四维度工程加固，并支持**多 Worker / 滚动发布**：
+
+1. **多 Worker 租约与安全恢复**：
+   - `turns` 表新增 `lease_owner VARCHAR(128) NULL` 与 `lease_expires_at TIMESTAMPTZ NULL` 及部分索引 `ix_turns_running_lease_expires`（无物理外键）。
+   - 每个应用实例持有唯一 `worker_id`；创建运行中 `Turn` 时写入租约，`AgentRunner` 运行期间通过受托管后台心跳协程定期续约（失约则中止执行）。
+   - `LoopRecoveryService` 仅回收已过期的运行中 `Turn`（`lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp()`），分批扫描（`LIMIT 200`）且隔离单条异常；孤儿会话修复与 `soft_delete_with_messages` 均校验不存在运行中 `Turn`；由 `application_lifespan` 托管周期性后台回收协程，彻底消除多 Worker / 滚动发布误杀。
+2. **SSE / Runner / 并发一致性**：
+   - 修复 SSE 终态回放空洞（非 `RUNNING` 时先非阻塞排空 `current` 之后全部剩余条目再判定终态）；失败路径增加有界排空窗口避免误发 `TERMINAL_STREAM_MISSING`；`AgentRunner` 避免在已发 `LOOP_COMPLETED`/`[DONE]` 后再追加 `LOOP_FAILED`；`graph.astream(...)` 包裹 `contextlib.aclosing(...)` 避免孤儿工具任务与 `fail_and_repair` 竞争。
+   - SSE 心跳节流 `passive_session_is_valid()`（按心跳间隔而非逐 Token 查 Redis + PG），`pending_done` 采用有界指数退避，心跳原子调用 `EXPIRE` 续期活跃流 TTL，消除双次 `_validate_entry`，隔离阻塞 SSE Redis 连接池并配置操作超时与异常收尾。
+   - 多语句只读查询（`list_active_turns_page`、`get_turn_detail`、`_resolve_integrity_error`）使用 `REPEATABLE READ READ ONLY` 快照，消除并发软删/完成导致的误报 HTTP 500 与矛盾 `active_turn_id`。
+3. **安全、资源边界、数据库与协程生命周期**：
+   - `validate_unsafe_request_metadata` 改为先校验请求头、再通过 `request.stream()` 有界分块读取请求体，消除未鉴权 OOM DoS；`web_fetch` 通过固定解析 IP 的自定义 `httpcore.AsyncNetworkBackend` 消除 DNS Rebinding TOCTOU、预构建共享 `SSLContext` 消除事件循环阻塞读证书、发送 `Accept-Encoding: identity` 防止解压炸弹。
+   - 修订 Phase 1.1 认证 D07/D08：PostgreSQL 短事务先提交，再在事务外签发新 Redis Session，最后 best-effort 撤销 `old_token`；登录在短事务中持锁校验账号与密码哈希/CAS，再签发新会话；`BoundedArgon2PasswordHasher` 修复 `_capacity.acquire()` 后未复查 `_closed`、取消排队任务、`future.exception()` 消费与 `aclose` `finally` 清理；Redis Session Lua 合并脚本并容忍有界 NTP 回拨（`<= 5000ms`）。
+   - 数据库引擎与 Redis 客户端配置明确的连接池上限与超时；`User` ORM 补齐 `uq_users_normal_email_ci`；修复 `0002` 离线 `--sql` 迁移；补齐 `conversations` 运行态部分索引与分页 tie-break 索引、`turns`/`messages` CHECK 约束与 `list_step_messages_for_turns` 行上限；`TaskRegistry.shutdown()` 保留超时任务强引用，`application_lifespan` 独立隔离每个资源关闭步骤；`/health/ready` 校验 `app.state.ready` 并并发探测 PG/Redis；日志队列有界、控制台日志入后台队列且 `shutdown_logging` 移除 `QueueHandler`。
+4. **代码去重与收敛**：
+   - 收敛 `ParallelToolBatch` 为每槽位 `asyncio.Event` + 同步 `abort()`；精简 `InternalToolCompleted`/`InternalToolFailed`；统一工具调用规范化、工具错误 JSON 信封、公共 Schema、错误工厂、路径参数、兜底方法表（补齐 `TRACE`）与设置访问器；移除生产代码中的 `AuthenticatedSession | int` 测试分支。
+
+### 10.2 完成定义（DoD）
+
+- 新增可逆 Alembic 迁移 `20261205_0005_fix_phase1_f10_backend_hardening.py` 通过真实 PostgreSQL `upgrade -> downgrade -> upgrade` 与 `alembic upgrade head --sql` 离线验证，全库零物理外键。
+- 所有新增与既有后端测试通过（真实 PostgreSQL + 真实 Redis，竞态以 `asyncio.Event`/barrier 确定性验证）。
+- `uv run ruff check backend`、`uv run python -m mypy backend/app`、`uv run python -m pytest` 全部绿色通过。

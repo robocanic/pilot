@@ -19,6 +19,16 @@ class _ConstraintNameError(Protocol):
     constraint_name: str | None
 
 
+def extract_constraint_name(error: IntegrityError) -> str | None:
+    """Extract the PostgreSQL constraint name from an IntegrityError cause chain."""
+    current: BaseException | None = error.orig
+    while current is not None:
+        if isinstance(current, _ConstraintNameError):
+            return current.constraint_name
+        current = current.__cause__
+    return None
+
+
 class UserRepository:
     """Database operations for the tenant boundary."""
 
@@ -71,9 +81,10 @@ class UserRepository:
         )
         self._session.add(model)
         try:
-            await self._session.flush()
+            async with self._session.begin_nested():
+                await self._session.flush()
         except IntegrityError as error:
-            if self._constraint_name(error) == "uq_users_normal_email_ci":
+            if extract_constraint_name(error) == "uq_users_normal_email_ci":
                 raise EmailUnavailable from error
             raise
         return to_user_record(model)
@@ -99,12 +110,3 @@ class UserRepository:
             .returning(User.id)
         )
         return (await self._session.scalar(statement)) is not None
-
-    @staticmethod
-    def _constraint_name(error: IntegrityError) -> str | None:
-        current: BaseException | None = error.orig
-        while current is not None:
-            if isinstance(current, _ConstraintNameError):
-                return current.constraint_name
-            current = current.__cause__
-        return None

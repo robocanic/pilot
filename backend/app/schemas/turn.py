@@ -10,6 +10,7 @@ from backend.app.schemas.common import (
     ApiModel,
     CursorPageResponse,
     EntityId,
+    ResourceError,
     SequenceNumber,
     UtcDatetime,
 )
@@ -18,9 +19,8 @@ from backend.app.schemas.sse import TurnUsageResponse
 from pydantic import Field, model_validator
 
 
-class TurnError(ApiModel):
-    code: str
-    message: str
+class TurnError(ResourceError):
+    """Stable sanitized turn error."""
 
 
 class TurnUserMessageResponse(ApiModel):

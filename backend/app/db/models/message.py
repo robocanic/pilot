@@ -27,6 +27,7 @@ class Message(AuditMixin, Base):
 
     __tablename__ = "messages"
     __table_args__ = (
+        CheckConstraint("sequence_no > 0", name="sequence_no_positive"),
         UniqueConstraint(
             "conversation_id",
             "sequence_no",

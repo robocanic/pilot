@@ -1,13 +1,22 @@
 """Parallel Tool execution with ordered persistence and lifecycle events."""
 
+from __future__ import annotations
+
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import override
 
 from backend.app.agent.contracts import (
     BaseMessagePersistence,
     BaseToolExecutor,
+)
+from backend.app.agent.middleware._common import (
+    AgentFatalError,
+    NormalizedToolCall,
+    extract_normalized_tool_calls,
+    write_internal_event,
 )
 from backend.app.agent.models import (
     AgentExecutionContext,
@@ -19,30 +28,19 @@ from backend.app.agent.models import (
     ToolExecutionResult,
     ToolInvocation,
 )
-from backend.app.agent.tools.base import ToolErrorCode
+from backend.app.agent.tools.base import (
+    TOOL_JSON_OBJECT_ADAPTER,
+    ToolErrorCode,
+    tool_error_result,
+)
 from backend.app.agent.tools.parallel import ParallelToolBatch, ParallelToolCoordinator
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import AIMessage, ToolMessage
-from langgraph.config import get_stream_writer
 from langgraph.types import Command
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import ValidationError
 
-_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
-_INVALID_ARGUMENTS_RESULT = ToolExecutionResult(
-    success=False,
-    content=json.dumps(
-        {
-            "error": {
-                "code": ToolErrorCode.INVALID_ARGUMENTS.value,
-                "message": "The tool arguments are invalid.",
-            }
-        },
-        separators=(",", ":"),
-        sort_keys=True,
-    ),
-    error_code=ToolErrorCode.INVALID_ARGUMENTS.value,
-)
+_INVALID_ARGUMENTS_RESULT = tool_error_result(ToolErrorCode.INVALID_ARGUMENTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,59 +80,35 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
         self._pending: dict[str, _PendingToolCall] = {}
 
     def register_batch(self, message: AIMessage) -> None:
+        normalized = extract_normalized_tool_calls(
+            message,
+            error_factory=ToolExecutionStateError,
+        )
+        self.register_normalized_batch(normalized)
+
+    def register_normalized_batch(
+        self,
+        normalized_calls: Sequence[NormalizedToolCall],
+    ) -> None:
+        if self._pending:
+            for leftover in self._pending.values():
+                leftover.batch.abort()
+            self._pending.clear()
+            raise ToolExecutionStateError(
+                "agent_tool_batch_undrained",
+                "A previous Tool Call batch did not finish before a new batch started.",
+            )
         invocations: list[ToolInvocation] = []
         invalid_ids: set[str] = set()
-        for call in message.tool_calls:
-            tool_call_id = call["id"]
-            if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-                raise ToolExecutionStateError(
-                    "agent_tool_call_id_missing",
-                    "The model returned a Tool Call without an identifier.",
-                )
+        for index, call in enumerate(normalized_calls):
+            if call.is_invalid:
+                invalid_ids.add(call.tool_call_id)
             invocations.append(
                 ToolInvocation(
-                    tool_call_id=tool_call_id,
-                    name=call["name"],
-                    arguments=json.dumps(
-                        _JSON_OBJECT.validate_python(call["args"]),
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                        sort_keys=True,
-                    ),
-                    index=len(invocations),
-                    context=self._context,
-                )
-            )
-        for invalid_call in message.invalid_tool_calls:
-            tool_call_id = invalid_call.get("id")
-            name = invalid_call.get("name")
-            raw_args = invalid_call.get("args")
-            if (
-                not isinstance(tool_call_id, str)
-                or not tool_call_id.strip()
-                or not isinstance(name, str)
-                or not name.strip()
-            ):
-                raise ToolExecutionStateError(
-                    "agent_invalid_tool_call",
-                    "The model returned a malformed Tool Call.",
-                )
-            if raw_args is None:
-                arguments = ""
-            elif isinstance(raw_args, str):
-                arguments = raw_args
-            else:
-                raise ToolExecutionStateError(
-                    "agent_invalid_tool_call",
-                    "The model returned a malformed Tool Call.",
-                )
-            invalid_ids.add(tool_call_id)
-            invocations.append(
-                ToolInvocation(
-                    tool_call_id=tool_call_id,
-                    name=name,
-                    arguments=arguments,
-                    index=len(invocations),
+                    tool_call_id=call.tool_call_id,
+                    name=call.name,
+                    arguments=call.arguments,
+                    index=index,
                     context=self._context,
                 )
             )
@@ -164,18 +138,22 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
                 "agent_tool_call_id_missing",
                 "The Agent runtime scheduled a Tool Call without an identifier.",
             )
-        pending = self._pending.get(tool_call_id)
+        pending = self._pending.pop(tool_call_id, None)
         if pending is None:
             raise ToolExecutionStateError(
                 "agent_tool_call_unregistered",
                 "The Agent runtime scheduled an unregistered Tool Call.",
             )
         invocation = pending.invocation
-        _validate_request(
-            request,
-            invocation,
-            is_invalid_tool_call=pending.is_invalid_tool_call,
-        )
+        try:
+            _validate_request(
+                request,
+                invocation,
+                is_invalid_tool_call=pending.is_invalid_tool_call,
+            )
+        except BaseException:
+            pending.batch.abort()
+            raise
         executor = (
             _INVALID_ARGUMENTS_EXECUTOR
             if pending.is_invalid_tool_call
@@ -185,9 +163,8 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
             invocation,
             executor,
             on_start=_write_tool_started,
-            commit_result=self._commit_result,
+            commit_result=partial(self._commit_result, batch=pending.batch),
         )
-        del self._pending[tool_call_id]
         return ToolMessage(
             content=result.content,
             tool_call_id=tool_call_id,
@@ -199,9 +176,13 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
         self,
         invocation: ToolInvocation,
         result: ToolExecutionResult,
+        *,
+        batch: ParallelToolBatch,
     ) -> None:
         persisted = await self._persistence.persist_tool_result(invocation, result)
-        _write_internal_event(
+        if batch.is_aborted:
+            return
+        write_internal_event(
             InternalAgentEvent(
                 root=InternalMessagePersisted(
                     message=persisted,
@@ -211,29 +192,28 @@ class ToolExecutionMiddleware(AgentMiddleware[AgentState[None], None]):
         if result.success:
             terminal_event = InternalAgentEvent(
                 root=InternalToolCompleted(
-                    invocation=invocation,
-                    result=result,
-                    message=persisted,
+                    tool_call_id=invocation.tool_call_id,
+                    message_id=persisted.id,
                 )
             )
         else:
+            if result.error_code is None:
+                raise ToolExecutionStateError(
+                    "agent_tool_error_code_missing",
+                    "A failed Tool result omitted its stable error code.",
+                )
             terminal_event = InternalAgentEvent(
                 root=InternalToolFailed(
-                    invocation=invocation,
-                    result=result,
-                    message=persisted,
+                    tool_call_id=invocation.tool_call_id,
+                    message_id=persisted.id,
+                    error_code=result.error_code,
                 )
             )
-        _write_internal_event(terminal_event)
+        write_internal_event(terminal_event)
 
 
-class ToolExecutionStateError(RuntimeError):
+class ToolExecutionStateError(AgentFatalError):
     """Stable fatal error for graph/application Tool state mismatches."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.safe_message = message
 
 
 def _validate_request(
@@ -243,7 +223,7 @@ def _validate_request(
     is_invalid_tool_call: bool,
 ) -> None:
     try:
-        arguments = _JSON_OBJECT.validate_python(request.tool_call["args"])
+        arguments = TOOL_JSON_OBJECT_ADAPTER.validate_python(request.tool_call["args"])
     except ValidationError as exc:
         raise ToolExecutionStateError(
             "agent_tool_request_invalid",
@@ -272,12 +252,8 @@ def _validate_request(
         )
 
 
-def _write_internal_event(event: InternalAgentEvent) -> None:
-    get_stream_writer()(event.model_dump(mode="json"))
-
-
 def _write_tool_started(invocation: ToolInvocation) -> None:
-    _write_internal_event(
+    write_internal_event(
         InternalAgentEvent(
             root=InternalToolStarted(
                 invocation=invocation,

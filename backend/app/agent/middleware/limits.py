@@ -3,19 +3,15 @@
 from collections.abc import Awaitable, Callable
 from typing import override
 
+from backend.app.agent.middleware._common import AgentFatalError
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage
 from langgraph.runtime import Runtime
 
 
-class AgentLimitError(RuntimeError):
+class AgentLimitError(AgentFatalError):
     """A client-safe fatal loop limit error."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.safe_message = message
 
 
 class LimitMiddleware(AgentMiddleware[AgentState[None], None]):

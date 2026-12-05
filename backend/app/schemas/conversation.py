@@ -12,6 +12,7 @@ from backend.app.schemas.common import (
     ApiModel,
     CursorPageResponse,
     EntityId,
+    ResourceError,
     UtcDatetime,
 )
 from pydantic import Field, field_validator, model_validator
@@ -63,9 +64,8 @@ class ConversationUpdate(ApiModel):
         return value.strip()
 
 
-class ConversationError(ApiModel):
-    code: str
-    message: str
+class ConversationError(ResourceError):
+    """Stable sanitized conversation error."""
 
 
 class ConversationSummary(ApiModel):

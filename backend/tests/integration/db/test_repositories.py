@@ -407,6 +407,15 @@ async def test_message_order_idempotency_unmatched_tool_calls_and_soft_delete(
     assert conversation_before_delete is not None
     await db_session.rollback()
     async with db_session.begin():
+        # Deleting while a Turn is still RUNNING must be refused even if Conversation is IDLE.
+        assert await conversations.soft_delete_with_messages(1, conversation_id) is None
+        await turns.mark_completed(
+            1,
+            conversation_id,
+            turn.id,
+            final_message_id=assistant.id,
+            first_token_at=None,
+        )
         deleted = await conversations.soft_delete_with_messages(1, conversation_id)
     assert deleted is not None
     assert deleted.updated_at > conversation_before_delete.updated_at
@@ -1370,11 +1379,21 @@ async def test_create_running_for_user_and_get_normal_with_active_turn(
                 model="gpt-4o-mini",
             ),
         )
+        inactive_final_msg = await messages.create_assistant(
+            1,
+            created.id,
+            CreateAssistantMessage(
+                sequence_no=3,
+                request_message_id=user_msg.id,
+                turn_id=inactive_running.id,
+                content="inactive done",
+            ),
+        )
         await turns.mark_completed(
             1,
             created.id,
             inactive_running.id,
-            final_message_id=final_msg.id,
+            final_message_id=inactive_final_msg.id,
             first_token_at=None,
         )
         await conversations.mark_idle(1, created.id)

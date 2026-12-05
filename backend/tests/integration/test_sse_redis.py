@@ -22,7 +22,9 @@ from backend.app.agent import (
 )
 from backend.app.api.dependencies import RedisAgentEventSinkFactory
 from backend.app.api.v1 import build_events_router
+from backend.app.auth import CsrfToken, SessionKeyDigest, SessionToken
 from backend.app.common.config import Settings
+from backend.app.db import RecordStatus, UserRecord, UserRole
 from backend.app.schemas import (
     AgentEventEnvelope,
     AgentEventType,
@@ -41,6 +43,7 @@ from backend.app.services import (
     RedisStreamEntry,
     RedisStreamId,
 )
+from backend.app.services.authentication import AuthenticatedSession
 from backend.tests.support.streaming import FixtureEventProducer
 from fastapi import FastAPI, Request
 from httpx import ASGITransport, AsyncClient
@@ -945,14 +948,38 @@ async def test_events_router_replays_fixture_with_sse_headers(
         )
         app = FastAPI()
         app.state.settings = settings
+        fake_session = AuthenticatedSession(
+            user=UserRecord(
+                id=1,
+                email="sse@example.com",
+                display_name="SSE User",
+                role=UserRole.USER,
+                status=RecordStatus.NORMAL,
+                created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
+            ),
+            token=SessionToken("A" * 43),
+            key_digest=SessionKeyDigest("a" * 64),
+            csrf_token=CsrfToken("B" * 43),
+        )
 
-        async def current_user_id(request: Request) -> int:
+        class _AlwaysValidAuthService:
+            async def authenticate_passive(
+                self,
+                token: SessionToken,
+            ) -> AuthenticatedSession:
+                del token
+                return fake_session
+
+        app.state.authentication_service = _AlwaysValidAuthService()
+
+        async def current_session(request: Request) -> AuthenticatedSession:
             del request
-            return 1
+            return fake_session
 
         events_router = build_events_router(
             service,
-            current_session_dependency=current_user_id,
+            current_session_dependency=current_session,
         )
         app.include_router(events_router)
 

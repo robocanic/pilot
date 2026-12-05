@@ -140,6 +140,7 @@ def http_app(
         authentication_service=authentication_service,
         token_codec=token_codec,
     )
+    app.state.ready = True
     return app
 
 

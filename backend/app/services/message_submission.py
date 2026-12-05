@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import datetime
 from http import HTTPStatus
 from uuid import UUID
@@ -27,6 +29,8 @@ from backend.app.db import (
     TurnRecord,
     TurnRepository,
     UserRepository,
+    extract_constraint_name,
+    read_only_scope,
     session_scope,
 )
 from backend.app.schemas.common import (
@@ -34,9 +38,17 @@ from backend.app.schemas.common import (
     DEFAULT_CONVERSATION_TITLE,
     MAX_CONVERSATION_TITLE_LENGTH,
 )
+from backend.app.services.errors import (
+    conversation_busy,
+    conversation_not_found,
+    current_user_unavailable,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+_LOGGER = logging.getLogger(__name__)
+_USER_CLIENT_MESSAGE_CONSTRAINT = "uq_messages_user_client_message"
 
 
 class TurnSubmissionResult(BaseModel):
@@ -62,6 +74,8 @@ class MessageSubmissionService:
         max_message_length: int,
         provider_name: str,
         model_name: str,
+        lease_owner: str | None = None,
+        lease_ttl_seconds: float | None = None,
     ) -> None:
         if max_active_loops_per_user <= 0:
             raise ValueError("max_active_loops_per_user must be positive")
@@ -77,6 +91,8 @@ class MessageSubmissionService:
         self._max_message_length = max_message_length
         self._provider_name = provider_name
         self._model_name = model_name
+        self._lease_owner = lease_owner
+        self._lease_ttl_seconds = lease_ttl_seconds
 
     async def submit(
         self,
@@ -134,6 +150,9 @@ class MessageSubmissionService:
                     client_message_id=client_message_id,
                 )
         except IntegrityError as exc:
+            constraint = extract_constraint_name(exc)
+            if constraint is not None and constraint != _USER_CLIENT_MESSAGE_CONSTRAINT:
+                raise _message_persistence_failed() from exc
             replay = await self._resolve_integrity_error(
                 user_id=user_id,
                 conversation_id=conversation_id,
@@ -157,8 +176,26 @@ class MessageSubmissionService:
         )
         try:
             self._launcher.start(request)
+        except asyncio.CancelledError:
+            await self._best_effort_repair_launch_failure(
+                user_id=user_id,
+                conversation_id=target_conversation_id,
+                request_message_id=result.user_message.id,
+                turn_id=result.turn.id,
+                claimed_started_at=result.conversation.agent_started_at,
+            )
+            raise
+        except AppError:
+            await self._best_effort_repair_launch_failure(
+                user_id=user_id,
+                conversation_id=target_conversation_id,
+                request_message_id=result.user_message.id,
+                turn_id=result.turn.id,
+                claimed_started_at=result.conversation.agent_started_at,
+            )
+            raise
         except Exception as exc:
-            await self._repair_launch_failure(
+            await self._best_effort_repair_launch_failure(
                 user_id=user_id,
                 conversation_id=target_conversation_id,
                 request_message_id=result.user_message.id,
@@ -229,6 +266,8 @@ class MessageSubmissionService:
                     is_active=True,
                     provider=self._provider_name,
                     model=self._model_name,
+                    lease_owner=self._lease_owner,
+                    lease_ttl_seconds=self._lease_ttl_seconds,
                 ),
             )
             return TurnSubmissionResult(
@@ -315,6 +354,8 @@ class MessageSubmissionService:
                     is_active=True,
                     provider=self._provider_name,
                     model=self._model_name,
+                    lease_owner=self._lease_owner,
+                    lease_ttl_seconds=self._lease_ttl_seconds,
                 ),
             )
             running = await conversations.mark_running(user_id, conversation_id)
@@ -336,7 +377,7 @@ class MessageSubmissionService:
         conversation_id: int | None,
         client_message_id: UUID,
     ) -> TurnSubmissionResult | None:
-        async with session_scope(self._session_factory) as session:
+        async with read_only_scope(self._session_factory, repeatable_read=True) as session:
             existing = await MessageRepository(session).find_by_user_client_message_id(
                 user_id,
                 client_message_id,
@@ -447,6 +488,34 @@ class MessageSubmissionService:
             idempotent_replay=True,
         )
 
+    async def _best_effort_repair_launch_failure(
+        self,
+        *,
+        user_id: int,
+        conversation_id: int,
+        request_message_id: int,
+        turn_id: int,
+        claimed_started_at: datetime | None,
+    ) -> None:
+        try:
+            await asyncio.shield(
+                self._repair_launch_failure(
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    request_message_id=request_message_id,
+                    turn_id=turn_id,
+                    claimed_started_at=claimed_started_at,
+                )
+            )
+        except Exception as repair_exc:
+            _LOGGER.error(
+                "Failed to repair turn after launcher error "
+                "(conversation_id=%s, turn_id=%s, exception_type=%s)",
+                conversation_id,
+                turn_id,
+                type(repair_exc).__name__,
+            )
+
     async def _repair_launch_failure(
         self,
         *,
@@ -504,28 +573,9 @@ def _derive_title(content: str) -> str:
     return cleaned[:AUTO_CONVERSATION_TITLE_LENGTH] or DEFAULT_CONVERSATION_TITLE
 
 
-def _conversation_not_found() -> AppError:
-    return AppError(
-        code="conversation_not_found",
-        message="Conversation not found.",
-        http_status=HTTPStatus.NOT_FOUND,
-    )
-
-
-def _current_user_unavailable() -> AppError:
-    return AppError(
-        code="current_user_unavailable",
-        message="The current user is unavailable.",
-        http_status=HTTPStatus.SERVICE_UNAVAILABLE,
-    )
-
-
-def _conversation_busy() -> AppError:
-    return AppError(
-        code="conversation_agent_busy",
-        message="This conversation already has a running agent loop.",
-        http_status=HTTPStatus.CONFLICT,
-    )
+_conversation_not_found = conversation_not_found
+_current_user_unavailable = current_user_unavailable
+_conversation_busy = conversation_busy
 
 
 def _client_message_id_conflict() -> AppError:
