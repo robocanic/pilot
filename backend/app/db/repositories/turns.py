@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from backend.app.agent import TurnStatus, TurnUsage
+from backend.app.agent import TurnStatus, TurnStreamState, TurnUsage
 from backend.app.db.base import RecordStatus
 from backend.app.db.entities import CreateTurn, TurnRecord
-from backend.app.db.models import Turn
+from backend.app.db.models import Conversation, Turn
 from backend.app.db.repositories.mappers import to_turn_record
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import and_, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -131,6 +131,83 @@ class TurnRepository:
         ).all()
         return tuple(to_turn_record(model) for model in models)
 
+    async def list_active_page_desc(
+        self,
+        user_id: int,
+        conversation_id: int,
+        *,
+        before_turn_no: int | None,
+        limit: int,
+    ) -> tuple[TurnRecord, ...]:
+        """Return one descending page of normal active Turns strictly before before_turn_no."""
+        if limit <= 0:
+            return ()
+        statement = select(Turn).where(
+            Turn.user_id == user_id,
+            Turn.conversation_id == conversation_id,
+            Turn.status == RecordStatus.NORMAL,
+            Turn.is_active.is_(True),
+        )
+        if before_turn_no is not None:
+            statement = statement.where(Turn.turn_no < before_turn_no)
+        models = (
+            await self._session.scalars(statement.order_by(Turn.turn_no.desc()).limit(limit))
+        ).all()
+        return tuple(to_turn_record(model) for model in models)
+
+    async def get_running_turn_id(
+        self,
+        user_id: int,
+        conversation_id: int,
+    ) -> int | None:
+        """Return the ID of the conversation's currently running active Turn, if any."""
+        turn_id = await self._session.scalar(
+            select(Turn.id)
+            .where(
+                Turn.user_id == user_id,
+                Turn.conversation_id == conversation_id,
+                Turn.status == RecordStatus.NORMAL,
+                Turn.is_active.is_(True),
+                Turn.turn_status == TurnStatus.RUNNING,
+            )
+            .order_by(Turn.turn_no.desc(), Turn.id.desc())
+            .limit(1)
+        )
+        return int(turn_id) if turn_id is not None else None
+
+    async def get_turn_stream_state(
+        self,
+        user_id: int,
+        conversation_id: int,
+        turn_id: int,
+    ) -> TurnStreamState | None:
+        """Verify Conversation and Turn ownership/status in a single JOIN for SSE access."""
+        turn_status = await self._session.scalar(
+            select(Turn.turn_status)
+            .join(
+                Conversation,
+                and_(
+                    Conversation.id == Turn.conversation_id,
+                    Conversation.user_id == Turn.user_id,
+                ),
+            )
+            .where(
+                Turn.id == turn_id,
+                Turn.user_id == user_id,
+                Turn.conversation_id == conversation_id,
+                Turn.status == RecordStatus.NORMAL,
+                Conversation.status == RecordStatus.NORMAL,
+            )
+        )
+        if turn_status is None:
+            return None
+        return TurnStreamState(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            turn_status=turn_status,
+        )
+
     async def list_running_for_recovery(self, user_id: int) -> tuple[TurnRecord, ...]:
         """Return this user's stale running Turns for startup repair."""
         models = (
@@ -228,15 +305,18 @@ class TurnRepository:
         *,
         final_message_id: int,
         first_token_at: datetime | None,
+        finished_at: datetime | None = None,
     ) -> TurnRecord | None:
-        finished_at = func.clock_timestamp()
+        completed_at: object = (
+            finished_at if finished_at is not None else func.clock_timestamp()
+        )
         values: dict[str, object] = {
             "turn_status": TurnStatus.COMPLETED,
             "final_message_id": final_message_id,
-            "finished_at": finished_at,
+            "finished_at": completed_at,
             "error_code": None,
             "error_message": None,
-            "updated_at": finished_at,
+            "updated_at": completed_at,
         }
         if first_token_at is not None:
             values["first_token_at"] = func.coalesce(Turn.first_token_at, first_token_at)

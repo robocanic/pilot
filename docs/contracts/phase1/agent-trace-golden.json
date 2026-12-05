@@ -90,7 +90,6 @@
     {
       "schema_version": 1,
       "conversation_id": "123",
-      "request_message_id": "456",
       "turn_id": "789",
       "type": "agent.message.persisted",
       "created_at": "2026-07-25T12:00:01Z",
@@ -105,10 +104,8 @@
         },
         "message": {
           "id": "457",
-          "conversation_id": "123",
-          "sequence_no": "2",
-          "request_message_id": "456",
           "turn_id": "789",
+          "sequence_no": "2",
           "role": "assistant",
           "content": null,
           "tool_calls": [
@@ -121,14 +118,14 @@
               }
             }
           ],
-          "tool_call_id": null
+          "tool_call_id": null,
+          "created_at": "2026-07-25T12:00:01Z"
         }
       }
     },
     {
       "schema_version": 1,
       "conversation_id": "123",
-      "request_message_id": "456",
       "turn_id": "789",
       "type": "agent.message.persisted",
       "created_at": "2026-07-25T12:00:02Z",
@@ -139,21 +136,19 @@
         "usage": null,
         "message": {
           "id": "458",
-          "conversation_id": "123",
-          "sequence_no": "3",
-          "request_message_id": "456",
           "turn_id": "789",
+          "sequence_no": "3",
           "role": "tool",
           "content": "{\"ok\":true}",
           "tool_calls": null,
-          "tool_call_id": "call_slow"
+          "tool_call_id": "call_slow",
+          "created_at": "2026-07-25T12:00:02Z"
         }
       }
     },
     {
       "schema_version": 1,
       "conversation_id": "123",
-      "request_message_id": "456",
       "turn_id": "789",
       "type": "agent.loop.completed",
       "created_at": "2026-07-25T12:00:03Z",
@@ -163,20 +158,27 @@
           "input_tokens": 120,
           "output_tokens": 45,
           "total_tokens": 165
-        }
+        },
+        "model_calls": 2,
+        "tool_calls": 1,
+        "first_token_at": "2026-07-25T12:00:01Z",
+        "finished_at": "2026-07-25T12:00:03Z"
       }
     },
     {
       "schema_version": 1,
       "conversation_id": "123",
-      "request_message_id": "456",
       "turn_id": "789",
       "type": "agent.loop.failed",
       "created_at": "2026-07-25T12:00:03Z",
       "data": {
         "code": "agent_execution_failed",
         "message": "Agent execution failed.",
-        "usage": null
+        "usage": null,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "first_token_at": null,
+        "finished_at": "2026-07-25T12:00:03Z"
       }
     }
   ]

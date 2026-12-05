@@ -4,6 +4,7 @@ import { ApiClient } from "@/api";
 import { parseBootstrapResponse, ValidationError } from "@/types";
 
 import { RecordingHttpTransport } from "../streaming/fakes";
+import { loadHttpGolden } from "../streaming/fixtures";
 import { AUTHENTICATED } from "./fixtures";
 
 describe("authentication transport contract", () => {
@@ -24,10 +25,11 @@ describe("authentication transport contract", () => {
   });
 
   it("adds the in-memory CSRF token only to protected unsafe requests", async () => {
+    const golden = loadHttpGolden();
     const transport = new RecordingHttpTransport([
       { status: 200, body: JSON.stringify(AUTHENTICATED) },
       { status: 201, body: JSON.stringify(AUTHENTICATED) },
-      { status: 201, body: JSON.stringify(conversation()) },
+      { status: 202, body: JSON.stringify(golden.turn_accepted) },
       { status: 200, body: JSON.stringify({ items: [], next_cursor: null }) },
       { status: 204, body: "" },
     ]);
@@ -42,7 +44,10 @@ describe("authentication transport contract", () => {
       display_name: "Pilot User",
       password: "unchanged password",
     });
-    await client.createConversation();
+    await client.submitConversationTurn({
+      content: "你好",
+      client_message_id: "3f06d2de-bb93-41e5-bf1f-f54a8c9dfbc8",
+    });
     await client.listConversations();
     await client.logout();
 
@@ -58,16 +63,3 @@ describe("authentication transport contract", () => {
     ]);
   });
 });
-
-function conversation(): object {
-  return {
-    id: "1",
-    title: "New",
-    status: "normal",
-    agent_status: "idle",
-    events_url: "/api/v1/conversations/1/events",
-    last_error: null,
-    created_at: "2026-08-09T00:00:00Z",
-    updated_at: "2026-08-09T00:00:00Z",
-  };
-}

@@ -1,8 +1,12 @@
 import {
+  type AgentEventEnvelope,
   type CompletionId,
+  type ConversationError,
   type EntityId,
   type FinishReason,
-  type AgentEventEnvelope,
+  INITIAL_REDIS_STREAM_ID,
+  type LoopCompletedData,
+  type LoopFailedData,
   type ParsedStreamEvent,
   type PublicStreamMessage,
   type RedisStreamId,
@@ -45,8 +49,7 @@ export type StreamError = Readonly<{
 
 export type ConversationStreamState = Readonly<{
   conversationId: EntityId;
-  requestMessageId: EntityId;
-  turnId: EntityId | null;
+  turnId: EntityId;
   lastEventId: RedisStreamId;
   seenEventIds: readonly RedisStreamId[];
   streamingMessages: readonly StreamingAssistant[];
@@ -55,16 +58,22 @@ export type ConversationStreamState = Readonly<{
   phase: StreamPhase;
   error: StreamError | null;
   loopCompleted: boolean;
+  pendingCompletion: LoopCompletedData | null;
   receivedDone: boolean;
 }>;
 
 export type StreamEffect =
   | Readonly<{ type: "persist_message"; message: PublicStreamMessage }>
-  | Readonly<{ type: "reload_messages" }>
+  | Readonly<{ type: "complete_turn"; data: LoopCompletedData }>
+  | Readonly<{ type: "fail_turn"; data: LoopFailedData }>
+  | Readonly<{ type: "reload_turn" }>
   | Readonly<{ type: "reload_conversation" }>
   | Readonly<{ type: "close_stream" }>
-  | Readonly<{ type: "clear_snapshot" }>
-  | Readonly<{ type: "set_agent_status"; status: "idle" | "failed" }>;
+  | Readonly<{
+      type: "set_agent_status";
+      status: "idle" | "failed";
+      error?: ConversationError | null;
+    }>;
 
 export type StreamReduction = Readonly<{
   state: ConversationStreamState;
@@ -74,13 +83,11 @@ export type StreamReduction = Readonly<{
 
 export function createConversationStreamState(
   conversationId: EntityId,
-  requestMessageId: EntityId,
-  initialCursor: RedisStreamId,
-  turnId: EntityId | null = null,
+  turnId: EntityId,
+  initialCursor: RedisStreamId = INITIAL_REDIS_STREAM_ID,
 ): ConversationStreamState {
   return {
     conversationId,
-    requestMessageId,
     turnId,
     lastEventId: initialCursor,
     seenEventIds: [],
@@ -90,6 +97,7 @@ export function createConversationStreamState(
     phase: "running",
     error: null,
     loopCompleted: false,
+    pendingCompletion: null,
     receivedDone: false,
   };
 }
@@ -107,15 +115,21 @@ export function reduceStreamEvent(
   if (event.kind === "chunk") {
     state = applyChunk(state, event.data);
   } else if (event.kind === "done") {
-    if (!state.loopCompleted) {
+    if (!state.loopCompleted || state.pendingCompletion === null) {
       throw new ValidationError("[DONE] arrived before agent.loop.completed");
     }
-    state = { ...state, phase: "completed", receivedDone: true };
+    const completion = state.pendingCompletion;
+    state = {
+      ...state,
+      phase: "completed",
+      receivedDone: true,
+      streamingMessages: [],
+      tools: [],
+    };
     effects = [
-      { type: "reload_messages" },
+      { type: "complete_turn", data: completion },
       { type: "set_agent_status", status: "idle" },
       { type: "close_stream" },
-      { type: "clear_snapshot" },
     ];
   } else {
     assertEnvelopeMatchesState(state, event.data);
@@ -208,7 +222,6 @@ function applyAgentEvent(
       return {
         state: {
           ...state,
-          turnId: state.turnId ?? event.turn_id,
           phase: "running",
           error: null,
         },
@@ -219,7 +232,6 @@ function applyAgentEvent(
         return {
           state: {
             ...state,
-            turnId: state.turnId ?? event.turn_id,
             usage: event.data.usage ?? state.usage,
             streamingMessages: state.streamingMessages.filter(
               (message) => message.completionId !== event.data.completion_id,
@@ -231,7 +243,6 @@ function applyAgentEvent(
       return {
         state: {
           ...state,
-          turnId: state.turnId ?? event.turn_id,
           tools: updateTool(state.tools, event.data.tool_call_id, (tool) => ({
             ...tool,
             messageId: event.data.message.id,
@@ -243,7 +254,6 @@ function applyAgentEvent(
       return {
         state: {
           ...state,
-          turnId: state.turnId ?? event.turn_id,
           tools: upsertTool(state.tools, event.data.tool_call_id, event.data.name, "started"),
         },
         effects: [],
@@ -252,7 +262,6 @@ function applyAgentEvent(
       return {
         state: {
           ...state,
-          turnId: state.turnId ?? event.turn_id,
           tools: updateTool(state.tools, event.data.tool_call_id, (tool) => ({
             ...tool,
             status: "completed",
@@ -266,7 +275,6 @@ function applyAgentEvent(
       return {
         state: {
           ...state,
-          turnId: state.turnId ?? event.turn_id,
           tools: updateTool(state.tools, event.data.tool_call_id, (tool) => ({
             ...tool,
             status: "failed",
@@ -280,10 +288,10 @@ function applyAgentEvent(
       return {
         state: {
           ...state,
-          turnId: state.turnId ?? event.turn_id,
           usage: event.data.usage ?? state.usage,
           phase: "completing",
           loopCompleted: true,
+          pendingCompletion: event.data,
         },
         effects: [],
       };
@@ -291,15 +299,19 @@ function applyAgentEvent(
       return {
         state: {
           ...state,
-          turnId: state.turnId ?? event.turn_id,
           usage: event.data.usage ?? state.usage,
           phase: "failed",
           error: { code: event.data.code, message: event.data.message },
           streamingMessages: [],
+          tools: [],
         },
         effects: [
-          { type: "reload_messages" },
-          { type: "set_agent_status", status: "failed" },
+          { type: "fail_turn", data: event.data },
+          {
+            type: "set_agent_status",
+            status: "failed",
+            error: { code: event.data.code, message: event.data.message },
+          },
           { type: "close_stream" },
         ],
       };
@@ -316,15 +328,14 @@ function applyReset(
     state: {
       ...state,
       phase: "reset",
-      error: { code: reason, message: "The live stream was reset; messages were reloaded." },
+      error: { code: reason, message: "The live stream was reset; turn state was reloaded." },
       streamingMessages: [],
       tools: [],
     },
     effects: [
-      { type: "reload_messages" },
+      { type: "reload_turn" },
       { type: "reload_conversation" },
       { type: "close_stream" },
-      { type: "clear_snapshot" },
     ],
   };
 }
@@ -372,9 +383,8 @@ function assertEnvelopeMatchesState(
 ): void {
   if (
     event.conversation_id !== state.conversationId ||
-    event.request_message_id !== state.requestMessageId ||
-    (state.turnId !== null && event.turn_id !== state.turnId)
+    event.turn_id !== state.turnId
   ) {
-    throw new ValidationError("agent event does not belong to the active agent loop");
+    throw new ValidationError("agent event does not belong to the active turn");
   }
 }

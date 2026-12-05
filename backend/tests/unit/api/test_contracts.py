@@ -1,8 +1,9 @@
-"""P04 cursor, public schema, and OpenAPI contract tests."""
+"""F8 cursor, public schema, and OpenAPI contract tests."""
 
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import backend.app.api.errors as api_errors
 import pytest
@@ -11,7 +12,6 @@ from backend.app.api.errors import ErrorEnvelopeRoute
 from backend.app.common.config import Settings
 from backend.app.common.provider import CompatibilityProfile
 from backend.app.db import ConversationCursor, MessageRecord, RecordStatus
-from backend.app.main import create_app
 from backend.app.schemas import (
     AgentEventEnvelope,
     LoopCompletedData,
@@ -20,20 +20,29 @@ from backend.app.schemas import (
     TurnUsageResponse,
 )
 from backend.app.schemas.common import (
+    DEFAULT_TURN_PAGE_SIZE,
+    MAX_TURN_PAGE_SIZE,
     InvalidCursorError,
     decode_conversation_cursor,
-    decode_message_cursor,
+    decode_turn_cursor,
     encode_conversation_cursor,
-    encode_message_cursor,
+    encode_turn_cursor,
 )
-from backend.app.schemas.conversation import ConversationCreate, ConversationUpdate
-from backend.app.schemas.message import (
-    MessageListResponse,
-    MessageResponse,
-    MessageSubmissionResponse,
+from backend.app.schemas.conversation import (
+    ConversationResponse,
+    ConversationSubmitRequest,
+    ConversationUpdate,
 )
 from backend.app.schemas.provider import ProviderProfileCapabilities
-from backend.app.schemas.turn import TurnError, TurnListResponse, TurnResponse
+from backend.app.schemas.turn import (
+    TurnError,
+    TurnListResponse,
+    TurnMessagesResponse,
+    TurnResponse,
+    TurnStepMessageResponse,
+    TurnSubmissionResponse,
+    TurnUserMessageResponse,
+)
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import TypeAdapter, ValidationError
@@ -52,36 +61,73 @@ def test_opaque_cursor_round_trip_and_tamper_rejection() -> None:
         updated_at=datetime(2026, 7, 26, 12, 0, tzinfo=UTC),
         id=9_007_199_254_740_993,
     )
-    encoded = encode_conversation_cursor(cursor)
+    encoded_conv = encode_conversation_cursor(cursor)
+    encoded_turn = encode_turn_cursor(42)
 
-    assert decode_conversation_cursor(encoded) == cursor
-    assert decode_message_cursor(encode_message_cursor(42)) == 42
-    assert "2026" not in encoded
+    assert DEFAULT_TURN_PAGE_SIZE == 20
+    assert MAX_TURN_PAGE_SIZE == 50
+    assert decode_conversation_cursor(encoded_conv) == cursor
+    assert decode_turn_cursor(encoded_turn) == 42
+    assert "2026" not in encoded_conv
 
-    altered = f"{encoded[:-1]}{'A' if encoded[-1] != 'A' else 'B'}"
+    altered = f"{encoded_turn[:-1]}{'A' if encoded_turn[-1] != 'A' else 'B'}"
     with pytest.raises(InvalidCursorError):
-        decode_conversation_cursor(altered)
+        decode_turn_cursor(altered)
     with pytest.raises(InvalidCursorError):
-        decode_message_cursor("unsupported")
+        decode_turn_cursor(encoded_conv)
+    with pytest.raises(InvalidCursorError):
+        decode_turn_cursor("unsupported")
+    with pytest.raises(ValidationError):
+        encode_turn_cursor(0)
 
 
-def test_title_is_trimmed_before_blank_and_length_validation() -> None:
+def test_submit_request_and_title_validation() -> None:
     maximum_title = "x" * 500
+    cid = uuid4()
 
-    assert ConversationCreate(title=f"  {maximum_title}  ").title == maximum_title
+    created = ConversationSubmitRequest(
+        content="你好",
+        client_message_id=cid,
+        title=f"  {maximum_title}  ",
+    )
+    assert created.conversation_id is None
+    assert created.title == maximum_title
+
+    follow_up = ConversationSubmitRequest(
+        conversation_id="123",
+        content="继续",
+        client_message_id=cid,
+    )
+    assert follow_up.conversation_id == "123"
+    assert follow_up.title is None
+
     assert ConversationUpdate(title=f"\n{maximum_title}\t").title == maximum_title
 
-    for model, title in (
-        (ConversationCreate, "   "),
-        (ConversationUpdate, "\n\t"),
-        (ConversationCreate, f" {'x' * 501} "),
-        (ConversationUpdate, f" {'x' * 501} "),
-    ):
+    with pytest.raises(ValidationError):
+        ConversationSubmitRequest(
+            conversation_id="123",
+            content="继续",
+            client_message_id=cid,
+            title="not allowed",
+        )
+    with pytest.raises(ValidationError):
+        ConversationSubmitRequest(content="   ", client_message_id=cid)
+    with pytest.raises(ValidationError):
+        ConversationSubmitRequest(content="hi", client_message_id=cid, title="   ")
+    with pytest.raises(ValidationError):
+        ConversationSubmitRequest(
+            content="hi",
+            client_message_id=cid,
+            title=f" {'x' * 501} ",
+        )
+    for title in ("\n\t", f" {'x' * 501} "):
         with pytest.raises(ValidationError):
-            model(title=title)
+            ConversationUpdate(title=title)
 
 
 def test_openapi_exposes_only_frozen_public_http_contract(settings: Settings) -> None:
+    from backend.app.main import create_app
+
     schema = create_app(settings).openapi()
     paths = schema["paths"]
 
@@ -96,23 +142,24 @@ def test_openapi_exposes_only_frozen_public_http_contract(settings: Settings) ->
         "/api/v1/conversations/{conversation_id}",
         "/api/v1/conversations/{conversation_id}/messages",
         "/api/v1/conversations/{conversation_id}/turns",
+        "/api/v1/conversations/{conversation_id}/turns/{turn_id}",
     }
+    assert "post" not in paths["/api/v1/conversations/{conversation_id}/messages"]
+    assert "get" in paths["/api/v1/conversations/{conversation_id}/messages"]
+
     components = schema["components"]["schemas"]
     bootstrap_properties = components["AuthenticatedBootstrapResponse"]["properties"]
     assert set(bootstrap_properties) == {"user", "csrf_token", "config"}
     serialized_schema = str(schema).casefold()
     assert "password_hash" not in serialized_schema
     assert "session_token" not in serialized_schema
-    message_properties = components["MessageResponse"]["properties"]
-    assert message_properties["id"]["type"] == "string"
-    assert message_properties["conversation_id"]["type"] == "string"
-    assert message_properties["sequence_no"]["type"] == "string"
-    assert "provider_state" not in message_properties
-    assert "metadata" not in message_properties
+    conversation_properties = components["ConversationResponse"]["properties"]
+    assert "events_url" not in conversation_properties
+    assert "active_turn_id" in conversation_properties
 
-    submission = paths["/api/v1/conversations/{conversation_id}/messages"]["post"]
+    submission = paths["/api/v1/conversations"]["post"]
     assert submission["responses"]["202"]["content"]["application/json"]["schema"] == {
-        "$ref": "#/components/schemas/MessageSubmissionResponse"
+        "$ref": "#/components/schemas/TurnSubmissionResponse"
     }
     for status_code in ("404", "409", "422", "429", "503"):
         assert submission["responses"][status_code]["content"]["application/json"]["schema"] == {
@@ -161,7 +208,7 @@ async def test_unexpected_route_error_is_redacted_and_correlated(
     assert "RuntimeError" in str(log_calls)
 
 
-def test_sse_envelope_requires_positive_turn_id_and_forbids_tool_usage() -> None:
+def test_sse_envelope_enforces_f8_turn_first_contract() -> None:
     sse_golden = _load_json("sse-golden.json")
     trace_golden = _load_json("agent-trace-golden.json")
 
@@ -182,41 +229,23 @@ def test_sse_envelope_requires_positive_turn_id_and_forbids_tool_usage() -> None
         == expected_usage
     )
 
-    assistant_without_usage = deepcopy(sse_golden["assistant_persisted"])
-    assert isinstance(assistant_without_usage, dict)
-    assistant_data = assistant_without_usage["data"]
-    assert isinstance(assistant_data, dict)
-    assistant_data["usage"] = None
-    validated_no_usage = AgentEventEnvelope.model_validate(assistant_without_usage)
-    assert isinstance(validated_no_usage.data, MessagePersistedData)
-    assert validated_no_usage.data.usage is None
-
     tool_envelope = AgentEventEnvelope.model_validate(sse_golden["tool_persisted"])
-    assert tool_envelope.turn_id == "789"
     assert isinstance(tool_envelope.data, MessagePersistedData)
     assert tool_envelope.data.usage is None
 
     completed = AgentEventEnvelope.model_validate(sse_golden["loop_completed"])
     assert isinstance(completed.data, LoopCompletedData)
     assert completed.data.final_message_id == "459"
+    assert completed.data.model_calls == 2
+    assert completed.data.tool_calls == 1
     assert completed.data.usage == expected_usage
+    assert completed.model_dump(mode="json") == sse_golden["loop_completed"]
 
     failed = AgentEventEnvelope.model_validate(sse_golden["loop_failed"])
     assert isinstance(failed.data, LoopFailedData)
-    assert failed.data.usage is None
-
-    failed_with_usage = deepcopy(sse_golden["loop_failed"])
-    assert isinstance(failed_with_usage, dict)
-    failed_data = failed_with_usage["data"]
-    assert isinstance(failed_data, dict)
-    failed_data["usage"] = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
-    validated_failed = AgentEventEnvelope.model_validate(failed_with_usage)
-    assert isinstance(validated_failed.data, LoopFailedData)
-    assert validated_failed.data.usage == TurnUsageResponse(
-        input_tokens=10,
-        output_tokens=2,
-        total_tokens=12,
-    )
+    assert failed.data.model_calls == 1
+    assert failed.data.tool_calls == 0
+    assert failed.model_dump(mode="json") == sse_golden["loop_failed"]
 
     trace_events = trace_golden["events"]
     assert isinstance(trace_events, list)
@@ -225,24 +254,19 @@ def test_sse_envelope_requires_positive_turn_id_and_forbids_tool_usage() -> None
 
     stream_reset = sse_golden["stream_reset"]
     assert isinstance(stream_reset, dict)
+    with pytest.raises(ValidationError):
+        AgentEventEnvelope.model_validate({**stream_reset, "request_message_id": "456"})
     for invalid_turn_id in ("0", "", "abc", "-1"):
         with pytest.raises(ValidationError):
             AgentEventEnvelope.model_validate({**stream_reset, "turn_id": invalid_turn_id})
 
-    missing_turn = deepcopy(stream_reset)
-    del missing_turn["turn_id"]
+    bad_completed = deepcopy(sse_golden["loop_completed"])
+    assert isinstance(bad_completed, dict)
+    bad_completed_data = bad_completed["data"]
+    assert isinstance(bad_completed_data, dict)
+    bad_completed_data["model_calls"] = -1
     with pytest.raises(ValidationError):
-        AgentEventEnvelope.model_validate(missing_turn)
-
-    bad_public_message_turn = deepcopy(sse_golden["assistant_persisted"])
-    assert isinstance(bad_public_message_turn, dict)
-    bad_public_data = bad_public_message_turn["data"]
-    assert isinstance(bad_public_data, dict)
-    bad_public_msg = bad_public_data["message"]
-    assert isinstance(bad_public_msg, dict)
-    bad_public_msg["turn_id"] = "0"
-    with pytest.raises(ValidationError):
-        AgentEventEnvelope.model_validate(bad_public_message_turn)
+        AgentEventEnvelope.model_validate(bad_completed)
 
     bad_tool = deepcopy(sse_golden["tool_persisted"])
     assert isinstance(bad_tool, dict)
@@ -252,32 +276,120 @@ def test_sse_envelope_requires_positive_turn_id_and_forbids_tool_usage() -> None
     with pytest.raises(ValidationError):
         AgentEventEnvelope.model_validate(bad_tool)
 
-    with pytest.raises(ValidationError):
-        TurnUsageResponse(input_tokens=-1, output_tokens=0, total_tokens=0)
 
-
-def test_http_turn_list_and_message_accepted_match_golden() -> None:
+def test_http_turn_first_schemas_match_golden_and_reject_legacy_fields() -> None:
     http_golden = _load_json("http-golden.json")
 
-    message_list = MessageListResponse.model_validate(http_golden["message_list"])
-    assert len(message_list.items) == 1
-    assert message_list.items[0].turn_id is None
+    detail = ConversationResponse.model_validate(http_golden["conversation_detail"])
+    assert detail.active_turn_id is None
+    assert detail.model_dump(mode="json") == http_golden["conversation_detail"]
+    with pytest.raises(ValidationError):
+        ConversationResponse.model_validate(
+            {**detail.model_dump(mode="json"), "events_url": "/api/v1/conversations/123/events"}
+        )
 
     turns = TurnListResponse.model_validate(http_golden["turn_list"])
     assert len(turns.items) == 1
     assert turns.items[0].turn_status is TurnStatus.COMPLETED
-    assert turns.total_usage == TurnUsageResponse(
-        input_tokens=120,
-        output_tokens=45,
-        total_tokens=165,
-    )
+    assert turns.next_cursor is None
+    assert turns.active_turn_id is None
     assert turns.model_dump(mode="json") == http_golden["turn_list"]
+    with pytest.raises(ValidationError):
+        TurnListResponse.model_validate(
+            {
+                **turns.model_dump(mode="json"),
+                "has_more": False,
+            }
+        )
+    with pytest.raises(ValidationError):
+        TurnListResponse.model_validate(
+            {
+                **turns.model_dump(mode="json"),
+                "total_usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            }
+        )
 
-    submission = MessageSubmissionResponse.model_validate(http_golden["message_accepted"])
-    assert submission.turn.request_message_id == submission.user_message.id
-    assert submission.turn.turn_status is TurnStatus.RUNNING
-    assert submission.user_message.turn_id is None
-    assert submission.model_dump(mode="json") == http_golden["message_accepted"]
+    submission = TurnSubmissionResponse.model_validate(http_golden["turn_accepted"])
+    assert submission.conversation.active_turn_id == submission.turn.id
+    assert submission.turn.user_message.id == submission.turn.request_message_id
+    assert submission.turn.final_message is None
+    assert submission.model_dump(mode="json") == http_golden["turn_accepted"]
+
+    step_messages = TurnMessagesResponse.model_validate(http_golden["turn_messages"])
+    assert len(step_messages.items) == 3
+    assert step_messages.model_dump(mode="json") == http_golden["turn_messages"]
+
+    with pytest.raises(ValidationError):
+        TurnStepMessageResponse(
+            id="10",
+            turn_id="789",
+            sequence_no="2",
+            role="tool",
+            content="ok",
+            tool_call_id=None,
+            created_at=datetime(2026, 7, 25, 12, 0, 1, tzinfo=UTC),
+        )
+
+    user_msg = TurnUserMessageResponse(
+        id="460",
+        sequence_no="5",
+        role="user",
+        content="retry",
+        created_at=datetime(2026, 7, 25, 12, 0, 0, tzinfo=UTC),
+    )
+    tool_step = TurnStepMessageResponse(
+        id="461",
+        turn_id="790",
+        sequence_no="6",
+        role="tool",
+        content="{}",
+        tool_call_id="call_1",
+        created_at=datetime(2026, 7, 25, 12, 0, 1, tzinfo=UTC),
+    )
+    with pytest.raises(ValidationError):
+        TurnResponse(
+            id="790",
+            conversation_id="123",
+            turn_no="2",
+            parent_turn_id="789",
+            request_message_id="460",
+            attempt_no=1,
+            is_active=True,
+            turn_status=TurnStatus.COMPLETED,
+            final_message_id="461",
+            provider="openai_chat_completions",
+            model="scripted-test-model",
+            model_calls=1,
+            tool_calls=0,
+            usage=None,
+            error=None,
+            events_url="/api/v1/conversations/123/turns/790/events",
+            started_at=datetime(2026, 7, 25, 12, 0, 0, tzinfo=UTC),
+            first_token_at=None,
+            finished_at=datetime(2026, 7, 25, 12, 0, 2, tzinfo=UTC),
+            user_message=user_msg,
+            final_message=tool_step,
+        )
+
+    record = MessageRecord(
+        id=457,
+        user_id=1,
+        conversation_id=123,
+        sequence_no=2,
+        role=MessageRole.ASSISTANT,
+        content="hi",
+        tool_calls=None,
+        tool_call_id=None,
+        request_message_id=456,
+        turn_id=789,
+        client_message_id=None,
+        provider_state=None,
+        metadata={},
+        status=RecordStatus.NORMAL,
+        created_at=datetime(2026, 7, 25, 12, 0, 1, tzinfo=UTC),
+        updated_at=datetime(2026, 7, 25, 12, 0, 1, tzinfo=UTC),
+    )
+    assert TurnStepMessageResponse.from_record(record).turn_id == "789"
 
     failed_turn = TurnResponse(
         id="790",
@@ -295,43 +407,17 @@ def test_http_turn_list_and_message_accepted_match_golden() -> None:
         tool_calls=0,
         usage=None,
         error=TurnError(code="agent_execution_failed", message="Agent execution failed."),
+        events_url="/api/v1/conversations/123/turns/790/events",
         started_at=datetime(2026, 7, 25, 12, 0, 0, tzinfo=UTC),
         first_token_at=None,
         finished_at=datetime(2026, 7, 25, 12, 0, 2, tzinfo=UTC),
+        user_message=user_msg,
+        final_message=None,
     )
     assert failed_turn.error == TurnError(
         code="agent_execution_failed",
         message="Agent execution failed.",
     )
-
-    record = MessageRecord(
-        id=457,
-        user_id=1,
-        conversation_id=123,
-        sequence_no=2,
-        role=MessageRole.ASSISTANT,
-        content="hi",
-        tool_calls=None,
-        tool_call_id=None,
-        request_message_id=456,
-        client_message_id=None,
-        provider_state=None,
-        metadata={},
-        status=RecordStatus.NORMAL,
-        created_at=datetime(2026, 7, 25, 12, 0, 1, tzinfo=UTC),
-        updated_at=datetime(2026, 7, 25, 12, 0, 1, tzinfo=UTC),
-    )
-    assert MessageResponse.from_record(record).turn_id is None
-    assert MessageResponse.from_record(record, turn_id=789).turn_id == "789"
-
-    with pytest.raises(ValidationError):
-        TurnResponse.model_validate({**failed_turn.model_dump(), "attempt_no": 0})
-    with pytest.raises(ValidationError):
-        TurnResponse.model_validate({**failed_turn.model_dump(), "model_calls": -1})
-    with pytest.raises(ValidationError):
-        TurnResponse.model_validate({**failed_turn.model_dump(), "tool_calls": -1})
-    with pytest.raises(ValidationError):
-        TurnResponse.model_validate({**failed_turn.model_dump(), "extra_field": True})
 
 
 def test_provider_profile_capabilities_exposes_supports_stream_usage() -> None:
@@ -347,18 +433,6 @@ def test_provider_profile_capabilities_exposes_supports_stream_usage() -> None:
                 "unsupported_optional_parameters": frozenset(),
             }
         )
-
-    disabled_caps = ProviderProfileCapabilities(
-        profile=CompatibilityProfile.CUSTOM,
-        supports_streaming=True,
-        supports_function_tools=True,
-        supports_reasoning_continuation=False,
-        supports_stream_usage=False,
-        allowed_request_parameters=frozenset({"messages", "model", "stream"}),
-        allowed_provider_state_fields=frozenset(),
-        unsupported_optional_parameters=frozenset(),
-    )
-    assert disabled_caps.supports_stream_usage is False
 
     enabled_caps = ProviderProfileCapabilities(
         profile=CompatibilityProfile.OPENAI,

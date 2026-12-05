@@ -34,6 +34,7 @@ from backend.app.agent import (
     ToolExecutionResult,
     ToolInvocation,
     TurnStatus,
+    TurnTerminalSummary,
     TurnUsage,
     build_context,
 )
@@ -387,6 +388,27 @@ async def test_runner_persists_complete_tool_loop_in_order(
         if choice.delta.content is not None
     ]
     assert streamed_text == ["All ", "done."]
+    turn_record = await _load_turn(session_factory, context)
+    completed_envelope = next(
+        event.root.data
+        for event in sink.events
+        if isinstance(event.root, OutboundAgentEvent)
+        and event.root.data.type is AgentEventType.LOOP_COMPLETED
+    )
+    assert isinstance(completed_envelope.data, LoopCompletedData)
+    assert completed_envelope.data.model_calls == 2
+    assert completed_envelope.data.tool_calls == 1
+    assert completed_envelope.data.finished_at == turn_record.finished_at
+    assert completed_envelope.data.first_token_at == turn_record.first_token_at
+    persisted_payloads = [
+        event.root.data.data
+        for event in sink.events
+        if isinstance(event.root, OutboundAgentEvent)
+        and isinstance(event.root.data.data, MessagePersistedData)
+    ]
+    assert [p.message.created_at for p in persisted_payloads] == [
+        m.created_at for m in messages[1:]
+    ]
 
 
 async def test_multiple_tools_execute_in_parallel_and_commit_in_index_order(
@@ -545,6 +567,7 @@ async def test_repository_persistence_decouples_final_message_from_complete_turn
     )
 
     assert persisted.turn_id == ctx.turn_id
+    assert persisted.created_at is not None
     assert usage == TurnUsage(input_tokens=10, output_tokens=5, total_tokens=15)
     # Conversation & Turn must STILL be running until complete_turn is called
     assert (await _load_conversation(session_factory, ctx)).agent_status is AgentStatus.RUNNING
@@ -553,17 +576,28 @@ async def test_repository_persistence_decouples_final_message_from_complete_turn
     assert running_turn.model_calls == 1
     assert running_turn.first_token_at == t1
 
-    final_usage = await persistence.complete_turn(
+    t_finished = datetime(2026, 7, 26, 12, 0, 5, tzinfo=UTC)
+    terminal_summary = await persistence.complete_turn(
         ctx,
         final_message_id=persisted.id,
         first_token_at=t1,
+        finished_at=t_finished,
     )
 
-    assert final_usage == usage
+    assert terminal_summary == TurnTerminalSummary(
+        turn_status=TurnStatus.COMPLETED,
+        final_message_id=persisted.id,
+        model_calls=1,
+        tool_calls=0,
+        usage=usage,
+        first_token_at=t1,
+        finished_at=t_finished,
+    )
     assert (await _load_conversation(session_factory, ctx)).agent_status is AgentStatus.IDLE
     completed_turn = await _load_turn(session_factory, ctx)
     assert completed_turn.turn_status is TurnStatus.COMPLETED
     assert completed_turn.final_message_id == persisted.id
+    assert completed_turn.finished_at == t_finished
 
 
 async def test_repository_persistence_tool_call_and_fail_and_repair(
@@ -603,22 +637,31 @@ async def test_repository_persistence_tool_call_and_fail_and_repair(
         ToolExecutionResult(success=True, content='{"echo":"ok"}'),
     )
     assert persisted_tool.turn_id == ctx.turn_id
+    assert persisted_tool.created_at is not None
     assert (await _load_turn(session_factory, ctx)).tool_calls == 1
 
-    failed_usage = await persistence.fail_and_repair(
+    failed_summary = await persistence.fail_and_repair(
         ctx,
         "agent_internal_error",
         "Something failed mid-turn.",
         first_token_at=t1,
     )
 
-    assert failed_usage == TurnUsage(input_tokens=20, output_tokens=10, total_tokens=30)
+    assert failed_summary is not None
+    assert failed_summary.turn_status is TurnStatus.FAILED
+    assert failed_summary.model_calls == 1
+    assert failed_summary.tool_calls == 1
+    assert failed_summary.first_token_at == t1
+    assert failed_summary.error_code == "agent_internal_error"
+    assert failed_summary.error_message == "Something failed mid-turn."
+    assert failed_summary.usage == TurnUsage(input_tokens=20, output_tokens=10, total_tokens=30)
     conv = await _load_conversation(session_factory, ctx)
     assert conv.agent_status is AgentStatus.FAILED
     assert conv.last_error_code == "agent_internal_error"
     turn = await _load_turn(session_factory, ctx)
     assert turn.turn_status is TurnStatus.FAILED
     assert turn.error_code == "agent_internal_error"
+    assert turn.finished_at == failed_summary.finished_at
 
     _, all_messages = await load_loop_state(session_factory, ctx)
     tool_messages = [m for m in all_messages if m.role.value == "tool"]
@@ -868,12 +911,16 @@ class InMemoryGraphPersistence(BaseMessagePersistence):
         self.first_token_at_calls: list[datetime | None] = []
         self.step_usage_calls: list[TurnUsage | None] = []
         self.complete_turn_called = False
-        self.complete_turn_calls: list[tuple[int, datetime | None]] = []
+        self.complete_turn_calls: list[tuple[int, datetime | None, datetime | None]] = []
         self.fail_and_repair_calls: list[tuple[str, str, datetime | None]] = []
         self._on_complete_turn = on_complete_turn
         self._next_id = 100
         self._next_seq = 2
         self._usage: TurnUsage | None = None
+        self._model_calls = 0
+        self._tool_calls = 0
+        self._first_token_at: datetime | None = None
+        self._clock_now = datetime(2026, 7, 26, 12, 0, 0, tzinfo=UTC)
 
     @override
     async def load_context(
@@ -904,6 +951,9 @@ class InMemoryGraphPersistence(BaseMessagePersistence):
         del completion_id
         self.first_token_at_calls.append(first_token_at)
         self.step_usage_calls.append(step_usage)
+        self._model_calls += 1
+        if self._first_token_at is None and first_token_at is not None:
+            self._first_token_at = first_token_at
         if step_usage is not None:
             self._usage = (
                 step_usage if self._usage is None else self._usage.add(step_usage)
@@ -920,6 +970,7 @@ class InMemoryGraphPersistence(BaseMessagePersistence):
             tool_calls=tool_calls,
             request_message_id=context.request_message_id,
             turn_id=context.turn_id,
+            created_at=self._clock_now,
         )
         self._next_id += 1
         self._next_seq += 1
@@ -933,6 +984,7 @@ class InMemoryGraphPersistence(BaseMessagePersistence):
         result: ToolExecutionResult,
     ) -> PersistedMessage:
         self.tool_results.append((invocation, result))
+        self._tool_calls += 1
         context = invocation.context
         persisted = PersistedMessage(
             id=self._next_id,
@@ -944,6 +996,7 @@ class InMemoryGraphPersistence(BaseMessagePersistence):
             tool_call_id=invocation.tool_call_id,
             request_message_id=context.request_message_id,
             turn_id=context.turn_id,
+            created_at=self._clock_now,
         )
         self._next_id += 1
         self._next_seq += 1
@@ -957,13 +1010,25 @@ class InMemoryGraphPersistence(BaseMessagePersistence):
         *,
         final_message_id: int,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
+        finished_at: datetime | None = None,
+    ) -> TurnTerminalSummary:
         del context
         self.complete_turn_called = True
-        self.complete_turn_calls.append((final_message_id, first_token_at))
+        self.complete_turn_calls.append((final_message_id, first_token_at, finished_at))
         if self._on_complete_turn is not None:
             self._on_complete_turn(final_message_id, first_token_at)
-        return self._usage
+        resolved_first_token = (
+            self._first_token_at if self._first_token_at is not None else first_token_at
+        )
+        return TurnTerminalSummary(
+            turn_status=TurnStatus.COMPLETED,
+            final_message_id=final_message_id,
+            model_calls=self._model_calls,
+            tool_calls=self._tool_calls,
+            usage=self._usage,
+            first_token_at=resolved_first_token,
+            finished_at=finished_at if finished_at is not None else self._clock_now,
+        )
 
     @override
     async def fail_and_repair(
@@ -973,10 +1038,23 @@ class InMemoryGraphPersistence(BaseMessagePersistence):
         message: str,
         *,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
+    ) -> TurnTerminalSummary | None:
         del context
         self.fail_and_repair_calls.append((code, message, first_token_at))
-        return self._usage
+        resolved_first_token = (
+            self._first_token_at if self._first_token_at is not None else first_token_at
+        )
+        return TurnTerminalSummary(
+            turn_status=TurnStatus.FAILED,
+            final_message_id=None,
+            model_calls=self._model_calls,
+            tool_calls=self._tool_calls,
+            usage=self._usage,
+            first_token_at=resolved_first_token,
+            finished_at=self._clock_now,
+            error_code=code,
+            error_message=message,
+        )
 
 
 def build_in_memory_runner(
@@ -1421,7 +1499,9 @@ class TestAgentRunnerUnit:
             "release_slot",
             "complete_turn",
         ]
-        assert persistence.complete_turn_calls == [(persistence.messages[-1].id, t_clock)]
+        assert persistence.complete_turn_calls == [
+            (persistence.messages[-1].id, t_clock, t_clock)
+        ]
 
         agent_envelopes = [
             event.root.data
@@ -1429,6 +1509,7 @@ class TestAgentRunnerUnit:
             if isinstance(event.root, OutboundAgentEvent)
         ]
         assert all(env.turn_id == "30" for env in agent_envelopes)
+        assert all("request_message_id" not in env.model_dump() for env in agent_envelopes)
 
         persisted_events = [
             env.data
@@ -1437,6 +1518,7 @@ class TestAgentRunnerUnit:
         ]
         assert len(persisted_events) == 3
         assert all(item.message.turn_id == "30" for item in persisted_events)
+        assert all(item.message.created_at == persistence._clock_now for item in persisted_events)
         assert persisted_events[0].message_kind == "assistant"
         assert persisted_events[0].usage == TurnUsageResponse(
             input_tokens=10,
@@ -1459,6 +1541,10 @@ class TestAgentRunnerUnit:
         ]
         assert len(completed_events) == 1
         assert completed_events[0].final_message_id == str(persistence.messages[-1].id)
+        assert completed_events[0].model_calls == 2
+        assert completed_events[0].tool_calls == 1
+        assert completed_events[0].first_token_at == t_clock
+        assert completed_events[0].finished_at == t_clock
         assert completed_events[0].usage == TurnUsageResponse(
             input_tokens=30,
             output_tokens=12,
@@ -1513,7 +1599,7 @@ class TestAgentRunnerUnit:
         assert tail_chunks[0].choices[0].delta.content == "tail"
         assert tail_chunks[0].choices[0].finish_reason is FinishReason.STOP
         assert persistence_tail.complete_turn_calls == [
-            (persistence_tail.messages[-1].id, t_clock)
+            (persistence_tail.messages[-1].id, t_clock, t_clock)
         ]
         assert sink_tail.events[-1].root.kind == "done"
 

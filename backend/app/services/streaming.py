@@ -8,11 +8,11 @@ from datetime import UTC, datetime
 from typing import cast
 
 from backend.app.agent import (
-    AgentStatus,
     BaseAgentEventSink,
     BaseConversationStreamAccess,
-    ConversationStreamState,
     OutboundStreamEvent,
+    TurnStatus,
+    TurnStreamState,
 )
 from backend.app.schemas import (
     AgentEventEnvelope,
@@ -289,14 +289,19 @@ class ConversationStreamingService:
         *,
         user_id: int,
         conversation_id: int,
-    ) -> ConversationStreamState | None:
-        """Authorize before any Redis operation."""
-        return await self._access.get_stream_state(user_id, conversation_id)
+        turn_id: int,
+    ) -> TurnStreamState | None:
+        """Authorize a fixed Turn stream before any Redis operation."""
+        return await self._access.get_turn_stream_state(
+            user_id,
+            conversation_id,
+            turn_id,
+        )
 
     def stream(
         self,
         *,
-        state: ConversationStreamState,
+        state: TurnStreamState,
         cursor: RedisStreamId,
         passive_session_is_valid: Callable[[], Awaitable[bool]] | None = None,
     ) -> AsyncIterator[str]:
@@ -310,39 +315,34 @@ class ConversationStreamingService:
     async def _stream(
         self,
         *,
-        state: ConversationStreamState,
+        state: TurnStreamState,
         cursor: RedisStreamId,
         passive_session_is_valid: Callable[[], Awaitable[bool]] | None,
     ) -> AsyncIterator[str]:
-        if state.turn_id is None:
-            return
-        target_turn_id = state.turn_id
         store = ConversationEventStore(
             self._redis,
             conversation_id=state.conversation_id,
-            turn_id=target_turn_id,
+            turn_id=state.turn_id,
             event_ttl_seconds=self._event_ttl_seconds,
         )
         first_id = await store.first_id()
         awaiting_first_event = False
         cold_start_heartbeats = 0
         if first_id is None:
-            if state.agent_status is AgentStatus.RUNNING and cursor == ZERO_STREAM_ID:
+            if state.turn_status is TurnStatus.RUNNING and cursor == ZERO_STREAM_ID:
                 awaiting_first_event = True
             else:
                 reason = (
                     StreamResetReason.STREAM_MISSING
-                    if state.agent_status is AgentStatus.RUNNING
+                    if state.turn_status is TurnStatus.RUNNING
                     else StreamResetReason.TERMINAL_STREAM_MISSING
                 )
-                reset = self._reset_entry(state, reason)
-                if reset is not None:
-                    yield serialize_sse_event(reset)
+                yield serialize_sse_event(self._reset_entry(state, reason))
                 return
         elif cursor != ZERO_STREAM_ID and first_id.is_after(cursor):
-            reset = self._reset_entry(state, StreamResetReason.CURSOR_EXPIRED)
-            if reset is not None:
-                yield serialize_sse_event(reset)
+            yield serialize_sse_event(
+                self._reset_entry(state, StreamResetReason.CURSOR_EXPIRED)
+            )
             return
 
         block_milliseconds = max(1, int(self._heartbeat_seconds * 800))
@@ -361,9 +361,9 @@ class ConversationStreamingService:
                     ),
                 )
             except CorruptStreamEventError:
-                reset = self._reset_entry(state, StreamResetReason.CORRUPT_EVENT)
-                if reset is not None:
-                    yield serialize_sse_event(reset)
+                yield serialize_sse_event(
+                    self._reset_entry(state, StreamResetReason.CORRUPT_EVENT)
+                )
                 return
             if passive_session_is_valid is not None and not await passive_session_is_valid():
                 return
@@ -371,31 +371,37 @@ class ConversationStreamingService:
                 awaiting_first_event = False
                 cold_start_heartbeats = 0
                 next_ping_at = time.monotonic() + self._heartbeat_seconds
-                saw_done = False
+                saw_terminal = False
                 for entry in entries:
                     current = entry.id
                     if entry.data == "[DONE]":
                         pending_done = entry
-                        saw_done = True
+                        saw_terminal = True
                     else:
                         yield serialize_sse_event(entry)
-                if not saw_done:
+                        if entry.event == AgentEventType.LOOP_FAILED.value:
+                            saw_terminal = True
+                if not saw_terminal:
                     continue
 
-            latest = await self._access.get_stream_state(state.user_id, state.conversation_id)
+            latest = await self._access.get_turn_stream_state(
+                state.user_id,
+                state.conversation_id,
+                state.turn_id,
+            )
             if latest is None:
                 return
-            if latest.turn_id != target_turn_id:
+            if latest.turn_status is not TurnStatus.RUNNING:
                 try:
                     terminal_entries = await store.last_entries()
                 except CorruptStreamEventError:
-                    reset = self._reset_entry(state, StreamResetReason.CORRUPT_EVENT)
-                    if reset is not None:
-                        yield serialize_sse_event(reset)
+                    yield serialize_sse_event(
+                        self._reset_entry(latest, StreamResetReason.CORRUPT_EVENT)
+                    )
                     return
                 if self._has_legal_terminal(
                     terminal_entries,
-                    agent_status=AgentStatus.IDLE,
+                    turn_status=latest.turn_status,
                 ):
                     if (
                         pending_done is not None
@@ -404,43 +410,9 @@ class ConversationStreamingService:
                     ):
                         yield serialize_sse_event(pending_done)
                     return
-                if self._has_legal_terminal(
-                    terminal_entries,
-                    agent_status=AgentStatus.FAILED,
-                ):
-                    return
-                reset = self._reset_entry(
-                    state,
-                    StreamResetReason.TERMINAL_STREAM_MISSING,
+                yield serialize_sse_event(
+                    self._reset_entry(latest, StreamResetReason.TERMINAL_STREAM_MISSING)
                 )
-                if reset is not None:
-                    yield serialize_sse_event(reset)
-                return
-            if latest.agent_status is not AgentStatus.RUNNING:
-                try:
-                    terminal_entries = await store.last_entries()
-                except CorruptStreamEventError:
-                    reset = self._reset_entry(latest, StreamResetReason.CORRUPT_EVENT)
-                    if reset is not None:
-                        yield serialize_sse_event(reset)
-                    return
-                if self._has_legal_terminal(
-                    terminal_entries,
-                    agent_status=latest.agent_status,
-                ):
-                    if (
-                        pending_done is not None
-                        and terminal_entries
-                        and pending_done.id == terminal_entries[-1].id
-                    ):
-                        yield serialize_sse_event(pending_done)
-                    return
-                reset = self._reset_entry(
-                    latest,
-                    StreamResetReason.TERMINAL_STREAM_MISSING,
-                )
-                if reset is not None:
-                    yield serialize_sse_event(reset)
                 return
             if awaiting_first_event:
                 if await store.exists():
@@ -449,14 +421,14 @@ class ConversationStreamingService:
                 else:
                     cold_start_heartbeats += 1
                     if cold_start_heartbeats > self._cold_start_max_heartbeats:
-                        reset = self._reset_entry(latest, StreamResetReason.STREAM_MISSING)
-                        if reset is not None:
-                            yield serialize_sse_event(reset)
+                        yield serialize_sse_event(
+                            self._reset_entry(latest, StreamResetReason.STREAM_MISSING)
+                        )
                         return
             elif not await store.exists():
-                reset = self._reset_entry(latest, StreamResetReason.STREAM_MISSING)
-                if reset is not None:
-                    yield serialize_sse_event(reset)
+                yield serialize_sse_event(
+                    self._reset_entry(latest, StreamResetReason.STREAM_MISSING)
+                )
                 return
             state = latest
             now = time.monotonic()
@@ -468,15 +440,15 @@ class ConversationStreamingService:
     def _has_legal_terminal(
         entries: tuple[RedisStreamEntry, ...],
         *,
-        agent_status: AgentStatus,
+        turn_status: TurnStatus,
     ) -> bool:
         if not entries:
             return False
         last = entries[-1]
-        if agent_status is AgentStatus.FAILED:
+        if turn_status is TurnStatus.FAILED:
             return last.event == AgentEventType.LOOP_FAILED.value
         return (
-            agent_status is AgentStatus.IDLE
+            turn_status is TurnStatus.COMPLETED
             and len(entries) == 2
             and entries[0].event == AgentEventType.LOOP_COMPLETED.value
             and last.event == ""
@@ -485,14 +457,11 @@ class ConversationStreamingService:
 
     @staticmethod
     def _reset_entry(
-        state: ConversationStreamState,
+        state: TurnStreamState,
         reason: StreamResetReason,
-    ) -> RedisStreamEntry | None:
-        if state.request_message_id is None or state.turn_id is None:
-            return None
+    ) -> RedisStreamEntry:
         envelope = AgentEventEnvelope(
             conversation_id=str(state.conversation_id),
-            request_message_id=str(state.request_message_id),
             turn_id=str(state.turn_id),
             type=AgentEventType.STREAM_RESET,
             created_at=datetime.now(UTC),

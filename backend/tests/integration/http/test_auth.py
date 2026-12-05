@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from uuid import uuid4
 
 import pytest
 from backend.app.api.dependencies import SessionCurrentUserProvider
@@ -74,8 +75,11 @@ async def test_register_protected_access_logout_and_login_rotation(
     assert "Expires=" not in cookie
 
     client.headers["X-CSRF-Token"] = body["csrf_token"]
-    created = await client.post("/api/v1/conversations", json={})
-    assert created.status_code == 201
+    created = await client.post(
+        "/api/v1/conversations",
+        json={"content": "hello", "client_message_id": str(uuid4())},
+    )
+    assert created.status_code == 202
 
     rejected_logout = await client.post(
         "/api/v1/auth/logout",

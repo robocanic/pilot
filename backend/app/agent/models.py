@@ -1,5 +1,6 @@
 """Framework-neutral Agent data models frozen by Phase 1 Plan 02."""
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -88,6 +89,7 @@ class PersistedMessage(FrozenModel):
     request_message_id: int | None = Field(default=None, gt=0)
     turn_id: int | None = Field(default=None, gt=0)
     provider_state: ProviderState | None = None
+    created_at: datetime | None = None
 
     @model_validator(mode="after")
     def validate_role_shape(self) -> "PersistedMessage":
@@ -227,9 +229,34 @@ class AgentLoopLaunchRequest(FrozenModel):
     context: AgentExecutionContext
 
 
-class ConversationStreamState(FrozenModel):
+class TurnTerminalSummary(FrozenModel):
+    turn_status: TurnStatus
+    final_message_id: int | None = Field(default=None, gt=0)
+    model_calls: int = Field(ge=0)
+    tool_calls: int = Field(ge=0)
+    usage: TurnUsage | None = None
+    first_token_at: datetime | None = None
+    finished_at: datetime
+    error_code: str | None = None
+    error_message: str | None = None
+
+    @model_validator(mode="after")
+    def validate_terminal_shape(self) -> "TurnTerminalSummary":
+        if self.turn_status is TurnStatus.RUNNING:
+            raise ValueError("TurnTerminalSummary requires a terminal turn_status")
+        if self.turn_status is TurnStatus.COMPLETED:
+            if self.final_message_id is None:
+                raise ValueError("completed TurnTerminalSummary requires final_message_id")
+            if self.error_code is not None or self.error_message is not None:
+                raise ValueError("completed TurnTerminalSummary cannot include error fields")
+        else:
+            if self.error_code is None or self.error_message is None:
+                raise ValueError("failed TurnTerminalSummary requires error_code and error_message")
+        return self
+
+
+class TurnStreamState(FrozenModel):
     user_id: int = Field(gt=0)
     conversation_id: int = Field(gt=0)
-    request_message_id: int | None = Field(default=None, gt=0)
-    turn_id: int | None = Field(default=None, gt=0)
-    agent_status: AgentStatus
+    turn_id: int = Field(gt=0)
+    turn_status: TurnStatus

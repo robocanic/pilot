@@ -6,10 +6,17 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast, override
+from uuid import uuid4
 
-from backend.app.agent import AgentExecutionContext
+from backend.app.agent import (
+    AgentExecutionContext,
+    PersistedToolCall,
+    ToolCallFunction,
+    TurnUsage,
+)
 from backend.app.agent.factory import AgentFactory
 from backend.app.agent.runner import SystemClock
 from backend.app.agent.tools import ToolDefinition, ToolOutput, ToolRegistry
@@ -41,7 +48,19 @@ from backend.app.common.config import (
     ToolDefaultsSettings,
 )
 from backend.app.common.provider import CompatibilityProfile, ProviderName
-from backend.app.db import AsyncSessionFactory, session_scope
+from backend.app.db import (
+    AsyncSessionFactory,
+    ConversationRepository,
+    CreateAssistantMessage,
+    CreateConversation,
+    CreateToolMessage,
+    CreateTurn,
+    CreateUserMessage,
+    MessageRepository,
+    TurnRepository,
+    session_scope,
+)
+from backend.app.db.models import User
 from backend.app.main import AgentRuntimeComponents, create_app
 from backend.tests.fakes.llm import (
     FakeChatModelAdapter,
@@ -68,7 +87,7 @@ from pydantic import (
     SecretStr,
 )
 from redis.asyncio import Redis
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 
 _DEFAULT_DATABASE_URL = "postgresql+asyncpg://pilot:pilot@127.0.0.1:5432/pilot_test"
@@ -346,6 +365,15 @@ async def _reset_test_data(application: FastAPI) -> None:
     await redis.flushdb()
 
 
+class E2ESeededConversation(BaseModel):
+    """Response from the test-only multi-turn conversation seeder."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    conversation_id: str
+    turn_count: int
+
+
 def _install_control_routes(
     application: FastAPI,
     scenario: E2EScenarioState,
@@ -386,6 +414,120 @@ def _install_control_routes(
         if keys:
             await redis.delete(*keys)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @router.post("/seed-long-conversation", response_model=E2ESeededConversation)
+    async def seed_long_conversation(turn_count: int = 25) -> E2ESeededConversation:
+        session_factory = cast(
+            AsyncSessionFactory,
+            application.state.session_factory,
+        )
+        async with session_scope(session_factory) as session:
+            user = await session.scalar(select(User).order_by(User.id.desc()).limit(1))
+            if user is None:
+                raise RuntimeError("No registered user available for E2E seed.")
+            conversations = ConversationRepository(session)
+            messages = MessageRepository(session)
+            turns = TurnRepository(session)
+            conversation = await conversations.create_for_user(
+                user.id,
+                CreateConversation(title="Long Paginated Conversation"),
+            )
+            seq = 0
+            parent_turn_id: int | None = None
+            base_time = datetime(2026, 7, 25, 12, 0, 0, tzinfo=UTC)
+            for turn_no in range(1, turn_count + 1):
+                seq += 1
+                user_msg = await messages.create_user(
+                    user.id,
+                    conversation.id,
+                    CreateUserMessage(
+                        sequence_no=seq,
+                        content=f"Historical prompt #{turn_no}",
+                        client_message_id=uuid4(),
+                    ),
+                )
+                turn = await turns.create_running(
+                    user.id,
+                    conversation.id,
+                    CreateTurn(
+                        turn_no=turn_no,
+                        parent_turn_id=parent_turn_id,
+                        request_message_id=user_msg.id,
+                        attempt_no=1,
+                        is_active=True,
+                        provider="openai_chat_completions",
+                        model="e2e-fake-model",
+                    ),
+                )
+                if turn_no == turn_count:
+                    seq += 1
+                    await messages.create_assistant(
+                        user.id,
+                        conversation.id,
+                        CreateAssistantMessage(
+                            sequence_no=seq,
+                            request_message_id=user_msg.id,
+                            turn_id=turn.id,
+                            content=None,
+                            tool_calls=(
+                                PersistedToolCall(
+                                    id=f"call-seed-{turn_no}",
+                                    function=ToolCallFunction(
+                                        name="echo",
+                                        arguments='{"value":"seeded-tool"}',
+                                    ),
+                                ),
+                            ),
+                        ),
+                    )
+                    seq += 1
+                    await messages.create_tool(
+                        user.id,
+                        conversation.id,
+                        CreateToolMessage(
+                            sequence_no=seq,
+                            request_message_id=user_msg.id,
+                            turn_id=turn.id,
+                            tool_call_id=f"call-seed-{turn_no}",
+                            content='{"echo":"seeded-tool-output"}',
+                        ),
+                    )
+                    await turns.increment_tool_calls(user.id, conversation.id, turn.id)
+                seq += 1
+                final_msg = await messages.create_assistant(
+                    user.id,
+                    conversation.id,
+                    CreateAssistantMessage(
+                        sequence_no=seq,
+                        request_message_id=user_msg.id,
+                        turn_id=turn.id,
+                        content=f"Historical reply #{turn_no}",
+                    ),
+                )
+                await turns.record_model_step(
+                    user.id,
+                    conversation.id,
+                    turn.id,
+                    first_token_at=base_time,
+                    step_usage=TurnUsage(
+                        input_tokens=10 + turn_no,
+                        output_tokens=5,
+                        total_tokens=15 + turn_no,
+                    ),
+                )
+                await turns.mark_completed(
+                    user.id,
+                    conversation.id,
+                    turn.id,
+                    final_message_id=final_msg.id,
+                    first_token_at=base_time,
+                    finished_at=base_time,
+                )
+                parent_turn_id = turn.id
+        return E2ESeededConversation(
+            conversation_id=str(conversation.id),
+            turn_count=turn_count,
+        )
 
     # The production app may already end with an SPA fallback. Test routes must
     # be matched before it, while remaining entirely absent from create_app().

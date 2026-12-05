@@ -3,15 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAuthLifecycle, sanitizeRedirect } from "@/composables";
 import {
-  createSnapshotRepository,
   useConversationStore,
   useConversationStreamStore,
-  useMessageStore,
   useSessionStore,
   useTurnStore,
 } from "@/stores";
+import { parseTurnResponse } from "@/types";
 
-import { createFakeStoreHarness, MemorySnapshotStorage } from "../streaming/fakes";
+import { createFakeStoreHarness } from "../streaming/fakes";
+import { loadHttpGolden } from "../streaming/fixtures";
 import { AUTHENTICATED } from "./fixtures";
 
 beforeEach(() => {
@@ -30,7 +30,7 @@ describe("global authentication lifecycle", () => {
     expect(sanitizeRedirect(input)).toBe(expected);
   });
 
-  it("single-flights 401 cleanup and removes only the previous user's snapshots", async () => {
+  it("single-flights 401 cleanup and clears all in-memory stores without sessionStorage", async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -40,17 +40,11 @@ describe("global authentication lifecycle", () => {
       ],
     });
     await router.push("/c/42");
-    const storage = new MemorySnapshotStorage();
-    const snapshots = createSnapshotRepository(storage);
-    storage.values.set("pilot:stream:v1:42:1", "first");
-    storage.values.set("pilot:stream:v1:42:2", "second");
-    storage.values.set("pilot:stream:v1:99:1", "other user");
-    storage.values.set("unrelated", "keep");
     const session = useSessionStore();
     session.acceptAuthenticated(AUTHENTICATED);
     useConversationStore().items = [
       {
-        id: "1",
+        id: "123",
         title: "Private",
         status: "normal",
         agent_status: "idle",
@@ -58,15 +52,14 @@ describe("global authentication lifecycle", () => {
         updated_at: "2026-08-09T00:00:00Z",
       },
     ];
-    useMessageStore().byConversation = { "1": [] };
-    useTurnStore().updateUsage("1", "10", {
-      input_tokens: 10,
-      output_tokens: 5,
-      total_tokens: 15,
-    });
+    const sampleTurn = parseTurnResponse(
+      (loadHttpGolden().turn_list as { items: unknown[] }).items[0],
+    );
+    useTurnStore().upsertTurn(sampleTurn);
+
     const stop = vi.spyOn(useConversationStreamStore(), "stop");
     const replace = vi.spyOn(router, "replace");
-    const lifecycle = createAuthLifecycle(router, { snapshots });
+    const lifecycle = createAuthLifecycle(router);
 
     await Promise.all([
       lifecycle.handleUnauthorized(),
@@ -77,12 +70,7 @@ describe("global authentication lifecycle", () => {
     expect(replace).toHaveBeenCalledOnce();
     expect(session.status).toBe("anonymous");
     expect(useConversationStore().items).toEqual([]);
-    expect(useMessageStore().byConversation).toEqual({});
-    expect(useTurnStore().totalUsageForConversation("1")).toBeNull();
-    expect(storage.values.has("pilot:stream:v1:42:1")).toBe(false);
-    expect(storage.values.has("pilot:stream:v1:42:2")).toBe(false);
-    expect(storage.values.get("pilot:stream:v1:99:1")).toBe("other user");
-    expect(storage.values.get("unrelated")).toBe("keep");
+    expect(useTurnStore().forConversation("123")).toEqual([]);
     expect(router.currentRoute.value.fullPath).toBe("/login?redirect=/c/42");
   });
 });

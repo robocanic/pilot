@@ -7,12 +7,13 @@ from backend.app.services.agent_loop_launcher import (
 from backend.app.services.conversations import (
     ConversationPage,
     ConversationService,
-    MessagePage,
+    TurnDetailPage,
+    TurnDetailRecord,
 )
 from backend.app.services.loop_recovery import LoopRecoveryError, LoopRecoveryService
 from backend.app.services.message_submission import (
-    MessageSubmissionResult,
     MessageSubmissionService,
+    TurnSubmissionResult,
 )
 from backend.app.services.streaming import (
     ConversationEventStore,
@@ -42,13 +43,14 @@ __all__ = [
     "DisabledAgentLoopLauncher",
     "LoopRecoveryError",
     "LoopRecoveryService",
-    "MessagePage",
-    "MessageSubmissionResult",
     "MessageSubmissionService",
     "RedisAgentEventSink",
     "RedisStreamEntry",
     "RedisStreamId",
     "TaskRegistry",
+    "TurnDetailPage",
+    "TurnDetailRecord",
+    "TurnSubmissionResult",
     "select_stream_cursor",
     "serialize_sse_event",
 ]

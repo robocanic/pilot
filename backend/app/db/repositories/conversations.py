@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from backend.app.agent import AgentStatus
+from backend.app.agent import AgentStatus, TurnStatus
 from backend.app.db.base import RecordStatus
 from backend.app.db.entities import (
     ConversationCursor,
     ConversationRecord,
+    ConversationWithActiveTurn,
     CreateConversation,
 )
 from backend.app.db.models import Conversation, Message, Turn
 from backend.app.db.repositories.mappers import to_conversation_record
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, insert, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -32,6 +33,28 @@ class ConversationRepository:
         await self._session.flush()
         return to_conversation_record(model)
 
+    async def create_running_for_user(
+        self,
+        user_id: int,
+        command: CreateConversation,
+    ) -> ConversationRecord:
+        """Insert a Conversation already claimed in RUNNING state with agent_started_at set."""
+        statement = (
+            insert(Conversation)
+            .values(
+                user_id=user_id,
+                title=command.title,
+                agent_status=AgentStatus.RUNNING,
+                agent_started_at=func.clock_timestamp(),
+                agent_finished_at=None,
+                last_error_code=None,
+                last_error_message=None,
+            )
+            .returning(Conversation)
+        )
+        model = (await self._session.scalars(statement)).one()
+        return to_conversation_record(model)
+
     async def get_normal_for_user(
         self,
         user_id: int,
@@ -45,6 +68,43 @@ class ConversationRepository:
             )
         )
         return to_conversation_record(model) if model is not None else None
+
+    async def get_normal_with_active_turn(
+        self,
+        user_id: int,
+        conversation_id: int,
+    ) -> ConversationWithActiveTurn | None:
+        """Read a normal Conversation and its currently running active Turn in one MVCC query."""
+        active_turn = (
+            select(Turn.id.label("active_turn_id"))
+            .where(
+                Turn.user_id == user_id,
+                Turn.conversation_id == Conversation.id,
+                Turn.status == RecordStatus.NORMAL,
+                Turn.is_active.is_(True),
+                Turn.turn_status == TurnStatus.RUNNING,
+            )
+            .order_by(Turn.turn_no.desc(), Turn.id.desc())
+            .limit(1)
+            .lateral("active_turn")
+        )
+        statement = (
+            select(Conversation, active_turn.c.active_turn_id)
+            .outerjoin(active_turn, true())
+            .where(
+                Conversation.id == conversation_id,
+                Conversation.user_id == user_id,
+                Conversation.status == RecordStatus.NORMAL,
+            )
+        )
+        row = (await self._session.execute(statement)).one_or_none()
+        if row is None:
+            return None
+        conversation_model, active_turn_id = row[0], row[1]
+        return ConversationWithActiveTurn(
+            conversation=to_conversation_record(conversation_model),
+            active_turn_id=int(active_turn_id) if active_turn_id is not None else None,
+        )
 
     async def lock_normal_for_user(
         self,

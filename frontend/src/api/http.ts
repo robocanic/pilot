@@ -1,24 +1,26 @@
 import {
   type BootstrapResponse,
-  type ConversationCreate,
   type ConversationListResponse,
   type ConversationResponse,
+  type ConversationSubmitRequest,
   type ConversationUpdate,
+  type CursorPageQuery,
   type EntityId,
   type ErrorEnvelope,
-  type MessageCreate,
-  type MessageListResponse,
-  type MessageSubmissionResponse,
   type LoginRequest,
   type RegisterRequest,
   type TurnListResponse,
+  type TurnMessagesResponse,
+  type TurnResponse,
+  type TurnSubmissionResponse,
   parseBootstrapResponse,
   parseConversationListResponse,
   parseConversationResponse,
   parseErrorEnvelope,
-  parseMessageListResponse,
-  parseMessageSubmissionResponse,
   parseTurnListResponse,
+  parseTurnMessagesResponse,
+  parseTurnResponse,
+  parseTurnSubmissionResponse,
   ValidationError,
 } from "@/types";
 
@@ -79,10 +81,7 @@ export class ApiError extends Error {
   }
 }
 
-type ListQuery = Readonly<{
-  cursor?: string;
-  limit?: number;
-}>;
+export type ListQuery = CursorPageQuery;
 
 const API_BASE_PATH = "/api/v1";
 
@@ -185,16 +184,17 @@ export class ApiClient {
     );
   }
 
-  public async createConversation(
-    input: ConversationCreate = {},
+  public async submitConversationTurn(
+    input: ConversationSubmitRequest,
     signal?: AbortSignal,
-  ): Promise<ConversationResponse> {
+  ): Promise<TurnSubmissionResponse> {
     return this.#request(
       "POST",
       "/conversations",
-      parseConversationResponse,
+      parseTurnSubmissionResponse,
       input,
       signal,
+      202,
     );
   }
 
@@ -242,47 +242,46 @@ export class ApiClient {
     }
   }
 
-  public async listMessages(
-    conversationId: EntityId,
-    query: ListQuery = {},
-    signal?: AbortSignal,
-  ): Promise<MessageListResponse> {
-    return this.#request(
-      "GET",
-      `/conversations/${encodeEntityId(conversationId)}/messages${buildListQuery(query)}`,
-      parseMessageListResponse,
-      undefined,
-      signal,
-    );
-  }
-
   public async listTurns(
     conversationId: EntityId,
+    query: ListQuery = {},
     signal?: AbortSignal,
   ): Promise<TurnListResponse> {
     return this.#request(
       "GET",
-      `/conversations/${encodeEntityId(conversationId)}/turns`,
+      `/conversations/${encodeEntityId(conversationId)}/turns${buildListQuery(query)}`,
       parseTurnListResponse,
       undefined,
       signal,
     );
   }
 
-  public async submitMessage(
+  public async getTurn(
     conversationId: EntityId,
-    input: MessageCreate,
+    turnId: EntityId,
     signal?: AbortSignal,
-  ): Promise<MessageSubmissionResponse> {
-    const result = await this.#request(
-      "POST",
-      `/conversations/${encodeEntityId(conversationId)}/messages`,
-      parseMessageSubmissionResponse,
-      input,
+  ): Promise<TurnResponse> {
+    return this.#request(
+      "GET",
+      `/conversations/${encodeEntityId(conversationId)}/turns/${encodeEntityId(turnId)}`,
+      parseTurnResponse,
+      undefined,
       signal,
-      202,
     );
-    return result;
+  }
+
+  public async listTurnMessages(
+    conversationId: EntityId,
+    turnIds: readonly EntityId[],
+    signal?: AbortSignal,
+  ): Promise<TurnMessagesResponse> {
+    return this.#request(
+      "GET",
+      `/conversations/${encodeEntityId(conversationId)}/messages${buildTurnIdsQuery(turnIds)}`,
+      parseTurnMessagesResponse,
+      undefined,
+      signal,
+    );
   }
 
   async #request<Result>(
@@ -395,6 +394,18 @@ function buildListQuery(query: ListQuery): string {
   }
   const result = params.toString();
   return result.length === 0 ? "" : `?${result}`;
+}
+
+function buildTurnIdsQuery(turnIds: readonly EntityId[]): string {
+  const params = new URLSearchParams();
+  for (const turnId of new Set(turnIds)) {
+    params.append("turn_id", turnId);
+  }
+  const result = params.toString();
+  if (result.length === 0) {
+    throw new ValidationError("turnIds must contain at least one turn ID");
+  }
+  return `?${result}`;
 }
 
 function mapHttpError(response: HttpResponse): ApiError {

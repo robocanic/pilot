@@ -155,17 +155,25 @@ async function browserCreateConversation(
         "Content-Type": "application/json",
         "X-CSRF-Token": token,
       },
-      body: JSON.stringify({ title: valueTitle }),
+      body: JSON.stringify({
+        title: valueTitle,
+        content: "no-usage",
+        client_message_id: crypto.randomUUID(),
+      }),
     });
     return await response.json() as unknown;
   }, {
     token: csrfToken,
     valueTitle: title,
   });
-  if (!isRecord(value) || typeof value.id !== "string") {
-    throw new Error("Conversation response is invalid.");
+  if (
+    !isRecord(value) ||
+    !isRecord(value.conversation) ||
+    typeof value.conversation.id !== "string"
+  ) {
+    throw new Error("Conversation submission response is invalid.");
   }
-  return value.id;
+  return value.conversation.id;
 }
 
 async function verifyApiIsolation(
@@ -174,10 +182,14 @@ async function verifyApiIsolation(
 ): Promise<void> {
   const second = await authenticatedApiContext(baseURL, newAccount("secondary"));
   const own = await second.api.post("/api/v1/conversations", {
-    data: { title: "Second user" },
+    data: {
+      title: "Second user",
+      content: "no-usage",
+      client_message_id: crypto.randomUUID(),
+    },
     headers: { "X-CSRF-Token": second.csrfToken },
   });
-  expect(own.status()).toBe(201);
+  expect(own.status()).toBe(202);
   const hidden = await second.api.get(
     `/api/v1/conversations/${firstConversationId}`,
   );

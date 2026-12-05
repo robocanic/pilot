@@ -1,7 +1,7 @@
-"""Expected trace fragments shared by Plan 02 tests."""
+"""Expected trace fragments shared by contract and runner tests."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 from backend.app.agent import (
     AgentExecutionContext,
@@ -13,6 +13,8 @@ from backend.app.agent import (
     PersistedMessage,
     ToolExecutionResult,
     ToolInvocation,
+    TurnStatus,
+    TurnTerminalSummary,
     TurnUsage,
 )
 from langchain_core.messages import AIMessage
@@ -46,6 +48,8 @@ class RecordingMessagePersistence(BaseMessagePersistence):
         self.persisted_response = persisted_response
         self.calls: list[str] = []
         self.cumulative_usage: TurnUsage | None = None
+        self.model_calls = 0
+        self.tool_calls = 0
 
     async def load_context(
         self,
@@ -64,6 +68,7 @@ class RecordingMessagePersistence(BaseMessagePersistence):
         step_usage: TurnUsage | None = None,
     ) -> tuple[PersistedMessage, TurnUsage | None]:
         del first_token_at
+        self.model_calls += 1
         self.calls.append(
             f"assistant:{context.conversation_id}:{context.turn_id}:{message.id}:{completion_id}"
         )
@@ -80,9 +85,8 @@ class RecordingMessagePersistence(BaseMessagePersistence):
         invocation: ToolInvocation,
         result: ToolExecutionResult,
     ) -> PersistedMessage:
-        self.calls.append(
-            f"tool:{invocation.tool_call_id}:{result.success}"
-        )
+        self.tool_calls += 1
+        self.calls.append(f"tool:{invocation.tool_call_id}:{result.success}")
         return self.persisted_response
 
     async def complete_turn(
@@ -91,12 +95,20 @@ class RecordingMessagePersistence(BaseMessagePersistence):
         *,
         final_message_id: int,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
-        del first_token_at
+        finished_at: datetime | None = None,
+    ) -> TurnTerminalSummary:
         self.calls.append(
             f"complete:{context.conversation_id}:{context.turn_id}:{final_message_id}"
         )
-        return self.cumulative_usage
+        return TurnTerminalSummary(
+            turn_status=TurnStatus.COMPLETED,
+            final_message_id=final_message_id,
+            model_calls=self.model_calls,
+            tool_calls=self.tool_calls,
+            usage=self.cumulative_usage,
+            first_token_at=first_token_at,
+            finished_at=finished_at or datetime(2026, 7, 25, 12, 0, 3, tzinfo=UTC),
+        )
 
     async def fail_and_repair(
         self,
@@ -105,10 +117,21 @@ class RecordingMessagePersistence(BaseMessagePersistence):
         message: str,
         *,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
-        del first_token_at
-        self.calls.append(f"fail:{context.conversation_id}:{context.turn_id}:{code}:{message}")
-        return self.cumulative_usage
+    ) -> TurnTerminalSummary | None:
+        self.calls.append(
+            f"fail:{context.conversation_id}:{context.turn_id}:{code}:{message}"
+        )
+        return TurnTerminalSummary(
+            turn_status=TurnStatus.FAILED,
+            final_message_id=None,
+            model_calls=self.model_calls,
+            tool_calls=self.tool_calls,
+            usage=self.cumulative_usage,
+            first_token_at=first_token_at,
+            finished_at=datetime(2026, 7, 25, 12, 0, 3, tzinfo=UTC),
+            error_code=code,
+            error_message=message,
+        )
 
 
 class RecordingAgentEventSink(BaseAgentEventSink):

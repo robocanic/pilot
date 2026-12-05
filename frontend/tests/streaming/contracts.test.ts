@@ -6,12 +6,12 @@ import {
   parseConversationListResponse,
   parseConversationResponse,
   parseIncomingSseEvent,
-  parseMessageListResponse,
-  parseMessageResponse,
-  parseMessageSubmissionResponse,
   parseRedisStreamId,
   parseTurnListResponse,
+  parseTurnMessagesResponse,
   parseTurnResponse,
+  parseTurnStepMessageResponse,
+  parseTurnSubmissionResponse,
   parseTurnUsage,
   ValidationError,
 } from "@/types";
@@ -19,41 +19,77 @@ import {
 import { RecordingHttpTransport } from "./fakes";
 import { loadHttpGolden, loadSseGolden } from "./fixtures";
 
-describe("frozen HTTP and SSE contracts", () => {
+describe("frozen F8 HTTP and SSE contracts", () => {
   it("validates shared HTTP golden responses and preserves decimal IDs as strings", () => {
     const golden = loadHttpGolden();
     const conversations = parseConversationListResponse(golden.conversation_list);
     const conversation = parseConversationResponse(golden.conversation_detail);
-    const messages = parseMessageListResponse(golden.message_list);
-    const accepted = parseMessageSubmissionResponse(golden.message_accepted);
+    const accepted = parseTurnSubmissionResponse(golden.turn_accepted);
     const turns = parseTurnListResponse(golden.turn_list);
+    const turnMessages = parseTurnMessagesResponse(golden.turn_messages);
 
     expect(conversations.items[0]?.id).toBe("123");
     expect(typeof conversations.items[0]?.id).toBe("string");
-    expect(conversation.events_url).toBe("/api/v1/conversations/123/events");
-    expect(messages.items[0]?.sequence_no).toBe("1");
-    expect(messages.items[0]?.turn_id).toBeNull();
+    expect(conversation.active_turn_id).toBeNull();
     expect(accepted.conversation.agent_status).toBe("running");
+    expect(accepted.conversation.active_turn_id).toBe("789");
     expect(accepted.turn.id).toBe("789");
     expect(accepted.turn.turn_status).toBe("running");
+    expect(accepted.turn.events_url).toBe("/api/v1/conversations/123/turns/789/events");
+    expect(accepted.turn.user_message.id).toBe("456");
+    expect(accepted.turn.final_message).toBeNull();
     expect(turns.items[0]?.id).toBe("789");
-    expect(turns.total_usage?.total_tokens).toBe(165);
+    expect(turns.items[0]?.final_message?.id).toBe("459");
+    expect(turns.next_cursor).toBeNull();
+    expect(turns.active_turn_id).toBeNull();
+    expect(turnMessages.items).toHaveLength(3);
+    expect(turnMessages.items[0]?.sequence_no).toBe("2");
+    expect(turnMessages.items[0]?.turn_id).toBe("789");
   });
 
-  it("rejects unknown private fields instead of admitting provider_state", () => {
+  it("rejects legacy F7 shapes and unknown private fields", () => {
     const golden = loadHttpGolden();
-    const messageList = structuredClone(golden.message_list);
-    const record = messageList as Record<string, unknown>;
-    const items = record.items;
-    if (!Array.isArray(items) || typeof items[0] !== "object" || items[0] === null) {
-      throw new Error("HTTP golden fixture has an unexpected shape.");
-    }
-    Object.assign(items[0], { provider_state: { reasoning_content: "secret" } });
 
-    expect(() => parseMessageListResponse(record)).toThrow(ValidationError);
+    // ConversationResponse must reject legacy events_url
+    const legacyConversation = {
+      ...(golden.conversation_detail as Record<string, unknown>),
+      events_url: "/api/v1/conversations/123/events",
+    };
+    expect(() => parseConversationResponse(legacyConversation)).toThrow(ValidationError);
+
+    // TurnListResponse must reject legacy total_usage and redundant has_more
+    const legacyTurnList = {
+      ...(golden.turn_list as Record<string, unknown>),
+      total_usage: { input_tokens: 120, output_tokens: 45, total_tokens: 165 },
+    };
+    expect(() => parseTurnListResponse(legacyTurnList)).toThrow(ValidationError);
+    expect(() =>
+      parseTurnListResponse({
+        ...(golden.turn_list as Record<string, unknown>),
+        has_more: false,
+      }),
+    ).toThrow(ValidationError);
+
+    // TurnMessagesResponse must reject private provider_state
+    const turnMessages = structuredClone(golden.turn_messages) as {
+      items: Record<string, unknown>[];
+    };
+    turnMessages.items[0] = {
+      ...turnMessages.items[0],
+      provider_state: { reasoning_content: "secret" },
+    };
+    expect(() => parseTurnMessagesResponse(turnMessages)).toThrow(ValidationError);
+
+    // AgentEventEnvelope must reject legacy request_message_id
+    const sseGolden = loadSseGolden();
+    const legacyEnvelope = {
+      ...(sseGolden.assistant_persisted as Record<string, unknown>),
+      request_message_id: "456",
+    };
+    expect(() => parseAgentEventEnvelope(legacyEnvelope)).toThrow(ValidationError);
   });
 
-  it("validates every shared agent golden event", () => {
+  it("validates every shared F8 agent golden event including terminal metadata", () => {
     const golden = loadSseGolden();
     const assistantPersisted = parseAgentEventEnvelope(golden.assistant_persisted);
     const toolPersisted = parseAgentEventEnvelope(golden.tool_persisted);
@@ -66,14 +102,24 @@ describe("frozen HTTP and SSE contracts", () => {
     expect(toolPersisted.type).toBe("agent.message.persisted");
     expect(toolPersisted.turn_id).toBe("789");
     expect(loopCompleted.type).toBe("agent.loop.completed");
-    expect(loopCompleted.turn_id).toBe("789");
+    if (loopCompleted.type === "agent.loop.completed") {
+      expect(loopCompleted.data.model_calls).toBe(2);
+      expect(loopCompleted.data.tool_calls).toBe(1);
+      expect(loopCompleted.data.first_token_at).toBe("2026-07-25T12:00:01Z");
+      expect(loopCompleted.data.finished_at).toBe("2026-07-25T12:00:03Z");
+    }
     expect(loopFailed.type).toBe("agent.loop.failed");
-    expect(loopFailed.turn_id).toBe("789");
+    if (loopFailed.type === "agent.loop.failed") {
+      expect(loopFailed.data.model_calls).toBe(1);
+      expect(loopFailed.data.tool_calls).toBe(0);
+      expect(loopFailed.data.first_token_at).toBeNull();
+      expect(loopFailed.data.finished_at).toBe("2026-07-25T12:00:03Z");
+    }
     expect(streamReset.type).toBe("agent.stream.reset");
     expect(streamReset.turn_id).toBe("789");
   });
 
-  it("parses TurnListResponse and MessageSubmissionResponse with turn_id and usage", () => {
+  it("parses TurnListResponse, TurnResponse, and TurnStepMessageResponse strictly", () => {
     const golden = loadHttpGolden();
     const turns = parseTurnListResponse(golden.turn_list);
     expect(turns.items[0]?.usage).toEqual({
@@ -81,14 +127,21 @@ describe("frozen HTTP and SSE contracts", () => {
       output_tokens: 45,
       total_tokens: 165,
     });
-    expect(turns.total_usage?.total_tokens).toBe(165);
     expect(turns.items[0]?.turn_no).toBe("1");
     expect(turns.items[0]?.is_active).toBe(true);
     expect(turns.items[0]?.model_calls).toBe(2);
     expect(turns.items[0]?.tool_calls).toBe(1);
 
-    const nullTotalTurns = parseTurnListResponse({ items: [], total_usage: null });
-    expect(nullTotalTurns).toEqual({ items: [], total_usage: null });
+    const emptyTurns = parseTurnListResponse({
+      items: [],
+      next_cursor: null,
+      active_turn_id: null,
+    });
+    expect(emptyTurns).toEqual({
+      items: [],
+      next_cursor: null,
+      active_turn_id: null,
+    });
 
     expect(() =>
       parseTurnUsage({ input_tokens: -1, output_tokens: 0, total_tokens: 0 }, "usage"),
@@ -106,122 +159,88 @@ describe("frozen HTTP and SSE contracts", () => {
       ),
     ).toThrow(ValidationError);
 
-    const accepted = structuredClone(golden.message_accepted) as Record<string, unknown>;
-    const turnWithZeroAttempt = structuredClone(accepted.turn) as Record<string, unknown>;
+    const accepted = structuredClone(golden.turn_accepted) as {
+      conversation: Record<string, unknown>;
+      turn: Record<string, unknown>;
+    };
+    const turnWithZeroAttempt = structuredClone(accepted.turn);
     turnWithZeroAttempt.attempt_no = 0;
     expect(() => parseTurnResponse(turnWithZeroAttempt)).toThrow(ValidationError);
 
-    const turnWithNegativeCalls = structuredClone(accepted.turn) as Record<string, unknown>;
-    turnWithNegativeCalls.model_calls = -1;
-    expect(() => parseTurnResponse(turnWithNegativeCalls)).toThrow(ValidationError);
+    const turnWithBadEventsUrl = structuredClone(accepted.turn);
+    turnWithBadEventsUrl.events_url = "https://evil.example/events";
+    expect(() => parseTurnResponse(turnWithBadEventsUrl)).toThrow(ValidationError);
 
-    const turnWithInvalidActive = structuredClone(accepted.turn) as Record<string, unknown>;
-    turnWithInvalidActive.is_active = "true";
-    expect(() => parseTurnResponse(turnWithInvalidActive)).toThrow(ValidationError);
-
-    const failedTurn = parseTurnResponse({
-      id: "790",
-      conversation_id: "123",
-      turn_no: "2",
-      parent_turn_id: "789",
-      request_message_id: "456",
-      attempt_no: 2,
-      is_active: false,
-      turn_status: "failed",
-      final_message_id: null,
-      provider: "openai_chat_completions",
-      model: "scripted-test-model",
-      model_calls: 1,
-      tool_calls: 0,
-      usage: null,
-      error: { code: "agent_execution_failed", message: "Agent execution failed." },
-      started_at: "2026-07-25T12:01:00Z",
-      first_token_at: null,
-      finished_at: "2026-07-25T12:01:05Z",
-    });
-    expect(failedTurn.turn_status).toBe("failed");
-    expect(failedTurn.parent_turn_id).toBe("789");
-    expect(failedTurn.is_active).toBe(false);
-    expect(failedTurn.error).toEqual({
-      code: "agent_execution_failed",
-      message: "Agent execution failed.",
-    });
-
-    const mismatchedConversation = structuredClone(golden.message_accepted) as {
-      conversation: Record<string, unknown>;
-      user_message: Record<string, unknown>;
-      turn: Record<string, unknown>;
-    };
-    mismatchedConversation.turn.conversation_id = "999";
-    expect(() => parseMessageSubmissionResponse(mismatchedConversation)).toThrow(
-      ValidationError,
-    );
-
-    const mismatchedRequestMessage = structuredClone(golden.message_accepted) as {
-      conversation: Record<string, unknown>;
-      user_message: Record<string, unknown>;
-      turn: Record<string, unknown>;
-    };
-    mismatchedRequestMessage.turn.request_message_id = "999";
-    expect(() => parseMessageSubmissionResponse(mismatchedRequestMessage)).toThrow(
-      ValidationError,
-    );
-
-    const messageListRecord = golden.message_list as { items: unknown[] };
-    const firstMessage = messageListRecord.items[0];
-    if (typeof firstMessage !== "object" || firstMessage === null) {
-      throw new Error("HTTP golden message_list.items[0] is missing.");
+    const firstTurnItem = (golden.turn_list as { items: Record<string, unknown>[] }).items[0];
+    if (firstTurnItem === undefined) {
+      throw new Error("HTTP golden turn_list.items[0] is missing.");
     }
-    const userWithTurnId = structuredClone(firstMessage) as Record<string, unknown>;
-    userWithTurnId.turn_id = "789";
-    expect(() => parseMessageResponse(userWithTurnId)).toThrow(ValidationError);
+    const turnWithNonAssistantFinal = structuredClone(firstTurnItem);
+    turnWithNonAssistantFinal.final_message = {
+      id: "458",
+      turn_id: "789",
+      sequence_no: "3",
+      role: "tool",
+      content: '{"ok":true}',
+      tool_calls: null,
+      tool_call_id: "call_slow",
+      created_at: "2026-07-25T12:00:02Z",
+    };
+    expect(() => parseTurnResponse(turnWithNonAssistantFinal)).toThrow(ValidationError);
+
+    const mismatchedConversation = structuredClone(accepted);
+    mismatchedConversation.turn.conversation_id = "999";
+    expect(() => parseTurnSubmissionResponse(mismatchedConversation)).toThrow(
+      ValidationError,
+    );
+
+    const mismatchedRequestMessage = structuredClone(accepted);
+    mismatchedRequestMessage.turn.request_message_id = "999";
+    expect(() => parseTurnSubmissionResponse(mismatchedRequestMessage)).toThrow(
+      ValidationError,
+    );
+
+    // TurnStepMessageResponse rejects user role and missing turn_id
+    expect(() =>
+      parseTurnStepMessageResponse({
+        id: "456",
+        turn_id: "789",
+        sequence_no: "1",
+        role: "user",
+        content: "hello",
+        tool_calls: null,
+        tool_call_id: null,
+        created_at: "2026-07-25T12:00:00Z",
+      }),
+    ).toThrow(ValidationError);
 
     expect(() =>
-      parseMessageResponse({
+      parseTurnStepMessageResponse({
         id: "457",
-        conversation_id: "123",
+        turn_id: null,
         sequence_no: "2",
         role: "assistant",
         content: "hello",
         tool_calls: null,
         tool_call_id: null,
-        request_message_id: "456",
-        turn_id: null,
         created_at: "2026-07-25T12:00:01Z",
       }),
     ).toThrow(ValidationError);
 
-    expect(() =>
-      parseMessageResponse({
-        id: "458",
-        conversation_id: "123",
-        sequence_no: "3",
-        role: "tool",
-        content: '{"ok":true}',
-        tool_calls: null,
-        tool_call_id: "call_1",
-        request_message_id: "456",
-        turn_id: null,
-        created_at: "2026-07-25T12:00:02Z",
-      }),
-    ).toThrow(ValidationError);
-
-    const validAssistant = parseMessageResponse({
+    const validAssistant = parseTurnStepMessageResponse({
       id: "457",
-      conversation_id: "123",
+      turn_id: "789",
       sequence_no: "2",
       role: "assistant",
       content: "hello",
       tool_calls: null,
       tool_call_id: null,
-      request_message_id: "456",
-      turn_id: "789",
       created_at: "2026-07-25T12:00:01Z",
     });
     expect(validAssistant.turn_id).toBe("789");
   });
 
-  it("rejects SSE envelopes with invalid turn_id or non-null tool usage", () => {
+  it("rejects SSE envelopes with invalid turn_id, missing terminal fields, or non-null tool usage", () => {
     const golden = loadSseGolden();
     const toolPersistedWithUsagePayload = structuredClone(golden.tool_persisted) as {
       data: Record<string, unknown>;
@@ -253,91 +272,60 @@ describe("frozen HTTP and SSE contracts", () => {
       }),
     ).toThrow(ValidationError);
 
-    const assistantNullUsagePayload = structuredClone(golden.assistant_persisted) as {
+    const missingFinishedAt = structuredClone(golden.loop_completed) as {
       data: Record<string, unknown>;
     };
-    assistantNullUsagePayload.data.usage = null;
-    const parsedAssistant = parseIncomingSseEvent({
-      eventId: parseRedisStreamId("3-0", "event id"),
-      eventType: "agent.message.persisted",
-      data: JSON.stringify(assistantNullUsagePayload),
-    });
-    expect(parsedAssistant.kind).toBe("agent");
-    if (
-      parsedAssistant.kind === "agent" &&
-      parsedAssistant.data.type === "agent.message.persisted"
-    ) {
-      expect(parsedAssistant.data.data.usage).toBeNull();
-    }
+    delete missingFinishedAt.data.finished_at;
+    expect(() =>
+      parseIncomingSseEvent({
+        eventId: parseRedisStreamId("3-0", "event id"),
+        eventType: "agent.loop.completed",
+        data: JSON.stringify(missingFinishedAt),
+      }),
+    ).toThrow(ValidationError);
 
-    const badLoopCompleted = structuredClone(golden.loop_completed) as {
+    const missingModelCalls = structuredClone(golden.loop_failed) as {
       data: Record<string, unknown>;
     };
-    badLoopCompleted.data.usage = {
-      input_tokens: -5,
-      output_tokens: 1,
-      total_tokens: 1,
-    };
+    delete missingModelCalls.data.model_calls;
     expect(() =>
       parseIncomingSseEvent({
         eventId: parseRedisStreamId("4-0", "event id"),
-        eventType: "agent.loop.completed",
-        data: JSON.stringify(badLoopCompleted),
-      }),
-    ).toThrow(ValidationError);
-
-    const badLoopFailed = structuredClone(golden.loop_failed) as {
-      data: Record<string, unknown>;
-    };
-    badLoopFailed.data.usage = {
-      input_tokens: 1,
-      output_tokens: 1,
-      total_tokens: 2,
-      extra: 0,
-    };
-    expect(() =>
-      parseIncomingSseEvent({
-        eventId: parseRedisStreamId("5-0", "event id"),
         eventType: "agent.loop.failed",
-        data: JSON.stringify(badLoopFailed),
-      }),
-    ).toThrow(ValidationError);
-
-    const badMessageTurnId = structuredClone(golden.assistant_persisted) as {
-      data: { message: Record<string, unknown> };
-    };
-    badMessageTurnId.data.message.turn_id = "0";
-    expect(() =>
-      parseIncomingSseEvent({
-        eventId: parseRedisStreamId("6-0", "event id"),
-        eventType: "agent.message.persisted",
-        data: JSON.stringify(badMessageTurnId),
+        data: JSON.stringify(missingModelCalls),
       }),
     ).toThrow(ValidationError);
   });
 
-  it("maps typed HTTP errors and requires 202 for message submission", async () => {
+  it("submits draft and follow-up turns via POST /api/v1/conversations requiring 202", async () => {
     const golden = loadHttpGolden();
     const successTransport = new RecordingHttpTransport([
-      { status: 202, body: JSON.stringify(golden.message_accepted) },
+      { status: 202, body: JSON.stringify(golden.turn_accepted) },
     ]);
     const successClient = new ApiClient(successTransport);
-    const result = await successClient.submitMessage("123", {
+    const result = await successClient.submitConversationTurn({
+      conversation_id: "123",
       content: "你好",
       client_message_id: "3f06d2de-bb93-41e5-bf1f-f54a8c9dfbc8",
     });
-    expect(result.user_message.id).toBe("456");
+    expect(result.conversation.id).toBe("123");
     expect(result.turn.id).toBe("789");
-    expect(successTransport.requests[0]?.url).toBe(
-      "/api/v1/conversations/123/messages",
-    );
+    expect(result.turn.user_message.id).toBe("456");
+    expect(successTransport.requests[0]?.method).toBe("POST");
+    expect(successTransport.requests[0]?.url).toBe("/api/v1/conversations");
+    expect(JSON.parse(successTransport.requests[0]?.body ?? "{}")).toEqual({
+      conversation_id: "123",
+      content: "你好",
+      client_message_id: "3f06d2de-bb93-41e5-bf1f-f54a8c9dfbc8",
+    });
 
     const errorTransport = new RecordingHttpTransport([
       { status: 409, body: JSON.stringify(golden.error) },
     ]);
     const errorClient = new ApiClient(errorTransport);
     await expect(
-      errorClient.submitMessage("123", {
+      errorClient.submitConversationTurn({
+        conversation_id: "123",
         content: "你好",
         client_message_id: "3f06d2de-bb93-41e5-bf1f-f54a8c9dfbc8",
       }),
@@ -348,24 +336,41 @@ describe("frozen HTTP and SSE contracts", () => {
     } satisfies Partial<ApiError>);
   });
 
-  it("fetches TurnListResponse via ApiClient.listTurns", async () => {
+  it("fetches paginated turns, single turn, and batch turn messages with repeated turn_id params", async () => {
     const golden = loadHttpGolden();
+    const firstTurn = (golden.turn_list as { items: unknown[] }).items[0];
     const transport = new RecordingHttpTransport([
       { status: 200, body: JSON.stringify(golden.turn_list) },
-      { status: 200, body: JSON.stringify({ items: "invalid", total_usage: null }) },
+      { status: 200, body: JSON.stringify(firstTurn) },
+      { status: 200, body: JSON.stringify(golden.turn_messages) },
+      {
+        status: 200,
+        body: JSON.stringify({
+          items: "invalid",
+          next_cursor: null,
+          active_turn_id: null,
+        }),
+      },
     ]);
     const client = new ApiClient(transport);
-    const turns = await client.listTurns("123");
 
+    const turns = await client.listTurns("123", { cursor: "cur_1", limit: 20 });
     expect(transport.requests[0]?.method).toBe("GET");
-    expect(transport.requests[0]?.url).toBe("/api/v1/conversations/123/turns");
+    expect(transport.requests[0]?.url).toBe(
+      "/api/v1/conversations/123/turns?cursor=cur_1&limit=20",
+    );
     expect(turns.items).toHaveLength(1);
     expect(turns.items[0]?.id).toBe("789");
-    expect(turns.total_usage).toEqual({
-      input_tokens: 120,
-      output_tokens: 45,
-      total_tokens: 165,
-    });
+
+    const singleTurn = await client.getTurn("123", "789");
+    expect(transport.requests[1]?.url).toBe("/api/v1/conversations/123/turns/789");
+    expect(singleTurn.id).toBe("789");
+
+    const batchMessages = await client.listTurnMessages("123", ["788", "789"]);
+    expect(transport.requests[2]?.url).toBe(
+      "/api/v1/conversations/123/messages?turn_id=788&turn_id=789",
+    );
+    expect(batchMessages.items).toHaveLength(3);
 
     await expect(client.listTurns("123")).rejects.toMatchObject({
       status: 200,

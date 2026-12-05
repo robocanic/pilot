@@ -15,33 +15,36 @@ import { ApiClient, EventStreamClient } from "@/api";
 import { createAppRouter } from "@/router";
 import {
   ConversationStreamRuntime,
-  StreamSnapshotRepository,
-  type DisplayMessage,
   type ToolDisplay,
+  type TurnViewModel,
   useConversationStreamStore,
 } from "@/stores";
-import { parseConversationResponse, parseEntityId, type TurnResponse } from "@/types";
+import {
+  parseConversationResponse,
+  parseEntityId,
+  parseTurnResponse,
+  type TurnStepMessageResponse,
+} from "@/types";
 import { ConversationWorkspaceView } from "@/views";
 
 import {
   createFakeStoreHarness,
   FakeEventSourceFactory,
-  MemorySnapshotStorage,
   RecordingHttpTransport,
 } from "../streaming/fakes";
 import {
-  derivedChunkEvent,
   derivedAgentEvent,
+  derivedChunkEvent,
   derivedToolChunkEvent,
-  goldenDefaultEvent,
   goldenAgentEvent,
+  goldenDefaultEvent,
   loadHttpGolden,
 } from "../streaming/fixtures";
 
-const userId = parseEntityId("1", "user");
 const conversationId = parseEntityId("123", "conversation");
+const turnId = parseEntityId("789", "turn");
 const requestMessageId = parseEntityId("456", "request message");
-const eventsUrl = "/api/v1/conversations/123/events";
+const eventsUrl = "/api/v1/conversations/123/turns/789/events";
 
 const BubbleStub = defineComponent({
   name: "Bubble",
@@ -162,21 +165,19 @@ describe("conversation UI rendering", () => {
     expect(html).toContain('data-max-width="min(50rem, 100%)"');
   });
 
-  it("replaces a temporary assistant with the persisted message", async () => {
+  it("replaces a temporary assistant with the persisted message on the active turn", async () => {
     const harness = createFakeStoreHarness();
     const factory = new FakeEventSourceFactory();
     const runtime = new ConversationStreamRuntime(
       new ApiClient(new RecordingHttpTransport([])),
       new EventStreamClient(factory),
-      new StreamSnapshotRepository(new MemorySnapshotStorage()),
     );
-    harness.stream.start(
-      userId,
-      conversationId,
-      requestMessageId,
-      eventsUrl,
-      runtime,
+    harness.turns.upsertTurn(
+      parseTurnResponse(
+        (loadHttpGolden().turn_accepted as { turn: unknown }).turn,
+      ),
     );
+    harness.stream.startTurn(conversationId, turnId, eventsUrl, runtime);
     const connection = factory.latest();
     connection.dispatch(goldenDefaultEvent("1-0", "text_chunk"));
     expect(harness.stream.stream?.streamingMessages).toHaveLength(1);
@@ -184,14 +185,15 @@ describe("conversation UI rendering", () => {
     connection.dispatch(goldenAgentEvent("2-0", "assistant_persisted"));
 
     expect(harness.stream.stream?.streamingMessages).toHaveLength(0);
-    const formalMessages = harness.messages.forConversation(conversationId);
-    expect(formalMessages).toHaveLength(1);
+    const currentTurns = harness.turns.forConversation(conversationId);
+    expect(currentTurns[0]?.messages).toHaveLength(1);
     const html = await renderToString(
       registerUiStubs(
         createSSRApp({
           render: () =>
             h(AppMessageList, {
-              messages: formalMessages,
+              turns: currentTurns,
+              activeTurnId: turnId,
               streamingMessages:
                 harness.stream.stream?.streamingMessages ?? [],
               tools: harness.stream.stream?.tools ?? [],
@@ -200,22 +202,28 @@ describe("conversation UI rendering", () => {
         }),
       ),
     );
-    expect(formalMessages[0]?.id).toBe(parseEntityId("457", "assistant message"));
+    expect(currentTurns[0]?.messages[0]?.id).toBe(
+      parseEntityId("457", "assistant message"),
+    );
     expect(html).not.toContain('data-message-id="457"');
     expect(html).toContain("slow_tool");
     expect(html).toContain("等待执行");
   });
 
   it("renders multiple completion IDs and all tool lifecycle states", async () => {
-    createFakeStoreHarness();
+    const harness = createFakeStoreHarness();
     const factory = new FakeEventSourceFactory();
     const runtime = new ConversationStreamRuntime(
       new ApiClient(new RecordingHttpTransport([])),
       new EventStreamClient(factory),
-      new StreamSnapshotRepository(new MemorySnapshotStorage()),
+    );
+    harness.turns.upsertTurn(
+      parseTurnResponse(
+        (loadHttpGolden().turn_accepted as { turn: unknown }).turn,
+      ),
     );
     const stream = useConversationStreamStore();
-    stream.start(userId, conversationId, requestMessageId, eventsUrl, runtime);
+    stream.startTurn(conversationId, turnId, eventsUrl, runtime);
     const connection = factory.latest();
     connection.dispatch(derivedChunkEvent("1-0", "completion-a", "First"));
     connection.dispatch(derivedChunkEvent("2-0", "completion-b", "Second"));
@@ -257,7 +265,8 @@ describe("conversation UI rendering", () => {
       createSSRApp({
         render: () =>
           h(AppMessageList, {
-            messages: [],
+            turns: harness.turns.forConversation(conversationId),
+            activeTurnId: turnId,
             streamingMessages: stream.stream?.streamingMessages ?? [],
             tools: stream.stream?.tools ?? [],
             loading: false,
@@ -275,27 +284,29 @@ describe("conversation UI rendering", () => {
 
   it("renders distinct started, completed, and failed tool cards", async () => {
     const html = await renderToString(
-      registerUiStubs(createSSRApp({
-        render: () =>
-          h("div", [
-            h(AppToolCallCard, {
-              toolCallId: "one",
-              name: "first",
-              status: "started",
-            }),
-            h(AppToolCallCard, {
-              toolCallId: "two",
-              name: "second",
-              status: "completed",
-            }),
-            h(AppToolCallCard, {
-              toolCallId: "three",
-              name: "third",
-              status: "failed",
-              errorMessage: "Recoverable failure",
-            }),
-          ]),
-      })),
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h("div", [
+              h(AppToolCallCard, {
+                toolCallId: "one",
+                name: "first",
+                status: "started",
+              }),
+              h(AppToolCallCard, {
+                toolCallId: "two",
+                name: "second",
+                status: "completed",
+              }),
+              h(AppToolCallCard, {
+                toolCallId: "three",
+                name: "third",
+                status: "failed",
+                errorMessage: "Recoverable failure",
+              }),
+            ]),
+        }),
+      ),
     );
 
     expect(html).toContain("执行中");
@@ -305,29 +316,27 @@ describe("conversation UI rendering", () => {
   });
 
   it("renders one ordered Tool trace when persisted results and live state overlap", async () => {
-    const messages: readonly DisplayMessage[] = [
-      displayMessage("457", "2", "assistant", null, [
-        publicToolCall("call-one", "lookup"),
-        publicToolCall("call-two", "unstable"),
-      ]),
-      displayMessage(
-        "458",
-        "3",
-        "tool",
-        '{"ok":true}',
-        null,
-        "call-one",
-      ),
-      displayMessage(
-        "459",
-        "4",
-        "tool",
-        '{"error":{"code":"tool_failed","message":"Recovered safely."}}',
-        null,
-        "call-two",
-      ),
-      displayMessage("460", "5", "assistant", "Finished after tools.", null),
-    ];
+    const turn = makeTurnViewModel({
+      id: turnId,
+      turnNo: "1",
+      turnStatus: "running",
+      messages: [
+        stepMessage("457", "2", "assistant", null, [
+          publicToolCall("call-one", "lookup"),
+          publicToolCall("call-two", "unstable"),
+        ]),
+        stepMessage("458", "3", "tool", '{"ok":true}', null, "call-one"),
+        stepMessage(
+          "459",
+          "4",
+          "tool",
+          '{"error":{"code":"tool_failed","message":"Recovered safely."}}',
+          null,
+          "call-two",
+        ),
+        stepMessage("460", "5", "assistant", "Finished after tools.", null),
+      ],
+    });
     const tools: readonly ToolDisplay[] = [
       toolDisplay("call-one", "completed"),
       toolDisplay("call-two", "failed"),
@@ -337,7 +346,8 @@ describe("conversation UI rendering", () => {
         createSSRApp({
           render: () =>
             h(AppMessageList, {
-              messages,
+              turns: [turn],
+              activeTurnId: turnId,
               streamingMessages: [],
               tools,
               loading: false,
@@ -366,24 +376,26 @@ describe("conversation UI rendering", () => {
   it("renders a two-column shell and a mobile conversation drawer without a right rail", async () => {
     const context: SSRContext = {};
     const html = await renderToString(
-      registerUiStubs(createSSRApp({
-        render: () =>
-          h(
-            AppShell,
-            {
-              mobileOpen: true,
-              sidebarCollapsed: false,
-              "onUpdate:mobileOpen": (): void => undefined,
-              "onUpdate:sidebarCollapsed": (): void => undefined,
-            },
-            {
-              sidebar: () => h("nav", "Conversation navigation"),
-              header: () => h("h1", "Current conversation"),
-              default: () => h("section", "Message flow"),
-              composer: () => h("form", "Composer"),
-            },
-          ),
-      })),
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(
+              AppShell,
+              {
+                mobileOpen: true,
+                sidebarCollapsed: false,
+                "onUpdate:mobileOpen": (): void => undefined,
+                "onUpdate:sidebarCollapsed": (): void => undefined,
+              },
+              {
+                sidebar: () => h("nav", "Conversation navigation"),
+                header: () => h("h1", "Current conversation"),
+                default: () => h("section", "Message flow"),
+                composer: () => h("form", "Composer"),
+              },
+            ),
+        }),
+      ),
       context,
     );
 
@@ -395,23 +407,29 @@ describe("conversation UI rendering", () => {
     expect(html).not.toContain("right-rail");
   });
 
-  it("renders per-turn token usage when present and hides it when null", async () => {
-    const withUsage = await renderToString(
+  it("renders per-turn token usage when present, hides when null, and renders inline turn error with role=alert", async () => {
+    const withUsageAndError = await renderToString(
       registerUiStubs(
         createSSRApp({
           render: () =>
             h(AppAgentLoop, {
+              turnId,
               requestMessageId,
               items: [
                 {
                   kind: "assistant",
                   key: "message:457",
                   messageId: "457",
-                  content: "Hello",
+                  content: "Partial",
                   streaming: false,
                 },
               ],
               streaming: false,
+              turnStatus: "failed",
+              error: {
+                code: "agent_execution_failed",
+                message: "Model provider failed safely.",
+              },
               usage: {
                 input_tokens: 120,
                 output_tokens: 45,
@@ -421,11 +439,12 @@ describe("conversation UI rendering", () => {
         }),
       ),
     );
-    const withoutUsage = await renderToString(
+    const withoutUsageOrError = await renderToString(
       registerUiStubs(
         createSSRApp({
           render: () =>
             h(AppAgentLoop, {
+              turnId,
               requestMessageId,
               items: [
                 {
@@ -437,119 +456,161 @@ describe("conversation UI rendering", () => {
                 },
               ],
               streaming: false,
+              turnStatus: "completed",
+              error: null,
               usage: null,
             }),
         }),
       ),
     );
 
-    expect(withUsage).toContain('data-testid="turn-token-usage"');
-    expect(withUsage).toContain('aria-live="off"');
-    expect(withUsage).toContain("165");
-    expect(withUsage).toContain("120");
-    expect(withUsage).toContain("45");
-    expect(withoutUsage).not.toContain('data-testid="turn-token-usage"');
+    expect(withUsageAndError).toContain('data-testid="turn-token-usage"');
+    expect(withUsageAndError).toContain('aria-live="off"');
+    expect(withUsageAndError).toContain("165");
+    expect(withUsageAndError).toContain('data-testid="turn-error"');
+    expect(withUsageAndError).toContain('role="alert"');
+    expect(withUsageAndError).toContain("Model provider failed safely.");
+
+    expect(withoutUsageOrError).not.toContain('data-testid="turn-token-usage"');
+    expect(withoutUsageOrError).not.toContain('data-testid="turn-error"');
   });
 
-  it("forwards turnUsageByRequestId in AppMessageList only to matching turns", async () => {
-    const secondRequestId = parseEntityId("500", "second request message");
-    const messages: readonly DisplayMessage[] = [
-      displayMessage("456", "1", "user", "First", null),
-      displayMessage("457", "2", "assistant", "First reply", null),
-      displayMessage("500", "3", "user", "Second", null),
-      {
-        ...displayMessage("501", "4", "assistant", "Second reply", null),
-        request_message_id: secondRequestId,
-      },
-    ];
-    const html = await renderToString(
+  it("renders load-older button when hasMore is true and hides it when false", async () => {
+    const turn = makeTurnViewModel({ id: turnId, turnNo: "2" });
+    const withMore = await renderToString(
       registerUiStubs(
         createSSRApp({
           render: () =>
             h(AppMessageList, {
-              messages,
+              turns: [turn],
               streamingMessages: [],
               tools: [],
-              turnUsageByRequestId: {
-                [requestMessageId]: {
-                  input_tokens: 80,
-                  output_tokens: 20,
-                  total_tokens: 100,
-                },
-              },
               loading: false,
+              hasMore: true,
+              loadingOlder: false,
+            }),
+        }),
+      ),
+    );
+    const withoutMore = await renderToString(
+      registerUiStubs(
+        createSSRApp({
+          render: () =>
+            h(AppMessageList, {
+              turns: [turn],
+              streamingMessages: [],
+              tools: [],
+              loading: false,
+              hasMore: false,
+              loadingOlder: false,
             }),
         }),
       ),
     );
 
-    expect(countOccurrences(html, 'data-testid="turn-token-usage"')).toBe(1);
-    expect(html).toContain("100");
-    expect(html).toContain("80");
-    expect(html).toContain("20");
+    expect(withMore).toContain('data-testid="load-older-turns"');
+    expect(withMore).toContain("加载更早对话");
+    expect(withoutMore).not.toContain('data-testid="load-older-turns"');
   });
 
-  it("renders conversation cumulative token usage in workspace header and hides it when null", async () => {
+  it("removes conversation-token-usage from workspace header and renders failed turn inline without global failed banner", async () => {
     const harness = createFakeStoreHarness();
     const router = createAppRouter(createMemoryHistory());
     await router.push(`/c/${conversationId}`);
-    const conversation = parseConversationResponse(
-      loadHttpGolden().conversation_detail,
-    );
+    const conversation = {
+      ...parseConversationResponse(loadHttpGolden().conversation_detail),
+      agent_status: "failed" as const,
+      last_error: {
+        code: "agent_execution_failed",
+        message: "Failed inside turn.",
+      },
+    };
     harness.conversations.current = conversation;
     harness.conversations.items = [conversation];
-    harness.turns.upsertTurn(
-      turnRecord("700", "1", requestMessageId, null),
-    );
-
-    const emptyUsageHtml = await renderToString(
-      registerUiStubs(
-        createSSRApp(ConversationWorkspaceView)
-          .use(harness.pinia)
-          .use(router),
+    harness.turns.upsertTurn({
+      ...parseTurnResponse(
+        (loadHttpGolden().turn_list as { items: unknown[] }).items[0],
       ),
-    );
-    expect(emptyUsageHtml).not.toContain('data-testid="conversation-token-usage"');
-
-    const secondRequestId = parseEntityId("500", "second request message");
-    harness.turns.updateUsage(conversation.id, secondRequestId, {
-      input_tokens: 100,
-      output_tokens: 50,
-      total_tokens: 150,
+      turn_status: "failed",
+      error: { code: "agent_execution_failed", message: "Failed inside turn." },
+      usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150 },
     });
 
-    const liveUsageHtml = await renderToString(
+    const html = await renderToString(
       registerUiStubs(
         createSSRApp(ConversationWorkspaceView)
           .use(harness.pinia)
           .use(router),
       ),
     );
-    expect(liveUsageHtml).toContain('data-testid="conversation-token-usage"');
-    expect(liveUsageHtml).toContain('aria-live="off"');
-    expect(liveUsageHtml).toContain("150");
-    expect(liveUsageHtml).toContain("100");
-    expect(liveUsageHtml).toContain("50");
+
+    expect(html).not.toContain('data-testid="conversation-token-usage"');
+    expect(html).not.toContain('data-testid="status-banner"');
+    expect(html).toContain('data-testid="turn-token-usage"');
+    expect(html).toContain('data-testid="turn-error"');
+    expect(html).toContain("Failed inside turn.");
   });
 });
 
-function displayMessage(
+function makeTurnViewModel(
+  options: Readonly<{
+    id: string;
+    turnNo: string;
+    turnStatus?: TurnViewModel["turn_status"];
+    messages?: readonly TurnStepMessageResponse[];
+    usage?: TurnViewModel["usage"];
+    error?: TurnViewModel["error"];
+  }>,
+): TurnViewModel {
+  return {
+    id: parseEntityId(options.id, "turn"),
+    conversation_id: conversationId,
+    turn_no: options.turnNo,
+    parent_turn_id: null,
+    request_message_id: requestMessageId,
+    attempt_no: 1,
+    is_active: true,
+    turn_status: options.turnStatus ?? "completed",
+    final_message_id: null,
+    provider: "openai",
+    model: "gpt-test",
+    model_calls: 1,
+    tool_calls: 0,
+    usage: options.usage ?? null,
+    error: options.error ?? null,
+    events_url: `/api/v1/conversations/${conversationId}/turns/${options.id}/events`,
+    started_at: "2026-07-26T00:00:00Z",
+    first_token_at: null,
+    finished_at: options.turnStatus === "running" ? null : "2026-07-26T00:00:01Z",
+    user_message: {
+      id: requestMessageId,
+      sequence_no: "1",
+      role: "user",
+      content: "Hello",
+      created_at: "2026-07-26T00:00:00Z",
+    },
+    final_message: null,
+    messages: options.messages ?? [],
+    messagesLoaded: true,
+  };
+}
+
+function stepMessage(
   id: string,
   sequenceNo: string,
-  role: DisplayMessage["role"],
+  role: TurnStepMessageResponse["role"],
   content: string | null,
-  toolCalls: DisplayMessage["tool_calls"],
+  toolCalls: TurnStepMessageResponse["tool_calls"],
   toolCallId: string | null = null,
-): DisplayMessage {
+): TurnStepMessageResponse {
   return {
     id: parseEntityId(id, "message"),
-    conversation_id: conversationId,
+    turn_id: turnId,
     sequence_no: sequenceNo,
     role,
     content,
     tool_calls: toolCalls,
     tool_call_id: toolCallId,
-    request_message_id: requestMessageId,
     created_at: "2026-07-26T00:00:00Z",
   };
 }
@@ -557,7 +618,7 @@ function displayMessage(
 function publicToolCall(
   id: string,
   name: string,
-): NonNullable<DisplayMessage["tool_calls"]>[number] {
+): NonNullable<TurnStepMessageResponse["tool_calls"]>[number] {
   return {
     id,
     type: "function",
@@ -581,32 +642,4 @@ function toolDisplay(
 
 function countOccurrences(value: string, needle: string): number {
   return value.split(needle).length - 1;
-}
-
-function turnRecord(
-  id: string,
-  turnNo: string,
-  reqMessageId: string,
-  usage: TurnResponse["usage"],
-): TurnResponse {
-  return {
-    id: parseEntityId(id, "turn"),
-    conversation_id: conversationId,
-    turn_no: turnNo,
-    parent_turn_id: null,
-    request_message_id: reqMessageId,
-    attempt_no: 1,
-    is_active: true,
-    turn_status: "completed",
-    final_message_id: null,
-    provider: "openai",
-    model: "gpt-test",
-    model_calls: 1,
-    tool_calls: 0,
-    usage,
-    error: null,
-    started_at: "2026-07-26T00:00:00Z",
-    first_token_at: null,
-    finished_at: "2026-07-26T00:00:01Z",
-  };
 }

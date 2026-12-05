@@ -1,4 +1,4 @@
-"""Atomic user Message submission and post-commit Agent launch."""
+"""Atomic Turn submission (new conversation or follow-up) and post-commit Agent launch."""
 
 from __future__ import annotations
 
@@ -11,16 +11,19 @@ from backend.app.agent import (
     AgentLoopLaunchRequest,
     AgentStatus,
     BaseAgentLoopLauncher,
+    MessageRole,
 )
 from backend.app.common.errors import AppError
 from backend.app.db import (
     AsyncSessionFactory,
     ConversationRecord,
     ConversationRepository,
+    CreateConversation,
     CreateTurn,
     CreateUserMessage,
     MessageRecord,
     MessageRepository,
+    RecordStatus,
     TurnRecord,
     TurnRepository,
     UserRepository,
@@ -29,22 +32,26 @@ from backend.app.db import (
 from backend.app.schemas.common import (
     AUTO_CONVERSATION_TITLE_LENGTH,
     DEFAULT_CONVERSATION_TITLE,
+    MAX_CONVERSATION_TITLE_LENGTH,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
-class MessageSubmissionResult(BaseModel):
+class TurnSubmissionResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     conversation: ConversationRecord
+    active_turn_id: int | None = Field(default=None, gt=0)
     user_message: MessageRecord
     turn: TurnRecord
+    final_message: MessageRecord | None = None
     idempotent_replay: bool
 
 
 class MessageSubmissionService:
-    """Enforce lock order, idempotency, quota, commit, and launch ordering."""
+    """Enforce lock order, user-scoped idempotency, quota, commit, and launch ordering."""
 
     def __init__(
         self,
@@ -75,10 +82,11 @@ class MessageSubmissionService:
         self,
         *,
         user_id: int,
-        conversation_id: int,
+        conversation_id: int | None,
         content: str,
         client_message_id: UUID,
-    ) -> MessageSubmissionResult:
+        title: str | None = None,
+    ) -> TurnSubmissionResult:
         if not content.strip():
             raise AppError(
                 code="invalid_message_content",
@@ -91,16 +99,42 @@ class MessageSubmissionService:
                 message=f"Message content exceeds {self._max_message_length} characters.",
                 http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
             )
+        cleaned_title: str | None = None
+        if title is not None:
+            if conversation_id is not None:
+                raise AppError(
+                    code="invalid_conversation_title",
+                    message="Title cannot be specified when conversation_id is provided.",
+                    http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                )
+            cleaned_title = title.strip()
+            if not cleaned_title or len(cleaned_title) > MAX_CONVERSATION_TITLE_LENGTH:
+                raise AppError(
+                    code="invalid_conversation_title",
+                    message=(
+                        f"Conversation title must be between 1 and "
+                        f"{MAX_CONVERSATION_TITLE_LENGTH} characters."
+                    ),
+                    http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                )
 
         try:
-            result = await self._persist_submission(
-                user_id=user_id,
-                conversation_id=conversation_id,
-                content=content,
-                client_message_id=client_message_id,
-            )
+            if conversation_id is None:
+                result = await self._persist_new_conversation_submission(
+                    user_id=user_id,
+                    content=content,
+                    client_message_id=client_message_id,
+                    title=cleaned_title,
+                )
+            else:
+                result = await self._persist_existing_conversation_submission(
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    content=content,
+                    client_message_id=client_message_id,
+                )
         except IntegrityError as exc:
-            replay = await self._load_idempotent_replay(
+            replay = await self._resolve_integrity_error(
                 user_id=user_id,
                 conversation_id=conversation_id,
                 client_message_id=client_message_id,
@@ -112,10 +146,11 @@ class MessageSubmissionService:
         if result.idempotent_replay:
             return result
 
+        target_conversation_id = result.conversation.id
         request = AgentLoopLaunchRequest(
             context=AgentExecutionContext(
                 user_id=user_id,
-                conversation_id=conversation_id,
+                conversation_id=target_conversation_id,
                 request_message_id=result.user_message.id,
                 turn_id=result.turn.id,
             )
@@ -125,7 +160,7 @@ class MessageSubmissionService:
         except Exception as exc:
             await self._repair_launch_failure(
                 user_id=user_id,
-                conversation_id=conversation_id,
+                conversation_id=target_conversation_id,
                 request_message_id=result.user_message.id,
                 turn_id=result.turn.id,
                 claimed_started_at=result.conversation.agent_started_at,
@@ -137,22 +172,89 @@ class MessageSubmissionService:
             ) from exc
         return result
 
-    async def _persist_submission(
+    async def _persist_new_conversation_submission(
         self,
         *,
         user_id: int,
-        conversation_id: int,
         content: str,
         client_message_id: UUID,
-    ) -> MessageSubmissionResult:
+        title: str | None,
+    ) -> TurnSubmissionResult:
         async with session_scope(self._session_factory) as session:
             users = UserRepository(session)
             conversations = ConversationRepository(session)
             messages = MessageRepository(session)
             turns = TurnRepository(session)
 
-            user = await users.lock_normal_by_id(user_id)
-            if user is None:
+            if await users.lock_normal_by_id(user_id) is None:
+                raise _current_user_unavailable()
+
+            existing = await messages.find_by_user_client_message_id(
+                user_id,
+                client_message_id,
+            )
+            if existing is not None:
+                return await self._replay_for_new_conversation(
+                    session,
+                    user_id=user_id,
+                    existing=existing,
+                )
+
+            running_count = await conversations.count_running_for_user(user_id)
+            if running_count >= self._max_active_loops_per_user:
+                raise _quota_exceeded()
+
+            resolved_title = title if title is not None else _derive_title(content)
+            conversation = await conversations.create_running_for_user(
+                user_id,
+                CreateConversation(title=resolved_title),
+            )
+            message = await messages.create_user(
+                user_id,
+                conversation.id,
+                CreateUserMessage(
+                    sequence_no=1,
+                    content=content,
+                    client_message_id=client_message_id,
+                ),
+            )
+            turn = await turns.create_running(
+                user_id,
+                conversation.id,
+                CreateTurn(
+                    turn_no=1,
+                    parent_turn_id=None,
+                    request_message_id=message.id,
+                    attempt_no=1,
+                    is_active=True,
+                    provider=self._provider_name,
+                    model=self._model_name,
+                ),
+            )
+            return TurnSubmissionResult(
+                conversation=conversation,
+                active_turn_id=turn.id,
+                user_message=message,
+                turn=turn,
+                final_message=None,
+                idempotent_replay=False,
+            )
+
+    async def _persist_existing_conversation_submission(
+        self,
+        *,
+        user_id: int,
+        conversation_id: int,
+        content: str,
+        client_message_id: UUID,
+    ) -> TurnSubmissionResult:
+        async with session_scope(self._session_factory) as session:
+            users = UserRepository(session)
+            conversations = ConversationRepository(session)
+            messages = MessageRepository(session)
+            turns = TurnRepository(session)
+
+            if await users.lock_normal_by_id(user_id) is None:
                 raise _current_user_unavailable()
             conversation = await conversations.lock_normal_for_user(
                 user_id,
@@ -161,41 +263,23 @@ class MessageSubmissionService:
             if conversation is None:
                 raise _conversation_not_found()
 
-            existing = await messages.find_user_by_client_message_id(
+            existing = await messages.find_by_user_client_message_id(
                 user_id,
-                conversation_id,
                 client_message_id,
             )
             if existing is not None:
-                current = await conversations.get_normal_for_user(
-                    user_id,
-                    conversation_id,
-                )
-                if current is None:
-                    raise _conversation_not_found()
-                existing_turn = await turns.get_active_by_request_message_id(
-                    user_id,
-                    conversation_id,
-                    existing.id,
-                )
-                if existing_turn is None:
-                    raise _message_persistence_failed()
-                return MessageSubmissionResult(
-                    conversation=current,
-                    user_message=existing,
-                    turn=existing_turn,
-                    idempotent_replay=True,
+                return await self._replay_for_existing_conversation(
+                    session,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    existing=existing,
                 )
 
             if conversation.agent_status is AgentStatus.RUNNING:
                 raise _conversation_busy()
             running_count = await conversations.count_running_for_user(user_id)
             if running_count >= self._max_active_loops_per_user:
-                raise AppError(
-                    code="agent_loop_quota_exceeded",
-                    message="The active agent loop quota has been reached.",
-                    http_status=HTTPStatus.TOO_MANY_REQUESTS,
-                )
+                raise _quota_exceeded()
 
             sequence_no = await messages.next_sequence_no_while_conversation_locked(
                 user_id,
@@ -233,57 +317,135 @@ class MessageSubmissionService:
                     model=self._model_name,
                 ),
             )
-            if sequence_no == 1 and conversation.title == DEFAULT_CONVERSATION_TITLE:
-                await conversations.update_title(
-                    user_id,
-                    conversation_id,
-                    title=_derive_title(content),
-                )
             running = await conversations.mark_running(user_id, conversation_id)
             if running is None:
                 raise _conversation_busy()
-            return MessageSubmissionResult(
+            return TurnSubmissionResult(
                 conversation=running,
+                active_turn_id=turn.id,
                 user_message=message,
                 turn=turn,
+                final_message=None,
                 idempotent_replay=False,
             )
 
-    async def _load_idempotent_replay(
+    async def _resolve_integrity_error(
         self,
         *,
         user_id: int,
-        conversation_id: int,
+        conversation_id: int | None,
         client_message_id: UUID,
-    ) -> MessageSubmissionResult | None:
+    ) -> TurnSubmissionResult | None:
         async with session_scope(self._session_factory) as session:
-            conversations = ConversationRepository(session)
-            messages = MessageRepository(session)
-            turns = TurnRepository(session)
-            message = await messages.find_user_by_client_message_id(
+            existing = await MessageRepository(session).find_by_user_client_message_id(
                 user_id,
-                conversation_id,
                 client_message_id,
             )
-            conversation = await conversations.get_normal_for_user(
-                user_id,
-                conversation_id,
-            )
-            if message is None or conversation is None:
+            if existing is None:
                 return None
-            turn = await turns.get_active_by_request_message_id(
+            if conversation_id is None:
+                return await self._replay_for_new_conversation(
+                    session,
+                    user_id=user_id,
+                    existing=existing,
+                )
+            return await self._replay_for_existing_conversation(
+                session,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                existing=existing,
+            )
+
+    async def _replay_for_new_conversation(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: int,
+        existing: MessageRecord,
+    ) -> TurnSubmissionResult:
+        if (
+            existing.status is not RecordStatus.NORMAL
+            or existing.role is not MessageRole.USER
+            or existing.sequence_no != 1
+        ):
+            raise _client_message_id_conflict()
+        conversations = ConversationRepository(session)
+        conv_with_active = await conversations.get_normal_with_active_turn(
+            user_id,
+            existing.conversation_id,
+        )
+        if conv_with_active is None:
+            raise _client_message_id_conflict()
+        return await self._build_replay_result(
+            session,
+            user_id=user_id,
+            conversation=conv_with_active.conversation,
+            active_turn_id=conv_with_active.active_turn_id,
+            existing=existing,
+        )
+
+    async def _replay_for_existing_conversation(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: int,
+        conversation_id: int,
+        existing: MessageRecord,
+    ) -> TurnSubmissionResult:
+        if (
+            existing.conversation_id != conversation_id
+            or existing.status is not RecordStatus.NORMAL
+            or existing.role is not MessageRole.USER
+        ):
+            raise _client_message_id_conflict()
+        conversations = ConversationRepository(session)
+        conv_with_active = await conversations.get_normal_with_active_turn(
+            user_id,
+            conversation_id,
+        )
+        if conv_with_active is None:
+            raise _conversation_not_found()
+        return await self._build_replay_result(
+            session,
+            user_id=user_id,
+            conversation=conv_with_active.conversation,
+            active_turn_id=conv_with_active.active_turn_id,
+            existing=existing,
+        )
+
+    async def _build_replay_result(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: int,
+        conversation: ConversationRecord,
+        active_turn_id: int | None,
+        existing: MessageRecord,
+    ) -> TurnSubmissionResult:
+        turns = TurnRepository(session)
+        messages = MessageRepository(session)
+        existing_turn = await turns.get_active_by_request_message_id(
+            user_id,
+            conversation.id,
+            existing.id,
+        )
+        if existing_turn is None:
+            raise _message_persistence_failed()
+        final_message: MessageRecord | None = None
+        if existing_turn.final_message_id is not None:
+            final_message = await messages.get_normal_for_user(
                 user_id,
-                conversation_id,
-                message.id,
+                conversation.id,
+                existing_turn.final_message_id,
             )
-            if turn is None:
-                return None
-            return MessageSubmissionResult(
-                conversation=conversation,
-                user_message=message,
-                turn=turn,
-                idempotent_replay=True,
-            )
+        return TurnSubmissionResult(
+            conversation=conversation,
+            active_turn_id=active_turn_id,
+            user_message=existing,
+            turn=existing_turn,
+            final_message=final_message,
+            idempotent_replay=True,
+        )
 
     async def _repair_launch_failure(
         self,
@@ -363,6 +525,22 @@ def _conversation_busy() -> AppError:
         code="conversation_agent_busy",
         message="This conversation already has a running agent loop.",
         http_status=HTTPStatus.CONFLICT,
+    )
+
+
+def _client_message_id_conflict() -> AppError:
+    return AppError(
+        code="client_message_id_conflict",
+        message="This client_message_id is already bound to another conversation or turn.",
+        http_status=HTTPStatus.CONFLICT,
+    )
+
+
+def _quota_exceeded() -> AppError:
+    return AppError(
+        code="agent_loop_quota_exceeded",
+        message="The active agent loop quota has been reached.",
+        http_status=HTTPStatus.TOO_MANY_REQUESTS,
     )
 
 

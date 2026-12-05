@@ -18,6 +18,7 @@ from backend.app.agent.models import (
     ToolCallFunction,
     ToolExecutionResult,
     ToolInvocation,
+    TurnTerminalSummary,
     TurnUsage,
 )
 from backend.app.db import (
@@ -27,6 +28,7 @@ from backend.app.db import (
     CreateToolMessage,
     MessageRecord,
     MessageRepository,
+    TurnRecord,
     TurnRepository,
     UserRepository,
     session_scope,
@@ -250,7 +252,8 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
         *,
         final_message_id: int,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
+        finished_at: datetime | None = None,
+    ) -> TurnTerminalSummary:
         async with session_scope(self._session_factory) as session:
             conversations, _, turns = await _lock_loop(session, context)
             updated_turn = await turns.mark_completed(
@@ -259,6 +262,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                 context.turn_id,
                 final_message_id=final_message_id,
                 first_token_at=first_token_at,
+                finished_at=finished_at,
             )
             if updated_turn is None:
                 raise AgentPersistenceError(
@@ -274,7 +278,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                     "agent_conversation_missing",
                     "The Agent Loop conversation no longer exists.",
                 )
-            return updated_turn.usage
+            return _to_terminal_summary(updated_turn)
 
     @override
     async def fail_and_repair(
@@ -284,7 +288,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
         message: str,
         *,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
+    ) -> TurnTerminalSummary | None:
         async with session_scope(self._session_factory) as session:
             conversations, messages, turns = await _lock_loop(session, context)
             updated_turn = await turns.mark_failed(
@@ -346,7 +350,7 @@ class RepositoryMessagePersistence(BaseMessagePersistence):
                     "agent_conversation_missing",
                     "The Agent Loop conversation no longer exists.",
                 )
-            return updated_turn.usage
+            return _to_terminal_summary(updated_turn)
 
     def _assistant_command(
         self,
@@ -387,6 +391,7 @@ class MessagePersistenceMiddleware(AgentMiddleware[AgentState[None], None]):
         self._first_token_at_getter = first_token_at_getter
         self.final_message_id: int | None = None
         self.cumulative_usage: TurnUsage | None = None
+        self.model_calls: int = 0
 
     def _get_first_token_at(self) -> datetime | None:
         if self._first_token_at_getter is None:
@@ -416,6 +421,7 @@ class MessagePersistenceMiddleware(AgentMiddleware[AgentState[None], None]):
             step_usage=extract_step_usage(message),
         )
         self.cumulative_usage = usage
+        self.model_calls += 1
         has_tool_calls = bool(message.tool_calls or recoverable_invalid)
         if has_tool_calls:
             self._tool_execution.register_batch(message)
@@ -621,6 +627,25 @@ def _persisted_tool_calls(message: AIMessage) -> tuple[PersistedToolCall, ...]:
     return tuple(calls)
 
 
+def _to_terminal_summary(turn: TurnRecord) -> TurnTerminalSummary:
+    if turn.finished_at is None:
+        raise AgentPersistenceError(
+            "agent_turn_finished_at_missing",
+            "The terminal turn did not record a completion timestamp.",
+        )
+    return TurnTerminalSummary(
+        turn_status=turn.turn_status,
+        final_message_id=turn.final_message_id,
+        model_calls=turn.model_calls,
+        tool_calls=turn.tool_calls,
+        usage=turn.usage,
+        first_token_at=turn.first_token_at,
+        finished_at=turn.finished_at,
+        error_code=turn.error_code,
+        error_message=turn.error_message,
+    )
+
+
 def _to_persisted(record: MessageRecord) -> PersistedMessage:
     return PersistedMessage(
         id=record.id,
@@ -634,6 +659,7 @@ def _to_persisted(record: MessageRecord) -> PersistedMessage:
         request_message_id=record.request_message_id,
         turn_id=record.turn_id,
         provider_state=record.provider_state,
+        created_at=record.created_at,
     )
 
 

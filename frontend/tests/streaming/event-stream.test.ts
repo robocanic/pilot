@@ -7,21 +7,21 @@ import { FakeEventSourceFactory, FixtureReplay } from "./fakes";
 import { goldenDefaultEvent } from "./fixtures";
 
 describe("EventStreamClient", () => {
-  it("uses the saved Redis cursor, converts events, and exposes native reconnect errors", () => {
+  it("uses the Redis cursor, converts events, and exposes native reconnect errors", () => {
     const factory = new FakeEventSourceFactory();
     const client = new EventStreamClient(factory);
     const onEvent = vi.fn();
     const onOpen = vi.fn();
     const onError = vi.fn();
     const subscription = client.connect(
-      "/api/v1/conversations/123/events",
+      "/api/v1/conversations/123/turns/789/events",
       parseRedisStreamId("10-2", "cursor"),
       { onEvent, onOpen, onError },
     );
     const connection = factory.latest();
 
     expect(factory.urls).toEqual([
-      "/api/v1/conversations/123/events?after=10-2",
+      "/api/v1/conversations/123/turns/789/events?after=10-2",
     ]);
     connection.open();
     const replay = new FixtureReplay(connection, [
@@ -38,13 +38,15 @@ describe("EventStreamClient", () => {
     expect(connection.closed).toBe(true);
   });
 
-  it("replays from 0-0 when no snapshot cursor exists", () => {
+  it("replays from 0-0 for initial turn subscription", () => {
     const factory = new FakeEventSourceFactory();
     new EventStreamClient(factory).connect(
-      "/api/v1/conversations/123/events",
+      "/api/v1/conversations/123/turns/789/events",
       INITIAL_REDIS_STREAM_ID,
       { onEvent: () => undefined, onOpen: () => undefined, onError: () => undefined },
     );
-    expect(factory.urls[0]).toContain("after=0-0");
+    expect(factory.urls[0]).toBe(
+      "/api/v1/conversations/123/turns/789/events?after=0-0",
+    );
   });
 });

@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 pytestmark = pytest.mark.asyncio
 
 PREVIOUS_REVISION = "20260809_0002_phase15_auth"
-HEAD_REVISION = "20261205_0003_fix_phase1_turns"
+TURNS_REVISION = "20261205_0003_fix_phase1_turns"
+HEAD_REVISION = "20261205_0004_fix_phase1_f8_indexes"
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -141,18 +142,51 @@ async def test_required_indexes_and_constraints_exist(database_engine: AsyncEngi
             "ix_messages_user_conversation_status_sequence",
             "ix_messages_user_conversation_request_sequence",
             "ix_messages_user_conversation_turn_sequence",
-            "uq_messages_user_conversation_client_message",
+            "uq_messages_user_client_message",
             "uq_messages_turn_tool_call",
             "uq_users_normal_email_ci",
             "uq_turns_conversation_turn_no",
             "uq_turns_conversation_request_attempt",
             "uq_turns_active_request_message",
             "uq_turns_conversation_running",
+            "ix_turns_active_conversation_turn_no_desc",
             "ix_turns_user_conversation_status_turn_no_desc",
             "ix_turns_user_conversation_active_parent",
             "ix_turns_analytics_created_status_model",
         } <= indexes
         assert "uq_messages_conversation_tool_call" not in indexes
+        assert "uq_messages_user_conversation_client_message" not in indexes
+
+        user_client_msg_index = await connection.scalar(
+            text(
+                """
+                SELECT indexdef
+                FROM pg_indexes
+                WHERE schemaname = current_schema()
+                    AND indexname = 'uq_messages_user_client_message'
+                """
+            )
+        )
+        assert isinstance(user_client_msg_index, str)
+        assert "UNIQUE INDEX" in user_client_msg_index
+        assert "(user_id, client_message_id)" in user_client_msg_index
+        assert "client_message_id IS NOT NULL" in user_client_msg_index
+
+        active_turn_page_index = await connection.scalar(
+            text(
+                """
+                SELECT indexdef
+                FROM pg_indexes
+                WHERE schemaname = current_schema()
+                    AND indexname = 'ix_turns_active_conversation_turn_no_desc'
+                """
+            )
+        )
+        assert isinstance(active_turn_page_index, str)
+        assert "UNIQUE INDEX" not in active_turn_page_index
+        assert "(user_id, conversation_id, turn_no DESC)" in active_turn_page_index
+        assert "status = 'normal'" in active_turn_page_index
+        assert "is_active = true" in active_turn_page_index
 
         user_email_index = await connection.scalar(
             text(
@@ -808,3 +842,63 @@ async def test_fix_phase1_migration_drops_all_fks_and_backfills_turns(
             await conn.execute(
                 text("TRUNCATE TABLE turns, messages, conversations, users RESTART IDENTITY CASCADE")
             )
+
+
+async def test_f8_indexes_migration_downgrade_and_upgrade_is_reversible(
+    database_url: str,
+    database_engine: AsyncEngine,
+) -> None:
+    alembic_config = _alembic_config(database_url)
+
+    async def _fetch_index_names() -> set[str]:
+        async with database_engine.connect() as conn:
+            return {
+                str(name)
+                for name in (
+                    await conn.scalars(
+                        text(
+                            """
+                            SELECT indexname
+                            FROM pg_indexes
+                            WHERE schemaname = current_schema()
+                                AND tablename IN ('messages', 'turns')
+                            """
+                        )
+                    )
+                ).all()
+            }
+
+    async def _fk_count() -> int:
+        async with database_engine.connect() as conn:
+            count = await conn.scalar(
+                text("SELECT count(*) FROM pg_constraint WHERE contype = 'f'")
+            )
+            return int(count or 0)
+
+    try:
+        head_indexes = await _fetch_index_names()
+        assert "uq_messages_user_client_message" in head_indexes
+        assert "ix_turns_active_conversation_turn_no_desc" in head_indexes
+        assert "uq_messages_user_conversation_client_message" not in head_indexes
+        assert await _fk_count() == 0
+
+        await database_engine.dispose()
+        await asyncio.to_thread(command.downgrade, alembic_config, "-1")
+
+        downgraded_indexes = await _fetch_index_names()
+        assert "uq_messages_user_conversation_client_message" in downgraded_indexes
+        assert "uq_messages_user_client_message" not in downgraded_indexes
+        assert "ix_turns_active_conversation_turn_no_desc" not in downgraded_indexes
+        assert await _fk_count() == 0
+
+        await database_engine.dispose()
+        await asyncio.to_thread(command.upgrade, alembic_config, "head")
+
+        reupgraded_indexes = await _fetch_index_names()
+        assert "uq_messages_user_client_message" in reupgraded_indexes
+        assert "ix_turns_active_conversation_turn_no_desc" in reupgraded_indexes
+        assert "uq_messages_user_conversation_client_message" not in reupgraded_indexes
+        assert await _fk_count() == 0
+    finally:
+        await database_engine.dispose()
+        await asyncio.to_thread(command.upgrade, alembic_config, "head")

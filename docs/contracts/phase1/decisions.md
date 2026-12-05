@@ -75,3 +75,27 @@
      `agent.loop.completed` 与 `agent.loop.failed` 附带当前 Turn 累计 `usage`（非负整数，缺失为 `null`）。
      新增只读接口 `GET /api/v1/conversations/{conversation_id}/turns` 返回 `TurnListResponse`
      （`items` 与 `total_usage`），`POST /api/v1/conversations/{id}/messages` 同步返回 `turn`。
+- 2026-12-05 受控修订（`fix-phase1` v2.0 F8 — Turn-First 对话协议与前端重构，替代 v1.0 过渡性接口）：
+  1. **统一发起对话入口并取消空会话**：`POST /api/v1/conversations`（`202 Accepted`）接收
+     `ConversationSubmitRequest(conversation_id?, content, client_message_id, title?)`，返回
+     `TurnSubmissionResponse { conversation, turn }`。`conversation_id=null` 时原子创建会话 + 首轮
+     `Turn` 并启动 Loop；传入 `conversation_id` 时向已有会话追加新轮（同时传入非空 `conversation_id`
+     与非空 `title` 返回 `422`）。移除旧 `POST /api/v1/conversations/{id}/messages`。`messages` 幂等唯一索引
+     由 `(user_id, conversation_id, client_message_id)` 收紧为用户级 `uq_messages_user_client_message
+     (user_id, client_message_id)`，跨会话或已删会话复用返回 `409 client_message_id_conflict`。
+  2. **统一游标分页契约 + 轮次倒序分页 + 单次批量拉步骤消息**：全仓所有游标分页接口统一采用共享请求参数
+     `CursorPageQuery(cursor?, limit)` 与共享响应基类 `CursorPageResponse[T] { items, next_cursor }`
+     （`next_cursor !== null` 即等价表示还有更多页，不冗余下发 `has_more`）。`GET /api/v1/conversations/{id}/turns`
+     支持不透明校验游标 `cursor`（`before_turn_no`）与 `limit`（默认 20、上限 50），每页返回按 `turn_no ASC`
+     排列的 `TurnResponse`（含 `events_url`、`user_message`、`final_message`，不含大体积中间步骤）、
+     `next_cursor` 与 `active_turn_id`，并**移除会话级 `total_usage`**。新增单轮查询
+     `GET /api/v1/conversations/{id}/turns/{turn_id}`；`GET /api/v1/conversations/{id}/messages`
+     改造为必填 `turn_id` 列表（1..50 个）批量查询这些轮次的 `assistant`/`tool` 步骤消息。
+     `ConversationResponse` 移除 `events_url`，新增 `active_turn_id`（`conversations` 表结构不变）。
+  3. **固定 `turn_id` SSE 与零全量重载收口**：SSE 路由升级为
+     `GET /api/v1/conversations/{id}/turns/{turn_id}/events`，移除会话级 `GET /conversations/{id}/events`
+     与跨轮切换分支。`AgentEventEnvelope` 移除冗余 `request_message_id`；`PublicMessage` 对齐
+     `TurnStepMessageResponse`（含 `turn_id` 与 `created_at`，移除 `conversation_id`、`request_message_id`）；
+     `LoopCompletedData` 与 `LoopFailedData` 补齐 `model_calls`、`tool_calls`、`first_token_at`、
+     `finished_at`（成功路径与 `complete_turn` 共用同一 UTC `finished_at`），前端收到 `[DONE]` /
+     `agent.loop.failed` 原地收敛当前 `Turn`（零 HTTP 重载），删除 `useMessageStore` 与 `sessionStorage` 快照。

@@ -78,6 +78,13 @@ class Turn(AuditMixin, Base):
             postgresql_where=text("status = 'normal' AND turn_status = 'running'"),
         ),
         Index(
+            "ix_turns_active_conversation_turn_no_desc",
+            "user_id",
+            "conversation_id",
+            text("turn_no DESC"),
+            postgresql_where=text("status = 'normal' AND is_active = TRUE"),
+        ),
+        Index(
             "ix_turns_user_conversation_status_turn_no_desc",
             "user_id",
             "conversation_id",

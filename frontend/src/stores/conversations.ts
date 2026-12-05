@@ -3,7 +3,7 @@ import { defineStore } from "pinia";
 import { type ApiClient, ApiError, apiClient } from "@/api";
 import type {
   AgentStatus,
-  ConversationCreate,
+  ConversationError,
   ConversationResponse,
   ConversationSummary,
   ConversationUpdate,
@@ -63,15 +63,6 @@ export const useConversationStore = defineStore("conversations", {
       } finally {
         this.loading = false;
       }
-    },
-    async create(
-      input: ConversationCreate = {},
-      client: ApiClient = apiClient,
-    ): Promise<ConversationResponse> {
-      const conversation = await client.createConversation(input);
-      this.upsert(conversation);
-      this.current = conversation;
-      return conversation;
     },
     async select(
       conversationId: EntityId,
@@ -133,13 +124,25 @@ export const useConversationStore = defineStore("conversations", {
     clearCurrent(): void {
       this.current = null;
     },
-    setAgentStatus(status: AgentStatus): void {
-      if (this.current === null) {
+    setAgentStatus(
+      status: AgentStatus,
+      lastError: ConversationError | null = null,
+      conversationId?: EntityId,
+    ): void {
+      const targetId = conversationId ?? this.current?.id ?? null;
+      if (targetId === null) {
         return;
       }
-      this.current = { ...this.current, agent_status: status };
+      if (this.current !== null && this.current.id === targetId) {
+        this.current = {
+          ...this.current,
+          agent_status: status,
+          active_turn_id: status === "running" ? this.current.active_turn_id : null,
+          last_error: status === "failed" ? lastError : null,
+        };
+      }
       this.items = this.items.map((item) =>
-        item.id === this.current?.id ? { ...item, agent_status: status } : item,
+        item.id === targetId ? { ...item, agent_status: status } : item,
       );
     },
     reset(): void {

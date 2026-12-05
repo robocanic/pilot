@@ -1,76 +1,313 @@
 import { defineStore } from "pinia";
 
-import { type ApiClient, apiClient } from "@/api";
-import type { EntityId, TurnResponse, TurnUsage } from "@/types";
+import { type ApiClient, ApiError, apiClient } from "@/api";
+import type {
+  EntityId,
+  LoopCompletedData,
+  LoopFailedData,
+  OpaqueCursor,
+  TurnListResponse,
+  TurnResponse,
+  TurnStepMessageResponse,
+  TurnUsage,
+} from "@/types";
+
+export type TurnViewModel = TurnResponse &
+  Readonly<{
+    messages: readonly TurnStepMessageResponse[];
+    messagesLoaded: boolean;
+  }>;
+
+type ConversationTurnsBucket = {
+  items: TurnViewModel[];
+  nextCursor: OpaqueCursor | null;
+  activeTurnId: EntityId | null;
+  loadingInitial: boolean;
+  loadingOlder: boolean;
+  loadingMessages: boolean;
+  error: string | null;
+  requestVersion: number;
+};
 
 type TurnStoreState = {
-  itemsByConversation: Record<EntityId, readonly TurnResponse[]>;
-  liveUsageByConversation: Record<EntityId, Record<EntityId, TurnUsage>>;
+  buckets: Record<EntityId, ConversationTurnsBucket>;
+  activeLoadGeneration: number;
+  clearGeneration: number;
 };
+
+function createEmptyBucket(): ConversationTurnsBucket {
+  return {
+    items: [],
+    nextCursor: null,
+    activeTurnId: null,
+    loadingInitial: false,
+    loadingOlder: false,
+    loadingMessages: false,
+    error: null,
+    requestVersion: 0,
+  };
+}
 
 export const useTurnStore = defineStore("turns", {
   state: (): TurnStoreState => ({
-    itemsByConversation: {},
-    liveUsageByConversation: {},
+    buckets: {},
+    activeLoadGeneration: 0,
+    clearGeneration: 0,
   }),
   getters: {
     forConversation:
       (state) =>
-      (conversationId: EntityId): readonly TurnResponse[] =>
-        state.itemsByConversation[conversationId] ?? [],
-    latestActiveTurn:
+      (conversationId: EntityId): readonly TurnViewModel[] =>
+        state.buckets[conversationId]?.items ?? [],
+    hasMoreForConversation:
       (state) =>
-      (
-        conversationId: EntityId,
-        requestMessageId?: EntityId,
-      ): TurnResponse | null => {
-        const items = state.itemsByConversation[conversationId] ?? [];
-        const reversed = [...items].reverse();
-        if (requestMessageId !== undefined) {
-          return (
-            reversed.find(
-              (turn) =>
-                turn.is_active && turn.request_message_id === requestMessageId,
-            ) ?? null
-          );
-        }
-        return (
-          reversed.find(
-            (turn) => turn.is_active && turn.turn_status === "running",
-          ) ??
-          reversed.find((turn) => turn.is_active) ??
-          null
-        );
-      },
-    usageByRequestMessageId:
+      (conversationId: EntityId): boolean =>
+        (state.buckets[conversationId]?.nextCursor ?? null) !== null,
+    isLoadingInitial:
       (state) =>
-      (conversationId: EntityId): Readonly<Record<EntityId, TurnUsage>> =>
-        collectUsageByRequestMessageId(
-          state.itemsByConversation[conversationId] ?? [],
-          state.liveUsageByConversation[conversationId],
-        ),
-    totalUsageForConversation:
+      (conversationId: EntityId): boolean =>
+        state.buckets[conversationId]?.loadingInitial ?? false,
+    isLoadingOlder:
       (state) =>
-      (conversationId: EntityId): TurnUsage | null =>
-        sumTurnUsages(
-          collectUsageByRequestMessageId(
-            state.itemsByConversation[conversationId] ?? [],
-            state.liveUsageByConversation[conversationId],
-          ),
-        ),
+      (conversationId: EntityId): boolean =>
+        state.buckets[conversationId]?.loadingOlder ?? false,
+    activeTurnIdForConversation:
+      (state) =>
+      (conversationId: EntityId): EntityId | null =>
+        state.buckets[conversationId]?.activeTurnId ?? null,
   },
   actions: {
-    async loadForConversation(
+    ensureBucket(conversationId: EntityId): ConversationTurnsBucket {
+      const existing = this.buckets[conversationId];
+      if (existing !== undefined) {
+        return existing;
+      }
+      this.buckets[conversationId] = createEmptyBucket();
+      const created = this.buckets[conversationId];
+      if (created === undefined) {
+        throw new Error("Failed to initialize turn bucket.");
+      }
+      return created;
+    },
+    async loadLatest(
+      conversationId: EntityId,
+      api: ApiClient = apiClient,
+    ): Promise<TurnListResponse> {
+      const bucket = this.ensureBucket(conversationId);
+      const loadGen = ++this.activeLoadGeneration;
+      const bucketVersion = ++bucket.requestVersion;
+      bucket.loadingInitial = true;
+      bucket.error = null;
+      try {
+        const result = await api.listTurns(conversationId);
+        const currentBucket = this.buckets[conversationId];
+        if (
+          loadGen !== this.activeLoadGeneration ||
+          currentBucket === undefined ||
+          currentBucket.requestVersion !== bucketVersion
+        ) {
+          if (
+            currentBucket !== undefined &&
+            currentBucket.requestVersion === bucketVersion
+          ) {
+            currentBucket.loadingInitial = false;
+          }
+          return result;
+        }
+        currentBucket.items = result.items
+          .map((turn) => toTurnViewModel(turn, [], false))
+          .sort(compareTurns);
+        currentBucket.nextCursor = result.next_cursor;
+        currentBucket.activeTurnId = result.active_turn_id;
+        currentBucket.loadingInitial = false;
+        if (result.items.length > 0) {
+          const turnIds = result.items.map((item) => item.id);
+          void this.hydrateTurnMessages(
+            conversationId,
+            turnIds,
+            loadGen,
+            bucketVersion,
+            api,
+          );
+        }
+        return result;
+      } catch (error: unknown) {
+        const currentBucket = this.buckets[conversationId];
+        if (
+          currentBucket !== undefined &&
+          currentBucket.requestVersion === bucketVersion
+        ) {
+          currentBucket.loadingInitial = false;
+          currentBucket.error = describeStoreError(error, "Unable to load turns.");
+        }
+        throw error;
+      }
+    },
+    async loadOlder(
       conversationId: EntityId,
       api: ApiClient = apiClient,
     ): Promise<void> {
-      const result = await api.listTurns(conversationId);
-      this.itemsByConversation[conversationId] = [...result.items].sort(compareTurns);
-      delete this.liveUsageByConversation[conversationId];
+      const bucket = this.buckets[conversationId];
+      if (
+        bucket === undefined ||
+        bucket.loadingOlder ||
+        bucket.nextCursor === null
+      ) {
+        return;
+      }
+      const cursor = bucket.nextCursor;
+      const loadGen = this.activeLoadGeneration;
+      const bucketVersion = bucket.requestVersion;
+      bucket.loadingOlder = true;
+      bucket.error = null;
+      try {
+        const result = await api.listTurns(conversationId, { cursor });
+        const currentBucket = this.buckets[conversationId];
+        if (
+          loadGen !== this.activeLoadGeneration ||
+          currentBucket === undefined ||
+          currentBucket.requestVersion !== bucketVersion
+        ) {
+          if (currentBucket !== undefined && currentBucket.requestVersion === bucketVersion) {
+            currentBucket.loadingOlder = false;
+          }
+          return;
+        }
+        const knownIds = new Set(currentBucket.items.map((item) => item.id));
+        const olderTurns = result.items
+          .filter((item) => !knownIds.has(item.id))
+          .map((turn) => toTurnViewModel(turn, [], false));
+        currentBucket.items = [...olderTurns, ...currentBucket.items].sort(compareTurns);
+        currentBucket.nextCursor = result.next_cursor;
+        currentBucket.loadingOlder = false;
+        if (olderTurns.length > 0) {
+          const olderTurnIds = olderTurns.map((item) => item.id);
+          void this.hydrateTurnMessages(
+            conversationId,
+            olderTurnIds,
+            loadGen,
+            bucketVersion,
+            api,
+          );
+        }
+      } catch (error: unknown) {
+        const currentBucket = this.buckets[conversationId];
+        if (
+          currentBucket !== undefined &&
+          currentBucket.requestVersion === bucketVersion
+        ) {
+          currentBucket.loadingOlder = false;
+          currentBucket.error = describeStoreError(error, "Unable to load older turns.");
+        }
+        throw error;
+      }
+    },
+    async hydrateTurnMessages(
+      conversationId: EntityId,
+      turnIds: readonly EntityId[],
+      expectedLoadGen: number,
+      expectedBucketVersion: number,
+      api: ApiClient = apiClient,
+    ): Promise<void> {
+      if (turnIds.length === 0) {
+        return;
+      }
+      const bucket = this.buckets[conversationId];
+      if (
+        bucket === undefined ||
+        expectedLoadGen !== this.activeLoadGeneration ||
+        bucket.requestVersion !== expectedBucketVersion
+      ) {
+        return;
+      }
+      bucket.loadingMessages = true;
+      try {
+        const response = await api.listTurnMessages(conversationId, turnIds);
+        const currentBucket = this.buckets[conversationId];
+        if (
+          expectedLoadGen !== this.activeLoadGeneration ||
+          currentBucket === undefined ||
+          currentBucket.requestVersion !== expectedBucketVersion
+        ) {
+          return;
+        }
+        const byTurnId = new Map<EntityId, TurnStepMessageResponse[]>();
+        for (const message of response.items) {
+          const list = byTurnId.get(message.turn_id) ?? [];
+          list.push(message);
+          byTurnId.set(message.turn_id, list);
+        }
+        const requestedIds = new Set(turnIds);
+        currentBucket.items = currentBucket.items.map((turn) => {
+          if (!requestedIds.has(turn.id)) {
+            return turn;
+          }
+          const incoming = byTurnId.get(turn.id) ?? [];
+          return {
+            ...turn,
+            messages: mergeStepMessages(turn.messages, incoming),
+            messagesLoaded: true,
+          };
+        });
+        currentBucket.loadingMessages = false;
+      } catch (error: unknown) {
+        const currentBucket = this.buckets[conversationId];
+        if (
+          expectedLoadGen === this.activeLoadGeneration &&
+          currentBucket !== undefined &&
+          currentBucket.requestVersion === expectedBucketVersion
+        ) {
+          currentBucket.loadingMessages = false;
+          currentBucket.error = describeStoreError(error, "Unable to load turn messages.");
+        }
+      }
+    },
+    async reloadTurn(
+      conversationId: EntityId,
+      turnId: EntityId,
+      api: ApiClient = apiClient,
+    ): Promise<TurnViewModel | null> {
+      const bucket = this.ensureBucket(conversationId);
+      const clearGen = this.clearGeneration;
+      const bucketVersion = bucket.requestVersion;
+      const [turn, messagesResult] = await Promise.all([
+        api.getTurn(conversationId, turnId),
+        api.listTurnMessages(conversationId, [turnId]),
+      ]);
+      const currentBucket = this.buckets[conversationId];
+      if (
+        clearGen !== this.clearGeneration ||
+        currentBucket === undefined ||
+        currentBucket.requestVersion !== bucketVersion
+      ) {
+        return null;
+      }
+      const turnMessages = messagesResult.items
+        .filter((item) => item.turn_id === turnId)
+        .sort(compareStepMessages);
+      const viewModel = toTurnViewModel(turn, turnMessages, true);
+      currentBucket.items = [
+        ...currentBucket.items.filter((item) => item.id !== turn.id),
+        viewModel,
+      ].sort(compareTurns);
+      if (turn.turn_status === "running" && turn.is_active) {
+        currentBucket.activeTurnId = turn.id;
+      } else if (currentBucket.activeTurnId === turn.id) {
+        currentBucket.activeTurnId = null;
+      }
+      return viewModel;
     },
     upsertTurn(turn: TurnResponse): void {
-      const current = this.itemsByConversation[turn.conversation_id] ?? [];
-      const updated = current
+      const bucket = this.ensureBucket(turn.conversation_id);
+      const existing = bucket.items.find((item) => item.id === turn.id);
+      const messages = existing?.messages ?? [];
+      const messagesLoaded =
+        existing?.messagesLoaded ??
+        (turn.turn_status === "running" &&
+          turn.model_calls === 0 &&
+          turn.tool_calls === 0);
+      const viewModel = toTurnViewModel(turn, messages, messagesLoaded);
+      const updated = bucket.items
         .filter((item) => item.id !== turn.id)
         .map((item) =>
           turn.is_active &&
@@ -79,70 +316,161 @@ export const useTurnStore = defineStore("turns", {
             ? { ...item, is_active: false }
             : item,
         );
-      this.itemsByConversation[turn.conversation_id] = [...updated, turn].sort(
-        compareTurns,
+      bucket.items = [...updated, viewModel].sort(compareTurns);
+      if (turn.turn_status === "running" && turn.is_active) {
+        bucket.activeTurnId = turn.id;
+      } else if (bucket.activeTurnId === turn.id) {
+        bucket.activeTurnId = null;
+      }
+    },
+    appendStepMessage(
+      conversationId: EntityId,
+      turnId: EntityId,
+      message: TurnStepMessageResponse,
+    ): void {
+      const bucket = this.buckets[conversationId];
+      if (bucket === undefined) {
+        return;
+      }
+      bucket.items = bucket.items.map((turn) =>
+        turn.id === turnId
+          ? {
+              ...turn,
+              messages: mergeStepMessages(turn.messages, [message]),
+            }
+          : turn,
       );
     },
-    updateUsage(
+    applyTurnUsage(
       conversationId: EntityId,
-      requestMessageId: EntityId,
+      turnId: EntityId,
       usage: TurnUsage,
     ): void {
-      const existing = this.liveUsageByConversation[conversationId] ?? {};
-      this.liveUsageByConversation[conversationId] = {
-        ...existing,
-        [requestMessageId]: usage,
-      };
+      const bucket = this.buckets[conversationId];
+      if (bucket === undefined) {
+        return;
+      }
+      bucket.items = bucket.items.map((turn) =>
+        turn.id === turnId ? { ...turn, usage } : turn,
+      );
+    },
+    markTurnCompleted(
+      conversationId: EntityId,
+      turnId: EntityId,
+      data: LoopCompletedData,
+    ): void {
+      const bucket = this.buckets[conversationId];
+      if (bucket === undefined) {
+        return;
+      }
+      bucket.items = bucket.items.map((turn) => {
+        if (turn.id !== turnId) {
+          return turn;
+        }
+        const finalMessage =
+          turn.messages.find(
+            (message) =>
+              message.id === data.final_message_id &&
+              message.role === "assistant" &&
+              message.tool_calls === null,
+          ) ?? turn.final_message;
+        return {
+          ...turn,
+          turn_status: "completed",
+          final_message_id: data.final_message_id,
+          final_message: finalMessage,
+          usage: data.usage ?? turn.usage,
+          model_calls: data.model_calls,
+          tool_calls: data.tool_calls,
+          first_token_at: data.first_token_at,
+          finished_at: data.finished_at,
+          error: null,
+          messagesLoaded: true,
+        };
+      });
+      if (bucket.activeTurnId === turnId) {
+        bucket.activeTurnId = null;
+      }
+    },
+    markTurnFailed(
+      conversationId: EntityId,
+      turnId: EntityId,
+      data: LoopFailedData,
+    ): void {
+      const bucket = this.buckets[conversationId];
+      if (bucket === undefined) {
+        return;
+      }
+      bucket.items = bucket.items.map((turn) =>
+        turn.id === turnId
+          ? {
+              ...turn,
+              turn_status: "failed",
+              usage: data.usage ?? turn.usage,
+              model_calls: data.model_calls,
+              tool_calls: data.tool_calls,
+              first_token_at: data.first_token_at,
+              finished_at: data.finished_at,
+              error: { code: data.code, message: data.message },
+            }
+          : turn,
+      );
+      if (bucket.activeTurnId === turnId) {
+        bucket.activeTurnId = null;
+      }
     },
     clearConversation(conversationId: EntityId): void {
-      delete this.itemsByConversation[conversationId];
-      delete this.liveUsageByConversation[conversationId];
+      const existing = this.buckets[conversationId];
+      if (existing !== undefined) {
+        existing.requestVersion += 1;
+      }
+      delete this.buckets[conversationId];
     },
     clearAll(): void {
-      this.itemsByConversation = {};
-      this.liveUsageByConversation = {};
+      this.clearGeneration += 1;
+      this.activeLoadGeneration += 1;
+      this.buckets = {};
     },
   },
 });
 
-function collectUsageByRequestMessageId(
-  items: readonly TurnResponse[],
-  live: Readonly<Record<EntityId, TurnUsage>> | undefined,
-): Readonly<Record<EntityId, TurnUsage>> {
-  const result: Record<EntityId, TurnUsage> = {};
-  for (const turn of items) {
-    if (turn.is_active && turn.usage !== null) {
-      result[turn.request_message_id] = turn.usage;
-    }
-  }
-  if (live !== undefined) {
-    for (const [requestMessageId, usage] of Object.entries(live)) {
-      result[requestMessageId] = usage;
-    }
-  }
-  return result;
+function toTurnViewModel(
+  turn: TurnResponse,
+  messages: readonly TurnStepMessageResponse[],
+  messagesLoaded: boolean,
+): TurnViewModel {
+  return {
+    ...turn,
+    messages,
+    messagesLoaded,
+  };
 }
 
-function sumTurnUsages(
-  usageMap: Readonly<Record<EntityId, TurnUsage>>,
-): TurnUsage | null {
-  const values = Object.values(usageMap);
-  if (values.length === 0) {
-    return null;
+function mergeStepMessages(
+  existing: readonly TurnStepMessageResponse[],
+  incoming: readonly TurnStepMessageResponse[],
+): readonly TurnStepMessageResponse[] {
+  const byId = new Map<EntityId, TurnStepMessageResponse>();
+  for (const message of existing) {
+    byId.set(message.id, message);
   }
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let totalTokens = 0;
-  for (const usage of values) {
-    inputTokens += usage.input_tokens;
-    outputTokens += usage.output_tokens;
-    totalTokens += usage.total_tokens;
+  for (const message of incoming) {
+    if (!byId.has(message.id)) {
+      byId.set(message.id, message);
+    }
   }
-  return {
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    total_tokens: totalTokens,
-  };
+  return [...byId.values()].sort(compareStepMessages);
+}
+
+function compareStepMessages(
+  left: TurnStepMessageResponse,
+  right: TurnStepMessageResponse,
+): number {
+  const bySeq = compareDecimalStrings(left.sequence_no, right.sequence_no);
+  if (bySeq !== 0) {
+    return bySeq;
+  }
+  return compareDecimalStrings(left.id, right.id);
 }
 
 function compareTurns(left: TurnResponse, right: TurnResponse): number {
@@ -158,4 +486,8 @@ function compareDecimalStrings(left: string, right: string): number {
     return left.length - right.length;
   }
   return left.localeCompare(right);
+}
+
+function describeStoreError(error: unknown, fallback: string): string {
+  return error instanceof ApiError ? error.message : fallback;
 }

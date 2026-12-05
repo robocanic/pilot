@@ -160,7 +160,7 @@ def _runtime(
     )
 
 
-async def _create_conversation(client: AsyncClient) -> int:
+async def _authenticate_client(client: AsyncClient) -> None:
     client.headers["Origin"] = str(client.base_url).rstrip("/")
     bootstrap = await client.get("/api/v1/bootstrap")
     if bootstrap.status_code == 401:
@@ -178,9 +178,6 @@ async def _create_conversation(client: AsyncClient) -> int:
             "X-CSRF-Token": str(bootstrap.json()["csrf_token"]),
         }
     )
-    response = await client.post("/api/v1/conversations", json={})
-    assert response.status_code == 201
-    return int(response.json()["id"])
 
 
 async def _read_until(
@@ -351,34 +348,33 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             transport=ASGITransport(app=app),
             base_url=str(settings.application.base_url),
         ) as client:
-            conversation_id = await _create_conversation(client)
+            await _authenticate_client(client)
             client_message_id = str(uuid4())
             body = {
                 "content": "Use the tool",
                 "client_message_id": client_message_id,
             }
-            accepted = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
-                json=body,
-            )
+            accepted = await client.post("/api/v1/conversations", json=body)
             assert accepted.status_code == 202
-            request_message_id = accepted.json()["user_message"]["id"]
+            conversation_id = int(accepted.json()["conversation"]["id"])
+            request_message_id = accepted.json()["turn"]["request_message_id"]
             turn_id = int(accepted.json()["turn"]["id"])
+            events_path = accepted.json()["turn"]["events_url"]
+            assert events_path == f"/api/v1/conversations/{conversation_id}/turns/{turn_id}/events"
             await tool_started.wait()
 
-            idempotent = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
-                json=body,
-            )
+            idempotent = await client.post("/api/v1/conversations", json=body)
             busy = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
+                "/api/v1/conversations",
                 json={
+                    "conversation_id": str(conversation_id),
                     "content": "Do not run twice",
                     "client_message_id": str(uuid4()),
                 },
             )
             assert idempotent.status_code == 202
-            assert idempotent.json()["user_message"]["id"] == request_message_id
+            assert idempotent.json()["conversation"]["id"] == str(conversation_id)
+            assert idempotent.json()["turn"]["request_message_id"] == request_message_id
             assert idempotent.json()["turn"]["id"] == str(turn_id)
             assert busy.status_code == 409
             assert trace.entries == ["echo:start"]
@@ -387,7 +383,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert session_cookie is not None
             disconnected_cursor = await _disconnect_sse_after(
                 app,
-                path=f"/api/v1/conversations/{conversation_id}/events",
+                path=events_path,
                 event_name=AgentEventType.TOOL_STARTED.value,
                 headers=(
                     (
@@ -423,7 +419,7 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert completed[-1].data == "[DONE]"
 
             resumed = await client.get(
-                f"/api/v1/conversations/{conversation_id}/events",
+                events_path,
                 params={"after": str(disconnected_cursor)},
             )
             assert resumed.status_code == 200
@@ -431,15 +427,23 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
             assert resumed.text.count("data: [DONE]") == 1
             assert "private_continuation" not in resumed.text
 
-            messages = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
+            messages = await client.get(
+                f"/api/v1/conversations/{conversation_id}/messages",
+                params={"turn_id": str(turn_id)},
+            )
             assert messages.status_code == 200
             assert [item["role"] for item in messages.json()["items"]] == [
-                "user",
                 "assistant",
                 "tool",
                 "assistant",
             ]
             assert "provider_state" not in messages.text
+            single_turn = await client.get(
+                f"/api/v1/conversations/{conversation_id}/turns/{turn_id}"
+            )
+            assert single_turn.status_code == 200
+            assert single_turn.json()["user_message"]["content"] == "Use the tool"
+            assert single_turn.json()["final_message"]["content"] == "Final answer."
             assert trace.entries == ["echo:start", "echo:end"]
             assert model.call_count == 2
 
@@ -463,33 +467,32 @@ async def test_http_agent_redis_sse_happy_path_resume_and_isolation(
                 "this key must not be read",
             )
             forbidden = await client.get(
-                f"/api/v1/conversations/{other.id}/events",
+                f"/api/v1/conversations/{other.id}/turns/1/events",
                 params={"after": "0-0"},
             )
             assert forbidden.status_code == 404
-            assert forbidden.json()["error"]["code"] == "conversation_not_found"
+            assert forbidden.json()["error"]["code"] == "turn_not_found"
 
             await plan11_redis.delete(
                 f"conversation:{conversation_id}:turn:{turn_id}:events"
             )
             reset = await client.get(
-                f"/api/v1/conversations/{conversation_id}/events",
+                events_path,
                 params={"after": "0-0"},
             )
             assert reset.status_code == 200
             assert "agent.stream.reset" in reset.text
             assert "terminal_stream_missing" in reset.text
 
-            wrong_method = await client.post(f"/api/v1/conversations/{conversation_id}/events")
+            wrong_method = await client.post(events_path)
             assert wrong_method.status_code == 405
             assert wrong_method.json()["error"]["code"] == "method_not_allowed"
 
-            deleted_id = await _create_conversation(client)
-            deleted = await client.delete(f"/api/v1/conversations/{deleted_id}")
+            deleted = await client.delete(f"/api/v1/conversations/{conversation_id}")
             assert deleted.status_code == 204
-            missing_deleted = await client.get(f"/api/v1/conversations/{deleted_id}/events")
+            missing_deleted = await client.get(events_path)
             assert missing_deleted.status_code == 404
-            assert missing_deleted.json()["error"]["code"] == "conversation_not_found"
+            assert missing_deleted.json()["error"]["code"] == "turn_not_found"
 
 
 async def test_real_task_registry_enforces_user_quota_and_validation(
@@ -555,10 +558,10 @@ async def test_real_task_registry_enforces_user_quota_and_validation(
             transport=ASGITransport(app=app),
             base_url=str(settings.application.base_url),
         ) as client:
-            conversation_ids = [await _create_conversation(client) for _ in range(3)]
-            for index, conversation_id in enumerate(conversation_ids[:2]):
+            await _authenticate_client(client)
+            for index in range(2):
                 accepted = await client.post(
-                    f"/api/v1/conversations/{conversation_id}/messages",
+                    "/api/v1/conversations",
                     json={
                         "content": f"active-{index}",
                         "client_message_id": str(uuid4()),
@@ -568,14 +571,14 @@ async def test_real_task_registry_enforces_user_quota_and_validation(
             await both_started.wait()
 
             quota = await client.post(
-                f"/api/v1/conversations/{conversation_ids[2]}/messages",
+                "/api/v1/conversations",
                 json={
                     "content": "over quota",
                     "client_message_id": str(uuid4()),
                 },
             )
             invalid = await client.post(
-                f"/api/v1/conversations/{conversation_ids[2]}/messages",
+                "/api/v1/conversations",
                 json={
                     "content": " ",
                     "client_message_id": str(uuid4()),
@@ -686,15 +689,16 @@ async def test_fatal_model_failure_preserves_completed_history(
             transport=ASGITransport(app=app),
             base_url=str(settings.application.base_url),
         ) as client:
-            conversation_id = await _create_conversation(client)
+            await _authenticate_client(client)
             response = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
+                "/api/v1/conversations",
                 json={
                     "content": "Fail after the tool",
                     "client_message_id": str(uuid4()),
                 },
             )
             assert response.status_code == 202
+            conversation_id = int(response.json()["conversation"]["id"])
             fatal_turn_id = int(response.json()["turn"]["id"])
             store = ConversationEventStore(
                 plan11_redis,
@@ -708,12 +712,17 @@ async def test_fatal_model_failure_preserves_completed_history(
             )
             assert all(entry.data != "[DONE]" for entry in events)
             assert "private model failure" not in "".join(entry.data for entry in events)
+            failed_envelope = AgentEventEnvelope.model_validate_json(events[-1].data)
+            assert failed_envelope.turn_id == str(fatal_turn_id)
 
             conversation = await client.get(f"/api/v1/conversations/{conversation_id}")
-            messages = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
+            messages = await client.get(
+                f"/api/v1/conversations/{conversation_id}/messages",
+                params={"turn_id": str(fatal_turn_id)},
+            )
             assert conversation.json()["agent_status"] == AgentStatus.FAILED.value
+            assert conversation.json()["active_turn_id"] is None
             assert [item["role"] for item in messages.json()["items"]] == [
-                "user",
                 "assistant",
                 "tool",
             ]
@@ -843,15 +852,16 @@ async def test_startup_recovery_precedes_ready_and_shutdown_repairs_task(
             transport=ASGITransport(app=app),
             base_url=str(settings.application.base_url),
         ) as client:
-            conversation_id = await _create_conversation(client)
+            await _authenticate_client(client)
             accepted = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
+                "/api/v1/conversations",
                 json={
                     "content": "Block until shutdown",
                     "client_message_id": str(uuid4()),
                 },
             )
             assert accepted.status_code == 202
+            conversation_id = int(accepted.json()["conversation"]["id"])
             await tool_started.wait()
             assert trace.entries == ["echo:start"]
 
@@ -901,7 +911,6 @@ async def test_turn_scoped_redis_sink_factory_never_crosses_conversations_or_tur
                 root=OutboundAgentEvent(
                     data=AgentEventEnvelope(
                         conversation_id=str(conversation_id),
-                        request_message_id=str(request_message_id),
                         turn_id=str(turn_id),
                         type=AgentEventType.LOOP_STARTED,
                         created_at=datetime(2026, 7, 26, tzinfo=UTC),
@@ -1004,21 +1013,24 @@ async def test_vertical_back_to_back_two_turns_with_usage_and_zero_reset_or_503(
             transport=ASGITransport(app=app),
             base_url=str(settings.application.base_url),
         ) as client:
-            conversation_id = await _create_conversation(client)
+            await _authenticate_client(client)
 
             turn1_submit = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
+                "/api/v1/conversations",
                 json={
                     "content": "Run turn 1 with tool",
                     "client_message_id": str(uuid4()),
                 },
             )
             assert turn1_submit.status_code == 202
+            conversation_id = int(turn1_submit.json()["conversation"]["id"])
             turn1_id = turn1_submit.json()["turn"]["id"]
+            turn1_events_url = turn1_submit.json()["turn"]["events_url"]
             assert turn1_submit.json()["turn"]["turn_no"] == "1"
+            assert turn1_submit.json()["conversation"]["active_turn_id"] == turn1_id
 
             sse1 = await client.get(
-                f"/api/v1/conversations/{conversation_id}/events",
+                turn1_events_url,
                 params={"after": "0-0"},
             )
             assert sse1.status_code == 200
@@ -1027,22 +1039,26 @@ async def test_vertical_back_to_back_two_turns_with_usage_and_zero_reset_or_503(
             assert sse1.text.count("data: [DONE]") == 1
             assert "Turn 1 " in sse1.text
             assert f'"turn_id":"{turn1_id}"' in sse1.text
+            assert '"model_calls":2' in sse1.text
+            assert '"tool_calls":1' in sse1.text
 
             turn2_submit = await client.post(
-                f"/api/v1/conversations/{conversation_id}/messages",
+                "/api/v1/conversations",
                 json={
+                    "conversation_id": str(conversation_id),
                     "content": "Immediately run turn 2",
                     "client_message_id": str(uuid4()),
                 },
             )
             assert turn2_submit.status_code == 202
             turn2_id = turn2_submit.json()["turn"]["id"]
+            turn2_events_url = turn2_submit.json()["turn"]["events_url"]
             assert turn2_id != turn1_id
             assert turn2_submit.json()["turn"]["turn_no"] == "2"
             assert turn2_submit.json()["turn"]["parent_turn_id"] == turn1_id
 
             sse2 = await client.get(
-                f"/api/v1/conversations/{conversation_id}/events",
+                turn2_events_url,
                 params={"after": "0-0"},
             )
             assert sse2.status_code == 200
@@ -1051,13 +1067,19 @@ async def test_vertical_back_to_back_two_turns_with_usage_and_zero_reset_or_503(
             assert sse2.text.count("data: [DONE]") == 1
             assert "Turn 2 " in sse2.text
             assert f'"turn_id":"{turn2_id}"' in sse2.text
+            assert '"model_calls":1' in sse2.text
+            assert '"tool_calls":0' in sse2.text
 
             turns_response = await client.get(
                 f"/api/v1/conversations/{conversation_id}/turns"
             )
             assert turns_response.status_code == 200
+            assert "total_usage" not in turns_response.json()
             turns = TurnListResponse.model_validate(turns_response.json())
             assert len(turns.items) == 2
+            assert turns.next_cursor is None
+            assert turns.next_cursor is None
+            assert turns.active_turn_id is None
 
             first_turn, second_turn = turns.items
             assert first_turn.id == turn1_id
@@ -1067,6 +1089,9 @@ async def test_vertical_back_to_back_two_turns_with_usage_and_zero_reset_or_503(
             assert first_turn.model_calls == 2
             assert first_turn.tool_calls == 1
             assert first_turn.final_message_id is not None
+            assert first_turn.user_message.content == "Run turn 1 with tool"
+            assert first_turn.final_message is not None
+            assert first_turn.final_message.content == "Turn 1 complete."
             assert first_turn.first_token_at is not None
             assert first_turn.finished_at is not None
             assert first_turn.usage == TurnUsageResponse(
@@ -1082,6 +1107,9 @@ async def test_vertical_back_to_back_two_turns_with_usage_and_zero_reset_or_503(
             assert second_turn.model_calls == 1
             assert second_turn.tool_calls == 0
             assert second_turn.final_message_id is not None
+            assert second_turn.user_message.content == "Immediately run turn 2"
+            assert second_turn.final_message is not None
+            assert second_turn.final_message.content == "Turn 2 complete."
             assert second_turn.first_token_at is not None
             assert second_turn.finished_at is not None
             assert second_turn.usage == TurnUsageResponse(
@@ -1090,11 +1118,6 @@ async def test_vertical_back_to_back_two_turns_with_usage_and_zero_reset_or_503(
                 total_tokens=240,
             )
 
-            assert turns.total_usage == TurnUsageResponse(
-                input_tokens=450,
-                output_tokens=90,
-                total_tokens=540,
-            )
             assert trace.entries == ["echo:turn1"]
             assert len(adapter.created_with) == 2
             assert all(config.stream_usage is True for config in adapter.created_with)

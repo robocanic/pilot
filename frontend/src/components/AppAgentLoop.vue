@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import type { TurnUsage } from "@/types";
+import type { ConversationError, EntityId, TurnStatus, TurnUsage } from "@/types";
 
 import type {
   MessageListAgentLoopItem,
@@ -13,12 +13,18 @@ import AppToolStepGroup from "./AppToolStepGroup.vue";
 
 const props = withDefaults(
   defineProps<{
+    turnId?: EntityId;
     requestMessageId: string;
     items: readonly MessageListAgentLoopItem[];
     streaming: boolean;
+    turnStatus?: TurnStatus;
+    error?: ConversationError | null;
     usage?: TurnUsage | null;
   }>(),
   {
+    turnId: "",
+    turnStatus: "completed",
+    error: null,
     usage: null,
   },
 );
@@ -65,14 +71,15 @@ const segments = computed<readonly AgentLoopSegment[]>(() => {
   flushTools();
   return result;
 });
-
 </script>
 
 <template>
   <article
     class="agent-loop"
     aria-label="Pilot 的本轮回复"
+    :data-turn-id="props.turnId || undefined"
     :data-request-message-id="props.requestMessageId"
+    :data-turn-status="props.turnStatus"
     data-testid="agent-loop"
   >
     <Bubble placement="start" variant="borderless" max-width="100%" no-style>
@@ -102,6 +109,23 @@ const segments = computed<readonly AgentLoopSegment[]>(() => {
           >
             正在思考<span aria-hidden="true">…</span>
           </p>
+          <div
+            v-if="props.error !== null"
+            class="agent-loop__error"
+            role="alert"
+            data-testid="turn-error"
+          >
+            <svg
+              class="agent-loop__error-icon"
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+            >
+              <circle cx="10" cy="10" r="8" />
+              <line x1="10" y1="6" x2="10" y2="10.5" />
+              <circle cx="10" cy="13.75" r="0.75" fill="currentColor" stroke="none" />
+            </svg>
+            <span class="agent-loop__error-message">{{ props.error.message }}</span>
+          </div>
           <footer
             v-if="props.usage !== null"
             class="agent-loop__usage"

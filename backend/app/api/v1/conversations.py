@@ -1,51 +1,61 @@
-"""Tenant-isolated Conversation CRUD and history endpoints."""
+"""Tenant-isolated Conversation, Turn, and batch step-message HTTP endpoints."""
 
 from __future__ import annotations
 
 from http import HTTPStatus
 from typing import Annotated
 
-from backend.app.agent import TurnUsage
 from backend.app.api.dependencies import (
     get_conversation_service,
     get_current_user,
+    get_message_submission_service,
     require_authenticated_write,
 )
 from backend.app.api.errors import ErrorEnvelopeRoute, document_error_responses
 from backend.app.common.errors import AppError
-from backend.app.db import TurnRecord, UserRecord
+from backend.app.db import UserRecord
 from backend.app.schemas.common import (
-    DEFAULT_PAGE_SIZE,
-    MAX_PAGE_SIZE,
+    MAX_TURN_PAGE_SIZE,
+    CursorPageQuery,
     EntityId,
     InvalidCursorError,
+    TurnPageQuery,
     decode_conversation_cursor,
-    decode_message_cursor,
+    decode_turn_cursor,
     encode_conversation_cursor,
-    encode_message_cursor,
+    encode_turn_cursor,
 )
 from backend.app.schemas.conversation import (
-    ConversationCreate,
     ConversationListResponse,
     ConversationResponse,
+    ConversationSubmitRequest,
     ConversationSummary,
     ConversationUpdate,
 )
-from backend.app.schemas.message import MessageListResponse, MessageResponse
 from backend.app.schemas.turn import (
     TurnError,
     TurnListResponse,
+    TurnMessagesResponse,
     TurnResponse,
+    TurnStepMessageResponse,
+    TurnSubmissionResponse,
     TurnUsageResponse,
+    TurnUserMessageResponse,
 )
-from backend.app.services.conversations import ConversationService
+from backend.app.services.conversations import ConversationService, TurnDetailRecord
+from backend.app.services.message_submission import MessageSubmissionService
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 ConversationIdPath = Annotated[
     EntityId,
     Path(pattern=r"^[1-9][0-9]*$", max_length=20),
 ]
-PageLimit = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)]
+TurnIdPath = Annotated[
+    EntityId,
+    Path(pattern=r"^[1-9][0-9]*$", max_length=20),
+]
+ConversationPageParams = Annotated[CursorPageQuery, Query()]
+TurnPageParams = Annotated[TurnPageQuery, Query()]
 
 
 def build_conversations_router() -> APIRouter:
@@ -59,19 +69,18 @@ def build_conversations_router() -> APIRouter:
     async def list_conversations(
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[ConversationService, Depends(get_conversation_service)],
-        cursor: Annotated[str | None, Query(max_length=1024)] = None,
-        limit: PageLimit = DEFAULT_PAGE_SIZE,
+        page_query: ConversationPageParams,
     ) -> ConversationListResponse:
         database_cursor = None
-        if cursor is not None:
+        if page_query.cursor is not None:
             try:
-                database_cursor = decode_conversation_cursor(cursor)
+                database_cursor = decode_conversation_cursor(page_query.cursor)
             except InvalidCursorError as exc:
                 raise _invalid_cursor() from exc
         page = await service.list(
             user_id=user.id,
             cursor=database_cursor,
-            limit=limit,
+            limit=page_query.limit,
         )
         return ConversationListResponse(
             items=tuple(ConversationSummary.from_record(item) for item in page.items),
@@ -84,18 +93,43 @@ def build_conversations_router() -> APIRouter:
 
     @router.post(
         "/conversations",
-        response_model=ConversationResponse,
-        status_code=status.HTTP_201_CREATED,
+        response_model=TurnSubmissionResponse,
+        status_code=status.HTTP_202_ACCEPTED,
         tags=["conversations"],
     )
-    async def create_conversation(
-        body: ConversationCreate,
+    async def submit_conversation_turn(
+        body: ConversationSubmitRequest,
         _: Annotated[None, Depends(require_authenticated_write)],
         user: Annotated[UserRecord, Depends(get_current_user)],
-        service: Annotated[ConversationService, Depends(get_conversation_service)],
-    ) -> ConversationResponse:
-        record = await service.create(user_id=user.id, title=body.title)
-        return ConversationResponse.from_record(record)
+        service: Annotated[
+            MessageSubmissionService,
+            Depends(get_message_submission_service),
+        ],
+    ) -> TurnSubmissionResponse:
+        result = await service.submit(
+            user_id=user.id,
+            conversation_id=(
+                int(body.conversation_id)
+                if body.conversation_id is not None
+                else None
+            ),
+            content=body.content,
+            client_message_id=body.client_message_id,
+            title=body.title,
+        )
+        return TurnSubmissionResponse(
+            conversation=ConversationResponse.from_record(
+                result.conversation,
+                active_turn_id=result.active_turn_id,
+            ),
+            turn=turn_response_from_detail(
+                TurnDetailRecord(
+                    turn=result.turn,
+                    user_message=result.user_message,
+                    final_message=result.final_message,
+                )
+            ),
+        )
 
     @router.get(
         "/conversations/{conversation_id}",
@@ -107,11 +141,14 @@ def build_conversations_router() -> APIRouter:
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[ConversationService, Depends(get_conversation_service)],
     ) -> ConversationResponse:
-        record = await service.get(
+        detail = await service.get_with_active_turn(
             user_id=user.id,
             conversation_id=int(conversation_id),
         )
-        return ConversationResponse.from_record(record)
+        return ConversationResponse.from_record(
+            detail.conversation,
+            active_turn_id=detail.active_turn_id,
+        )
 
     @router.patch(
         "/conversations/{conversation_id}",
@@ -125,12 +162,15 @@ def build_conversations_router() -> APIRouter:
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[ConversationService, Depends(get_conversation_service)],
     ) -> ConversationResponse:
-        record = await service.update_title(
+        detail = await service.update_title(
             user_id=user.id,
             conversation_id=int(conversation_id),
             title=body.title,
         )
-        return ConversationResponse.from_record(record)
+        return ConversationResponse.from_record(
+            detail.conversation,
+            active_turn_id=detail.active_turn_id,
+        )
 
     @router.delete(
         "/conversations/{conversation_id}",
@@ -150,42 +190,6 @@ def build_conversations_router() -> APIRouter:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @router.get(
-        "/conversations/{conversation_id}/messages",
-        response_model=MessageListResponse,
-        tags=["messages"],
-    )
-    async def list_messages(
-        conversation_id: ConversationIdPath,
-        user: Annotated[UserRecord, Depends(get_current_user)],
-        service: Annotated[ConversationService, Depends(get_conversation_service)],
-        cursor: Annotated[str | None, Query(max_length=1024)] = None,
-        limit: PageLimit = DEFAULT_PAGE_SIZE,
-    ) -> MessageListResponse:
-        sequence_cursor = None
-        if cursor is not None:
-            try:
-                sequence_cursor = decode_message_cursor(cursor)
-            except InvalidCursorError as exc:
-                raise _invalid_cursor() from exc
-        page = await service.list_messages(
-            user_id=user.id,
-            conversation_id=int(conversation_id),
-            sequence_cursor=sequence_cursor,
-            limit=limit,
-        )
-        return MessageListResponse(
-            items=tuple(
-                MessageResponse.from_record(item, turn_id=item.turn_id)
-                for item in page.items
-            ),
-            next_cursor=(
-                encode_message_cursor(page.next_sequence_no)
-                if page.next_sequence_no is not None
-                else None
-            ),
-        )
-
-    @router.get(
         "/conversations/{conversation_id}/turns",
         response_model=TurnListResponse,
         tags=["turns"],
@@ -194,14 +198,74 @@ def build_conversations_router() -> APIRouter:
         conversation_id: ConversationIdPath,
         user: Annotated[UserRecord, Depends(get_current_user)],
         service: Annotated[ConversationService, Depends(get_conversation_service)],
+        page_query: TurnPageParams,
     ) -> TurnListResponse:
-        turns = await service.list_active_turns(
+        before_turn_no: int | None = None
+        if page_query.cursor is not None:
+            try:
+                before_turn_no = decode_turn_cursor(page_query.cursor)
+            except InvalidCursorError as exc:
+                raise _invalid_cursor() from exc
+        page = await service.list_active_turns_page(
             user_id=user.id,
             conversation_id=int(conversation_id),
+            before_turn_no=before_turn_no,
+            limit=page_query.limit,
         )
         return TurnListResponse(
-            items=tuple(turn_response_from_record(turn) for turn in turns),
-            total_usage=_aggregate_turn_usage(turns),
+            items=tuple(turn_response_from_detail(item) for item in page.items),
+            next_cursor=(
+                encode_turn_cursor(page.next_before_turn_no)
+                if page.next_before_turn_no is not None
+                else None
+            ),
+            active_turn_id=(
+                str(page.active_turn_id) if page.active_turn_id is not None else None
+            ),
+        )
+
+    @router.get(
+        "/conversations/{conversation_id}/turns/{turn_id}",
+        response_model=TurnResponse,
+        tags=["turns"],
+    )
+    async def get_turn(
+        conversation_id: ConversationIdPath,
+        turn_id: TurnIdPath,
+        user: Annotated[UserRecord, Depends(get_current_user)],
+        service: Annotated[ConversationService, Depends(get_conversation_service)],
+    ) -> TurnResponse:
+        detail = await service.get_turn_detail(
+            user_id=user.id,
+            conversation_id=int(conversation_id),
+            turn_id=int(turn_id),
+        )
+        return turn_response_from_detail(detail)
+
+    @router.get(
+        "/conversations/{conversation_id}/messages",
+        response_model=TurnMessagesResponse,
+        tags=["messages"],
+    )
+    async def list_turn_step_messages(
+        conversation_id: ConversationIdPath,
+        turn_id: Annotated[
+            list[EntityId],
+            Query(min_length=1, max_length=MAX_TURN_PAGE_SIZE),
+        ],
+        user: Annotated[UserRecord, Depends(get_current_user)],
+        service: Annotated[ConversationService, Depends(get_conversation_service)],
+    ) -> TurnMessagesResponse:
+        unique_turn_ids = tuple(dict.fromkeys(int(item) for item in turn_id))
+        records = await service.list_step_messages_for_turns(
+            user_id=user.id,
+            conversation_id=int(conversation_id),
+            turn_ids=unique_turn_ids,
+        )
+        return TurnMessagesResponse(
+            items=tuple(
+                TurnStepMessageResponse.from_record(record) for record in records
+            )
         )
 
     document_error_responses(
@@ -215,7 +279,8 @@ def build_conversations_router() -> APIRouter:
     return router
 
 
-def turn_response_from_record(record: TurnRecord) -> TurnResponse:
+def turn_response_from_detail(detail: TurnDetailRecord) -> TurnResponse:
+    record = detail.turn
     error = (
         TurnError(code=record.error_code, message=record.error_message)
         if record.error_code is not None and record.error_message is not None
@@ -248,20 +313,17 @@ def turn_response_from_record(record: TurnRecord) -> TurnResponse:
         tool_calls=record.tool_calls,
         usage=usage,
         error=error,
+        events_url=f"/api/v1/conversations/{record.conversation_id}/turns/{record.id}/events",
         started_at=record.started_at,
         first_token_at=record.first_token_at,
         finished_at=record.finished_at,
+        user_message=TurnUserMessageResponse.from_record(detail.user_message),
+        final_message=(
+            TurnStepMessageResponse.from_record(detail.final_message)
+            if detail.final_message is not None
+            else None
+        ),
     )
-
-
-def _aggregate_turn_usage(turns: tuple[TurnRecord, ...]) -> TurnUsageResponse | None:
-    total: TurnUsage | None = None
-    for turn in turns:
-        usage = turn.usage
-        if usage is None:
-            continue
-        total = usage if total is None else total.add(usage)
-    return TurnUsageResponse.from_domain(total) if total is not None else None
 
 
 def _invalid_cursor() -> AppError:

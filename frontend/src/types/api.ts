@@ -21,6 +21,7 @@ export type TurnStatus = "running" | "completed" | "failed";
 export type RecordStatus = "normal" | "deleted";
 export type UserRole = "user" | "admin";
 export type MessageRole = "user" | "assistant" | "tool";
+export type StepMessageRole = "assistant" | "tool";
 
 export type PublicError = Readonly<{
   code: string;
@@ -76,7 +77,7 @@ export type ConversationSummary = Readonly<{
 
 export type ConversationResponse = ConversationSummary &
   Readonly<{
-    events_url: string;
+    active_turn_id: EntityId | null;
     last_error: ConversationError | null;
   }>;
 
@@ -95,6 +96,25 @@ export type TurnUsage = Readonly<{
   total_tokens: number;
 }>;
 
+export type TurnUserMessageResponse = Readonly<{
+  id: EntityId;
+  sequence_no: string;
+  role: "user";
+  content: string;
+  created_at: string;
+}>;
+
+export type TurnStepMessageResponse = Readonly<{
+  id: EntityId;
+  turn_id: EntityId;
+  sequence_no: string;
+  role: StepMessageRole;
+  content: string | null;
+  tool_calls: readonly PublicToolCall[] | null;
+  tool_call_id: string | null;
+  created_at: string;
+}>;
+
 export type TurnResponse = Readonly<{
   id: EntityId;
   conversation_id: EntityId;
@@ -111,55 +131,48 @@ export type TurnResponse = Readonly<{
   tool_calls: number;
   usage: TurnUsage | null;
   error: ConversationError | null;
+  events_url: string;
   started_at: string;
   first_token_at: string | null;
   finished_at: string | null;
+  user_message: TurnUserMessageResponse;
+  final_message: TurnStepMessageResponse | null;
 }>;
 
-export type TurnListResponse = Readonly<{
-  items: readonly TurnResponse[];
-  total_usage: TurnUsage | null;
+export type CursorPageQuery = Readonly<{
+  cursor?: OpaqueCursor;
+  limit?: number;
 }>;
 
-export type MessageResponse = Readonly<{
-  id: EntityId;
-  conversation_id: EntityId;
-  sequence_no: string;
-  role: MessageRole;
-  content: string | null;
-  tool_calls: readonly PublicToolCall[] | null;
-  tool_call_id: string | null;
-  request_message_id: EntityId | null;
-  turn_id: EntityId | null;
-  created_at: string;
-}>;
-
-export type ConversationListResponse = Readonly<{
-  items: readonly ConversationSummary[];
+export type CursorPageResponse<Item> = Readonly<{
+  items: readonly Item[];
   next_cursor: OpaqueCursor | null;
 }>;
 
-export type MessageListResponse = Readonly<{
-  items: readonly MessageResponse[];
-  next_cursor: OpaqueCursor | null;
+export type TurnListResponse = CursorPageResponse<TurnResponse> &
+  Readonly<{
+    active_turn_id: EntityId | null;
+  }>;
+
+export type TurnMessagesResponse = Readonly<{
+  items: readonly TurnStepMessageResponse[];
 }>;
 
-export type ConversationCreate = Readonly<{
-  title?: string;
+export type ConversationListResponse = CursorPageResponse<ConversationSummary>;
+
+export type ConversationSubmitRequest = Readonly<{
+  conversation_id?: EntityId | null;
+  content: string;
+  client_message_id: string;
+  title?: string | null;
 }>;
 
 export type ConversationUpdate = Readonly<{
   title: string;
 }>;
 
-export type MessageCreate = Readonly<{
-  content: string;
-  client_message_id: string;
-}>;
-
-export type MessageSubmissionResponse = Readonly<{
+export type TurnSubmissionResponse = Readonly<{
   conversation: ConversationResponse;
-  user_message: MessageResponse;
   turn: TurnResponse;
 }>;
 
@@ -253,20 +266,19 @@ export function parseConversationResponse(
       "title",
       "status",
       "agent_status",
-      "events_url",
+      "active_turn_id",
       "last_error",
       "created_at",
       "updated_at",
     ],
     path,
   );
-  const eventsUrl = readNonEmptyString(record.events_url, `${path}.events_url`);
-  if (!eventsUrl.startsWith("/api/")) {
-    throw new ValidationError(`${path}.events_url must stay under /api`);
-  }
   return {
     ...parseConversationSummaryRecord(record, path),
-    events_url: eventsUrl,
+    active_turn_id:
+      record.active_turn_id === null
+        ? null
+        : parseEntityId(record.active_turn_id, `${path}.active_turn_id`),
     last_error: parseConversationError(record.last_error, `${path}.last_error`),
   };
 }
@@ -300,8 +312,74 @@ export function parseNullableTurnUsage(value: unknown, path = "usage"): TurnUsag
   return value === null ? null : parseTurnUsage(value, path);
 }
 
-function readNullableDateTime(value: unknown, path: string): string | null {
+export function readNullableDateTime(value: unknown, path: string): string | null {
   return value === null ? null : readDateTime(value, path);
+}
+
+export function parseTurnUserMessageResponse(
+  value: unknown,
+  path = "user_message",
+): TurnUserMessageResponse {
+  const record = readRecord(value, path);
+  assertOnlyKeys(record, ["id", "sequence_no", "role", "content", "created_at"], path);
+  return {
+    id: parseEntityId(record.id, `${path}.id`),
+    sequence_no: parseSequenceNumber(record.sequence_no, `${path}.sequence_no`),
+    role: readLiteral(record.role, ["user"], `${path}.role`),
+    content: readString(record.content, `${path}.content`),
+    created_at: readDateTime(record.created_at, `${path}.created_at`),
+  };
+}
+
+export function parseTurnStepMessageResponse(
+  value: unknown,
+  path = "message",
+): TurnStepMessageResponse {
+  const record = readRecord(value, path);
+  assertOnlyKeys(
+    record,
+    [
+      "id",
+      "turn_id",
+      "sequence_no",
+      "role",
+      "content",
+      "tool_calls",
+      "tool_call_id",
+      "created_at",
+    ],
+    path,
+  );
+  const role = readLiteral(record.role, ["assistant", "tool"], `${path}.role`);
+  const content = readNullableString(record.content, `${path}.content`);
+  const toolCallId = readNullableString(record.tool_call_id, `${path}.tool_call_id`);
+  const turnId = parseEntityId(record.turn_id, `${path}.turn_id`);
+  const toolCalls =
+    record.tool_calls === null
+      ? null
+      : readArray(record.tool_calls, `${path}.tool_calls`).map((item, index) =>
+          parsePublicToolCall(item, `${path}.tool_calls[${index}]`),
+        );
+  if (role === "assistant") {
+    if (
+      toolCallId !== null ||
+      (content === null && (toolCalls === null || toolCalls.length === 0))
+    ) {
+      throw new ValidationError(`${path} has invalid assistant message fields`);
+    }
+  } else if (content === null || toolCallId === null || toolCallId.length === 0 || toolCalls !== null) {
+    throw new ValidationError(`${path} has invalid tool message fields`);
+  }
+  return {
+    id: parseEntityId(record.id, `${path}.id`),
+    turn_id: turnId,
+    sequence_no: parseSequenceNumber(record.sequence_no, `${path}.sequence_no`),
+    role,
+    content,
+    tool_calls: toolCalls,
+    tool_call_id: toolCallId,
+    created_at: readDateTime(record.created_at, `${path}.created_at`),
+  };
 }
 
 export function parseTurnResponse(value: unknown, path = "turn"): TurnResponse {
@@ -324,24 +402,58 @@ export function parseTurnResponse(value: unknown, path = "turn"): TurnResponse {
       "tool_calls",
       "usage",
       "error",
+      "events_url",
       "started_at",
       "first_token_at",
       "finished_at",
+      "user_message",
+      "final_message",
     ],
     path,
   );
+  const id = parseEntityId(record.id, `${path}.id`);
+  const requestMessageId = parseEntityId(
+    record.request_message_id,
+    `${path}.request_message_id`,
+  );
+  const finalMessageId =
+    record.final_message_id === null
+      ? null
+      : parseEntityId(record.final_message_id, `${path}.final_message_id`);
+  const eventsUrl = readNonEmptyString(record.events_url, `${path}.events_url`);
+  if (!eventsUrl.startsWith("/api/")) {
+    throw new ValidationError(`${path}.events_url must stay under /api`);
+  }
+  const userMessage = parseTurnUserMessageResponse(
+    record.user_message,
+    `${path}.user_message`,
+  );
+  if (userMessage.id !== requestMessageId) {
+    throw new ValidationError(`${path}.user_message.id must match request_message_id`);
+  }
+  const finalMessage =
+    record.final_message === null
+      ? null
+      : parseTurnStepMessageResponse(record.final_message, `${path}.final_message`);
+  if (finalMessage !== null) {
+    if (
+      finalMessage.role !== "assistant" ||
+      finalMessage.tool_calls !== null ||
+      finalMessage.turn_id !== id ||
+      (finalMessageId !== null && finalMessage.id !== finalMessageId)
+    ) {
+      throw new ValidationError(`${path}.final_message is inconsistent with turn`);
+    }
+  }
   return {
-    id: parseEntityId(record.id, `${path}.id`),
+    id,
     conversation_id: parseEntityId(record.conversation_id, `${path}.conversation_id`),
     turn_no: parseSequenceNumber(record.turn_no, `${path}.turn_no`),
     parent_turn_id:
       record.parent_turn_id === null
         ? null
         : parseEntityId(record.parent_turn_id, `${path}.parent_turn_id`),
-    request_message_id: parseEntityId(
-      record.request_message_id,
-      `${path}.request_message_id`,
-    ),
+    request_message_id: requestMessageId,
     attempt_no: readPositiveInteger(record.attempt_no, `${path}.attempt_no`),
     is_active: readBoolean(record.is_active, `${path}.is_active`),
     turn_status: readLiteral(
@@ -349,174 +461,79 @@ export function parseTurnResponse(value: unknown, path = "turn"): TurnResponse {
       ["running", "completed", "failed"],
       `${path}.turn_status`,
     ),
-    final_message_id:
-      record.final_message_id === null
-        ? null
-        : parseEntityId(record.final_message_id, `${path}.final_message_id`),
+    final_message_id: finalMessageId,
     provider: readNonEmptyString(record.provider, `${path}.provider`),
     model: readNonEmptyString(record.model, `${path}.model`),
     model_calls: readNonNegativeInteger(record.model_calls, `${path}.model_calls`),
     tool_calls: readNonNegativeInteger(record.tool_calls, `${path}.tool_calls`),
     usage: parseNullableTurnUsage(record.usage, `${path}.usage`),
     error: parseConversationError(record.error, `${path}.error`),
+    events_url: eventsUrl,
     started_at: readDateTime(record.started_at, `${path}.started_at`),
     first_token_at: readNullableDateTime(record.first_token_at, `${path}.first_token_at`),
     finished_at: readNullableDateTime(record.finished_at, `${path}.finished_at`),
+    user_message: userMessage,
+    final_message: finalMessage,
+  };
+}
+
+export function parseCursorPageFields<Item>(
+  record: Readonly<Record<string, unknown>>,
+  parseItem: (item: unknown, path: string) => Item,
+  path: string,
+): CursorPageResponse<Item> {
+  return {
+    items: readArray(record.items, `${path}.items`).map((item, index) =>
+      parseItem(item, `${path}.items[${index}]`),
+    ),
+    next_cursor: readNullableString(record.next_cursor, `${path}.next_cursor`),
   };
 }
 
 export function parseTurnListResponse(value: unknown): TurnListResponse {
   const record = readRecord(value, "turn list");
-  assertOnlyKeys(record, ["items", "total_usage"], "turn list");
-  return {
-    items: readArray(record.items, "turn list.items").map((item, index) =>
-      parseTurnResponse(item, `turn list.items[${index}]`),
-    ),
-    total_usage: parseNullableTurnUsage(record.total_usage, "turn list.total_usage"),
-  };
-}
-
-export function parseMessageResponse(
-  value: unknown,
-  path = "message",
-): MessageResponse {
-  const record = readRecord(value, path);
   assertOnlyKeys(
     record,
-    [
-      "id",
-      "conversation_id",
-      "sequence_no",
-      "role",
-      "content",
-      "tool_calls",
-      "tool_call_id",
-      "request_message_id",
-      "turn_id",
-      "created_at",
-    ],
-    path,
-  );
-  const role = readLiteral(record.role, ["user", "assistant", "tool"], `${path}.role`);
-  const content = readNullableString(record.content, `${path}.content`);
-  const toolCallId = readNullableString(record.tool_call_id, `${path}.tool_call_id`);
-  const requestMessageId =
-    record.request_message_id === null
-      ? null
-      : parseEntityId(record.request_message_id, `${path}.request_message_id`);
-  const turnId =
-    record.turn_id === null ? null : parseEntityId(record.turn_id, `${path}.turn_id`);
-  const toolCalls =
-    record.tool_calls === null
-      ? null
-      : readArray(record.tool_calls, `${path}.tool_calls`).map((item, index) =>
-          parsePublicToolCall(item, `${path}.tool_calls[${index}]`),
-        );
-  validateMessageRole(
-    role,
-    content,
-    toolCalls,
-    toolCallId,
-    requestMessageId,
-    turnId,
-    path,
+    ["items", "next_cursor", "active_turn_id"],
+    "turn list",
   );
   return {
-    id: parseEntityId(record.id, `${path}.id`),
-    conversation_id: parseEntityId(record.conversation_id, `${path}.conversation_id`),
-    sequence_no: parseSequenceNumber(record.sequence_no, `${path}.sequence_no`),
-    role,
-    content,
-    tool_calls: toolCalls,
-    tool_call_id: toolCallId,
-    request_message_id: requestMessageId,
-    turn_id: turnId,
-    created_at: readDateTime(record.created_at, `${path}.created_at`),
+    ...parseCursorPageFields(record, parseTurnResponse, "turn list"),
+    active_turn_id:
+      record.active_turn_id === null
+        ? null
+        : parseEntityId(record.active_turn_id, "turn list.active_turn_id"),
   };
 }
 
-export function validateMessageRole(
-  role: MessageRole,
-  content: string | null,
-  toolCalls: readonly PublicToolCall[] | null,
-  toolCallId: string | null,
-  requestMessageId: EntityId | null,
-  turnId: EntityId | null,
-  path: string,
-): void {
-  if (role === "user") {
-    if (
-      content === null ||
-      toolCalls !== null ||
-      toolCallId !== null ||
-      requestMessageId !== null ||
-      turnId !== null
-    ) {
-      throw new ValidationError(`${path} has invalid user message fields`);
-    }
-    return;
-  }
-  if (requestMessageId === null) {
-    throw new ValidationError(`${path} requires request_message_id`);
-  }
-  if (turnId === null) {
-    throw new ValidationError(`${path} requires turn_id`);
-  }
-  if (role === "assistant") {
-    if (toolCallId !== null || (content === null && (toolCalls === null || toolCalls.length === 0))) {
-      throw new ValidationError(`${path} has invalid assistant message fields`);
-    }
-    return;
-  }
-  if (content === null || toolCallId === null || toolCalls !== null) {
-    throw new ValidationError(`${path} has invalid tool message fields`);
-  }
+export function parseTurnMessagesResponse(value: unknown): TurnMessagesResponse {
+  const record = readRecord(value, "turn messages");
+  assertOnlyKeys(record, ["items"], "turn messages");
+  return {
+    items: readArray(record.items, "turn messages.items").map((item, index) =>
+      parseTurnStepMessageResponse(item, `turn messages.items[${index}]`),
+    ),
+  };
 }
 
 export function parseConversationListResponse(value: unknown): ConversationListResponse {
   const record = readRecord(value, "conversation list");
   assertOnlyKeys(record, ["items", "next_cursor"], "conversation list");
-  return {
-    items: readArray(record.items, "conversation list.items").map((item, index) =>
-      parseConversationSummary(item, `conversation list.items[${index}]`),
-    ),
-    next_cursor: readNullableString(record.next_cursor, "conversation list.next_cursor"),
-  };
+  return parseCursorPageFields(record, parseConversationSummary, "conversation list");
 }
 
-export function parseMessageListResponse(value: unknown): MessageListResponse {
-  const record = readRecord(value, "message list");
-  assertOnlyKeys(record, ["items", "next_cursor"], "message list");
-  return {
-    items: readArray(record.items, "message list.items").map((item, index) =>
-      parseMessageResponse(item, `message list.items[${index}]`),
-    ),
-    next_cursor: readNullableString(record.next_cursor, "message list.next_cursor"),
-  };
-}
-
-export function parseMessageSubmissionResponse(value: unknown): MessageSubmissionResponse {
-  const record = readRecord(value, "message submission");
-  assertOnlyKeys(record, ["conversation", "user_message", "turn"], "message submission");
+export function parseTurnSubmissionResponse(value: unknown): TurnSubmissionResponse {
+  const record = readRecord(value, "turn submission");
+  assertOnlyKeys(record, ["conversation", "turn"], "turn submission");
   const conversation = parseConversationResponse(
     record.conversation,
-    "message submission.conversation",
+    "turn submission.conversation",
   );
-  const userMessage = parseMessageResponse(
-    record.user_message,
-    "message submission.user_message",
-  );
-  const turn = parseTurnResponse(record.turn, "message submission.turn");
-  if (
-    conversation.agent_status !== "running" ||
-    conversation.id !== userMessage.conversation_id ||
-    userMessage.role !== "user" ||
-    turn.conversation_id !== conversation.id ||
-    turn.request_message_id !== userMessage.id
-  ) {
-    throw new ValidationError("message submission has inconsistent entities");
+  const turn = parseTurnResponse(record.turn, "turn submission.turn");
+  if (turn.conversation_id !== conversation.id) {
+    throw new ValidationError("turn submission has inconsistent entities");
   }
-  return { conversation, user_message: userMessage, turn };
+  return { conversation, turn };
 }
 
 export function parseBootstrapResponse(value: unknown): BootstrapResponse {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from uuid import UUID
 
 from backend.app.agent import MessageRole, PersistedToolCall
@@ -15,7 +16,7 @@ from backend.app.db.entities import (
 )
 from backend.app.db.models import Message, Turn
 from backend.app.db.repositories.mappers import to_message_record
-from sqlalchemy import exists, func, or_, select, text
+from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -75,6 +76,77 @@ class MessageRepository:
             )
         )
         return to_message_record(model) if model is not None else None
+
+    async def find_by_user_client_message_id(
+        self,
+        user_id: int,
+        client_message_id: UUID,
+    ) -> MessageRecord | None:
+        """Find a user's Message by client_message_id across all conversations and statuses."""
+        model = await self._session.scalar(
+            select(Message).where(
+                Message.user_id == user_id,
+                Message.client_message_id == client_message_id,
+            )
+        )
+        return to_message_record(model) if model is not None else None
+
+    async def list_by_ids(
+        self,
+        user_id: int,
+        conversation_id: int,
+        message_ids: Sequence[int],
+    ) -> tuple[MessageRecord, ...]:
+        """Return normal Messages matching the given IDs within (user_id, conversation_id)."""
+        unique_ids = tuple(dict.fromkeys(message_ids))
+        if not unique_ids:
+            return ()
+        models = (
+            await self._session.scalars(
+                select(Message)
+                .where(
+                    Message.user_id == user_id,
+                    Message.conversation_id == conversation_id,
+                    Message.status == RecordStatus.NORMAL,
+                    Message.id.in_(unique_ids),
+                )
+                .order_by(Message.sequence_no.asc(), Message.id.asc())
+            )
+        ).all()
+        return tuple(to_message_record(model) for model in models)
+
+    async def list_step_messages_for_turns(
+        self,
+        user_id: int,
+        conversation_id: int,
+        turn_ids: Sequence[int],
+    ) -> tuple[MessageRecord, ...]:
+        """Return normal step messages for requested normal Turns ordered by sequence_no ASC."""
+        unique_turn_ids = tuple(dict.fromkeys(turn_ids))
+        if not unique_turn_ids:
+            return ()
+        models = (
+            await self._session.scalars(
+                select(Message)
+                .join(
+                    Turn,
+                    and_(
+                        Turn.id == Message.turn_id,
+                        Turn.user_id == Message.user_id,
+                        Turn.conversation_id == Message.conversation_id,
+                    ),
+                )
+                .where(
+                    Message.user_id == user_id,
+                    Message.conversation_id == conversation_id,
+                    Message.status == RecordStatus.NORMAL,
+                    Message.turn_id.in_(unique_turn_ids),
+                    Turn.status == RecordStatus.NORMAL,
+                )
+                .order_by(Message.sequence_no.asc(), Message.id.asc())
+            )
+        ).all()
+        return tuple(to_message_record(model) for model in models)
 
     async def list_normal_for_conversation(
         self,

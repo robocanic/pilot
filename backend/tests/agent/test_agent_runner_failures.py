@@ -19,7 +19,7 @@ from backend.app.agent import (
     ProviderState,
     ToolExecutionResult,
     ToolInvocation,
-    TurnUsage,
+    TurnTerminalSummary,
 )
 from backend.app.agent.middleware import AgentLimitError, AgentPersistenceError
 from backend.app.agent.tools import ToolRegistry
@@ -574,7 +574,7 @@ class HangingRepairPersistence(InMemoryGraphPersistence):
         message: str,
         *,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
+    ) -> TurnTerminalSummary | None:
         del context, code, message, first_token_at
         self.repair_started.set()
         await asyncio.Event().wait()
@@ -592,7 +592,7 @@ class ExplodingRepairPersistence(InMemoryGraphPersistence):
         message: str,
         *,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
+    ) -> TurnTerminalSummary | None:
         del context, code, message, first_token_at
         raise RuntimeError("postgresql://pilot:secret-db-pass@127.0.0.1/pilot")
 
@@ -860,6 +860,10 @@ class TestAgentRunnerFailureUnit:
         ]
         assert len(failed_data) == 1
         assert failed_data[0].code == "agent_execution_failed"
+        assert failed_data[0].model_calls == 1
+        assert failed_data[0].tool_calls == 1
+        assert failed_data[0].first_token_at is not None
+        assert failed_data[0].finished_at == persistence._clock_now
         assert failed_data[0].usage == TurnUsageResponse(
             input_tokens=14,
             output_tokens=6,

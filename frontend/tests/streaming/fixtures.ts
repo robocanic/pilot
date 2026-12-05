@@ -118,6 +118,7 @@ export function derivedAgentEvent(
   eventId: string,
   type: AgentEventType,
   data: object,
+  overrides: Readonly<{ conversationId?: string; turnId?: string }> = {},
 ): IncomingSseEvent {
   const base = readRecord(
     loadSseGolden().assistant_persisted,
@@ -128,9 +129,8 @@ export function derivedAgentEvent(
     eventType: type,
     data: JSON.stringify({
       schema_version: base.schema_version,
-      conversation_id: base.conversation_id,
-      request_message_id: base.request_message_id,
-      turn_id: base.turn_id,
+      conversation_id: overrides.conversationId ?? base.conversation_id,
+      turn_id: overrides.turnId ?? base.turn_id,
       type,
       created_at: base.created_at,
       data,

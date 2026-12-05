@@ -6,164 +6,371 @@ import {
   ConversationStreamRuntime,
   useConversationStore,
   useConversationStreamStore,
-  useMessageStore,
   useSessionStore,
   useTurnStore,
 } from "@/stores";
 import {
-  StreamSnapshotRepository,
-  streamSnapshotKey,
-} from "@/stores/snapshot";
-import {
   parseConversationResponse,
   parseEntityId,
+  parseTurnListResponse,
+  parseTurnMessagesResponse,
   parseTurnResponse,
+  parseTurnSubmissionResponse,
+  type TurnListResponse,
+  type TurnMessagesResponse,
+  type TurnResponse,
+  type TurnStepMessageResponse,
 } from "@/types";
 
 import {
-  FakeEventSourceFactory,
-  MemorySnapshotStorage,
-  RecordingHttpTransport,
   createFakeStoreHarness,
+  FakeEventSourceFactory,
+  RecordingHttpTransport,
 } from "./fakes";
 import {
   derivedAgentEvent,
-  goldenDefaultEvent,
   goldenAgentEvent,
+  goldenDefaultEvent,
   loadHttpGolden,
 } from "./fixtures";
 
 const userId = parseEntityId("1", "user");
 const conversationId = parseEntityId("123", "conversation");
-const requestMessageId = parseEntityId("456", "request message");
-const eventsUrl = "/api/v1/conversations/123/events";
+const turnId = parseEntityId("789", "turn");
+const eventsUrl = "/api/v1/conversations/123/turns/789/events";
 
 beforeEach(() => {
   createFakeStoreHarness();
 });
 
-describe("conversation stream store orchestration", () => {
-  it("restores a full snapshot and reconnects after its saved cursor", () => {
-    const fixture = createRuntime([]);
-    const firstStore = useConversationStreamStore();
-    firstStore.start(
-      userId,
-      conversationId,
-      requestMessageId,
-      eventsUrl,
-      fixture.runtime,
-      parseEntityId("789", "turn"),
-    );
-    fixture.factory.latest().dispatch(goldenDefaultEvent("7-0", "text_chunk"));
-    fixture.factory.latest().dispatch(goldenAgentEvent("8-0", "assistant_persisted"));
-    firstStore.stop();
-
-    const resumedHarness = createFakeStoreHarness();
-    resumedHarness.stream.resume(
-      userId,
-      conversationId,
-      requestMessageId,
-      eventsUrl,
-      fixture.runtime,
-      parseEntityId("789", "turn"),
-    );
-
-    expect(fixture.factory.urls.at(-1)).toBe(`${eventsUrl}?after=8-0`);
-    expect(resumedHarness.stream.stream?.turnId).toBe("789");
-    expect(resumedHarness.stream.stream?.usage).toEqual({
-      input_tokens: 120,
-      output_tokens: 45,
-      total_tokens: 165,
-    });
-    expect(resumedHarness.turns.totalUsageForConversation(conversationId)).toEqual({
-      input_tokens: 120,
-      output_tokens: 45,
-      total_tokens: 165,
-    });
-  });
-
-  it("closes and HTTP-reloads on reset without re-saving the cleared snapshot", async () => {
+describe("Turn-First store & stream orchestration", () => {
+  it("writes turns immediately on loadLatest and issues 1 batch listTurnMessages; loadOlder prepends and hydrates older IDs only", async () => {
     const golden = loadHttpGolden();
-    const fixture = createRuntime([
-      { status: 200, body: JSON.stringify(golden.message_list) },
-      { status: 200, body: JSON.stringify(golden.conversation_detail) },
-      { status: 200, body: JSON.stringify(golden.turn_list) },
+    const baseTurn = parseTurnResponse(
+      (golden.turn_list as { items: unknown[] }).items[0],
+    );
+    const baseFinalMessage = baseTurn.final_message;
+    if (baseFinalMessage === null) {
+      throw new Error("HTTP golden turn_list.items[0].final_message is missing.");
+    }
+    const turn2Final = {
+      ...baseFinalMessage,
+      id: "403",
+      turn_id: "702",
+      sequence_no: "4",
+      content: "Second answer",
+    };
+    const turn1Final = {
+      ...baseFinalMessage,
+      id: "401",
+      turn_id: "701",
+      sequence_no: "2",
+      content: "First answer",
+    };
+    const turn2: TurnResponse = {
+      ...baseTurn,
+      id: "702",
+      turn_no: "2",
+      parent_turn_id: "701",
+      request_message_id: "402",
+      events_url: "/api/v1/conversations/123/turns/702/events",
+      user_message: { ...baseTurn.user_message, id: "402", sequence_no: "3", content: "Second" },
+      final_message: turn2Final,
+      final_message_id: "403",
+    };
+    const turn1: TurnResponse = {
+      ...baseTurn,
+      id: "701",
+      turn_no: "1",
+      parent_turn_id: null,
+      request_message_id: "400",
+      events_url: "/api/v1/conversations/123/turns/701/events",
+      user_message: { ...baseTurn.user_message, id: "400", sequence_no: "1", content: "First" },
+      final_message: turn1Final,
+      final_message_id: "401",
+    };
+
+    const transport = new RecordingHttpTransport([
+      {
+        status: 200,
+        body: JSON.stringify({
+          items: [turn2],
+          next_cursor: "cursor_before_2",
+          active_turn_id: null,
+        } satisfies TurnListResponse),
+      },
+      {
+        status: 200,
+        body: JSON.stringify({
+          items: [turn2Final],
+        } satisfies TurnMessagesResponse),
+      },
+      {
+        status: 200,
+        body: JSON.stringify({
+          items: [turn1],
+          next_cursor: null,
+          active_turn_id: null,
+        } satisfies TurnListResponse),
+      },
+      {
+        status: 200,
+        body: JSON.stringify({
+          items: [turn1Final],
+        } satisfies TurnMessagesResponse),
+      },
     ]);
-    const store = useConversationStreamStore();
-    store.start(userId, conversationId, requestMessageId, eventsUrl, fixture.runtime);
-    const connection = fixture.factory.latest();
-    connection.dispatch(goldenDefaultEvent("1-0", "text_chunk"));
-    connection.dispatch(goldenAgentEvent("2-0", "stream_reset"));
+    const api = new ApiClient(transport);
+    const turns = useTurnStore();
+
+    await turns.loadLatest(conversationId, api);
     await flushPromises();
 
-    expect(connection.closed).toBe(true);
-    expect(
-      fixture.storage.values.has(streamSnapshotKey(userId, conversationId)),
-    ).toBe(false);
-    expect(fixture.transport.requests.map((req) => req.url)).toEqual([
-      "/api/v1/conversations/123/messages?limit=100",
-      "/api/v1/conversations/123",
+    expect(turns.forConversation(conversationId).map((t) => t.id)).toEqual(["702"]);
+    expect(turns.forConversation(conversationId)[0]?.messagesLoaded).toBe(true);
+    expect(turns.forConversation(conversationId)[0]?.messages.map((m) => m.id)).toEqual([
+      "403",
+    ]);
+    expect(turns.hasMoreForConversation(conversationId)).toBe(true);
+
+    await turns.loadOlder(conversationId, api);
+    await flushPromises();
+
+    expect(turns.forConversation(conversationId).map((t) => t.id)).toEqual([
+      "701",
+      "702",
+    ]);
+    expect(turns.forConversation(conversationId)[0]?.messagesLoaded).toBe(true);
+    expect(turns.hasMoreForConversation(conversationId)).toBe(false);
+    expect(transport.requests.map((req) => req.url)).toEqual([
       "/api/v1/conversations/123/turns",
+      "/api/v1/conversations/123/messages?turn_id=702",
+      "/api/v1/conversations/123/turns?cursor=cursor_before_2",
+      "/api/v1/conversations/123/messages?turn_id=701",
     ]);
   });
 
-  it("refreshes conversation state on STREAM_RESET and corrupt_event so composer unlocks", async () => {
+  it("ignores stale batch listTurnMessages after switching conversations and merges concurrent SSE steps by message.id", async () => {
     const golden = loadHttpGolden();
+    const baseTurn = parseTurnResponse(
+      (golden.turn_list as { items: unknown[] }).items[0],
+    );
+    const convA = parseEntityId("123", "conv A");
+    const convB = parseEntityId("124", "conv B");
+    const turnA: TurnResponse = { ...baseTurn, id: "789", conversation_id: convA };
+    const turnB: TurnResponse = {
+      ...baseTurn,
+      id: "890",
+      conversation_id: convB,
+      events_url: "/api/v1/conversations/124/turns/890/events",
+      final_message: null,
+      final_message_id: null,
+      turn_status: "running",
+    };
+
+    const batchA = deferred<TurnMessagesResponse>();
+    const batchB = deferred<TurnMessagesResponse>();
+    const api = new ApiClient(new RecordingHttpTransport([]));
+    vi.spyOn(api, "listTurns").mockImplementation(async (cid) => ({
+      items: [cid === convA ? turnA : turnB],
+      next_cursor: null,
+      active_turn_id: cid === convB ? turnB.id : null,
+    }));
+    vi.spyOn(api, "listTurnMessages").mockImplementation((cid) =>
+      cid === convA ? batchA.promise : batchB.promise,
+    );
+
+    const turns = useTurnStore();
+
+    // Load A (batch A stays in flight), then rapidly switch to B
+    await turns.loadLatest(convA, api);
+    expect(turns.forConversation(convA)[0]?.messagesLoaded).toBe(false);
+
+    await turns.loadLatest(convB, api);
+    expect(turns.forConversation(convB)[0]?.messagesLoaded).toBe(false);
+
+    // While batch B is in flight, SSE persists a newer step message for turn B
+    const streamedStep: TurnStepMessageResponse = {
+      id: "902",
+      turn_id: turnB.id,
+      sequence_no: "3",
+      role: "assistant",
+      content: "streamed reply",
+      tool_calls: null,
+      tool_call_id: null,
+      created_at: "2026-07-25T12:00:05Z",
+    };
+    turns.appendStepMessage(convB, turnB.id, streamedStep);
+
+    // Stale batch A resolves after switching to B: must be ignored
+    batchA.resolve(parseTurnMessagesResponse(golden.turn_messages));
+    await flushPromises();
+    expect(turns.forConversation(convA)[0]?.messagesLoaded).toBe(false);
+    expect(turns.forConversation(convA)[0]?.messages).toEqual([]);
+
+    // Batch B resolves with an earlier step message: must merge with streamedStep without losing it
+    const olderStep: TurnStepMessageResponse = {
+      id: "901",
+      turn_id: turnB.id,
+      sequence_no: "2",
+      role: "assistant",
+      content: "thinking",
+      tool_calls: null,
+      tool_call_id: null,
+      created_at: "2026-07-25T12:00:02Z",
+    };
+    batchB.resolve({ items: [olderStep] });
+    await flushPromises();
+
+    expect(turns.forConversation(convB)[0]?.messagesLoaded).toBe(true);
+    expect(turns.forConversation(convB)[0]?.messages.map((m) => m.id)).toEqual([
+      "901",
+      "902",
+    ]);
+  });
+
+  it("settles completed and failed turns in-place with ZERO HTTP reloads and zero sessionStorage access", async () => {
+    const golden = loadHttpGolden();
+    const accepted = parseTurnSubmissionResponse(golden.turn_accepted);
+    const fixture = createRuntime([
+      { status: 202, body: JSON.stringify(golden.turn_accepted) },
+    ]);
+    const store = useConversationStreamStore();
+    const turns = useTurnStore();
+    const conversations = useConversationStore();
+
+    await store.submitTurn(null, "你好", "client-msg-1", fixture.runtime);
+    expect(fixture.transport.requests).toHaveLength(1);
+    expect(fixture.transport.requests[0]?.method).toBe("POST");
+    expect(fixture.transport.requests[0]?.url).toBe("/api/v1/conversations");
+    expect(fixture.factory.urls).toEqual([
+      "/api/v1/conversations/123/turns/789/events?after=0-0",
+    ]);
+    expect(store.stream?.turnId).toBe(accepted.turn.id);
+
+    const connection = fixture.factory.latest();
+    connection.dispatch(goldenAgentEvent("1-0", "assistant_persisted"));
+    connection.dispatch(goldenAgentEvent("2-0", "tool_persisted"));
+    connection.dispatch(
+      derivedAgentEvent("3-0", "agent.message.persisted", {
+        message_kind: "assistant",
+        completion_id: "chatcmpl_agent_02",
+        tool_call_id: null,
+        usage: { input_tokens: 120, output_tokens: 45, total_tokens: 165 },
+        message: {
+          id: "459",
+          turn_id: "789",
+          sequence_no: "4",
+          role: "assistant",
+          content: "完成",
+          tool_calls: null,
+          tool_call_id: null,
+          created_at: "2026-07-25T12:00:03Z",
+        },
+      }),
+    );
+    connection.dispatch(goldenAgentEvent("4-0", "loop_completed"));
+    connection.dispatch(goldenDefaultEvent("5-0", "done"));
+    await flushPromises();
+
+    // ZERO HTTP reload calls after submitTurn!
+    expect(fixture.transport.requests).toHaveLength(1);
+    expect(connection.closed).toBe(true);
+    expect(store.stream?.phase).toBe("completed");
+    expect(conversations.current?.agent_status).toBe("idle");
+    expect(conversations.current?.active_turn_id).toBeNull();
+
+    const settledTurn = turns.forConversation(conversationId)[0];
+    expect(settledTurn?.turn_status).toBe("completed");
+    expect(settledTurn?.final_message_id).toBe("459");
+    expect(settledTurn?.final_message?.content).toBe("完成");
+    expect(settledTurn?.model_calls).toBe(2);
+    expect(settledTurn?.tool_calls).toBe(1);
+    expect(settledTurn?.first_token_at).toBe("2026-07-25T12:00:01Z");
+    expect(settledTurn?.finished_at).toBe("2026-07-25T12:00:03Z");
+    expect(settledTurn?.usage).toEqual({
+      input_tokens: 120,
+      output_tokens: 45,
+      total_tokens: 165,
+    });
+
+    // Now test agent.loop.failed settles in-place with ZERO HTTP reloads
+    const failedFixture = createRuntime([
+      { status: 202, body: JSON.stringify(golden.turn_accepted) },
+    ]);
+    await store.submitTurn(conversationId, "再试一次", "client-msg-2", failedFixture.runtime);
+    const failedConnection = failedFixture.factory.latest();
+    failedConnection.dispatch(goldenAgentEvent("1-0", "loop_failed"));
+    await flushPromises();
+
+    expect(failedFixture.transport.requests).toHaveLength(1);
+    expect(failedConnection.closed).toBe(true);
+    expect(conversations.current?.agent_status).toBe("failed");
+    expect(conversations.current?.last_error).toEqual({
+      code: "agent_execution_failed",
+      message: "Agent execution failed.",
+    });
+    const failedTurn = turns.forConversation(conversationId)[0];
+    expect(failedTurn?.turn_status).toBe("failed");
+    expect(failedTurn?.error).toEqual({
+      code: "agent_execution_failed",
+      message: "Agent execution failed.",
+    });
+    expect(failedTurn?.model_calls).toBe(1);
+    expect(failedTurn?.finished_at).toBe("2026-07-25T12:00:03Z");
+  });
+
+  it("triggers single-turn reloadTurn and conversation refresh on agent.stream.reset and corrupt_event", async () => {
+    const golden = loadHttpGolden();
+    const firstTurn = (golden.turn_list as { items: unknown[] }).items[0];
     const runningConversation = {
       ...parseConversationResponse(golden.conversation_detail),
       agent_status: "running" as const,
+      active_turn_id: turnId,
     };
     const conversations = useConversationStore();
     const turns = useTurnStore();
     conversations.current = runningConversation;
     conversations.items = [runningConversation];
+    turns.upsertTurn({
+      ...parseTurnResponse(firstTurn),
+      turn_status: "running",
+      final_message: null,
+      final_message_id: null,
+    });
 
     const resetFixture = createRuntime([
-      { status: 200, body: JSON.stringify(golden.message_list) },
+      { status: 200, body: JSON.stringify(firstTurn) },
+      { status: 200, body: JSON.stringify(golden.turn_messages) },
       { status: 200, body: JSON.stringify(golden.conversation_detail) },
-      { status: 200, body: JSON.stringify(golden.turn_list) },
     ]);
     const store = useConversationStreamStore();
-    store.start(
-      userId,
-      conversationId,
-      requestMessageId,
-      eventsUrl,
-      resetFixture.runtime,
-      parseEntityId("789", "turn"),
-    );
+    store.startTurn(conversationId, turnId, eventsUrl, resetFixture.runtime);
     expect(conversations.inputEnabled && store.inputEnabled).toBe(false);
 
     resetFixture.factory.latest().dispatch(goldenAgentEvent("2-0", "stream_reset"));
     await flushPromises();
 
+    expect(resetFixture.factory.latest().closed).toBe(true);
+    expect(resetFixture.transport.requests.map((req) => req.url).sort()).toEqual([
+      "/api/v1/conversations/123",
+      "/api/v1/conversations/123/messages?turn_id=789",
+      "/api/v1/conversations/123/turns/789",
+    ]);
     expect(conversations.current?.agent_status).toBe("idle");
     expect(conversations.inputEnabled && store.inputEnabled).toBe(true);
-    expect(turns.totalUsageForConversation(conversationId)).toEqual({
-      input_tokens: 120,
-      output_tokens: 45,
-      total_tokens: 165,
-    });
+    expect(turns.forConversation(conversationId)[0]?.turn_status).toBe("completed");
+    expect(turns.forConversation(conversationId)[0]?.messages).toHaveLength(3);
 
-    // Now verify corrupt_event also refreshes conversation & turns to unlock composer
+    // Corrupt event also triggers single-turn reload + conversation refresh
     conversations.current = runningConversation;
     conversations.items = [runningConversation];
-    turns.clearAll();
     const corruptFixture = createRuntime([
-      { status: 200, body: JSON.stringify(golden.message_list) },
+      { status: 200, body: JSON.stringify(firstTurn) },
+      { status: 200, body: JSON.stringify(golden.turn_messages) },
       { status: 200, body: JSON.stringify(golden.conversation_detail) },
-      { status: 200, body: JSON.stringify(golden.turn_list) },
     ]);
-    store.start(
-      userId,
-      conversationId,
-      requestMessageId,
-      eventsUrl,
-      corruptFixture.runtime,
-      parseEntityId("789", "turn"),
-    );
-    expect(conversations.inputEnabled && store.inputEnabled).toBe(false);
-
+    store.startTurn(conversationId, turnId, eventsUrl, corruptFixture.runtime);
     corruptFixture.factory.latest().dispatch({
       eventId: goldenDefaultEvent("3-0", "text_chunk").eventId,
       eventType: "message",
@@ -175,168 +382,26 @@ describe("conversation stream store orchestration", () => {
     expect(store.stream?.error?.code).toBe("corrupt_event");
     expect(conversations.current?.agent_status).toBe("idle");
     expect(conversations.inputEnabled && store.inputEnabled).toBe(true);
-    expect(turns.totalUsageForConversation(conversationId)).toEqual({
-      input_tokens: 120,
-      output_tokens: 45,
-      total_tokens: 165,
-    });
-  });
-
-  it("reloads exactly once after loop.completed and [DONE], then clears snapshot", async () => {
-    const golden = loadHttpGolden();
-    const fixture = createRuntime([
-      { status: 200, body: JSON.stringify(golden.message_list) },
-      { status: 200, body: JSON.stringify(golden.turn_list) },
+    expect(corruptFixture.transport.requests.map((req) => req.url).sort()).toEqual([
+      "/api/v1/conversations/123",
+      "/api/v1/conversations/123/messages?turn_id=789",
+      "/api/v1/conversations/123/turns/789",
     ]);
-    const store = useConversationStreamStore();
-    store.start(userId, conversationId, requestMessageId, eventsUrl, fixture.runtime);
-    const connection = fixture.factory.latest();
-
-    connection.dispatch(
-      derivedAgentEvent("1-0", "agent.loop.completed", {
-        final_message_id: "457",
-        usage: null,
-      }),
-    );
-    expect(fixture.transport.requests).toHaveLength(0);
-    connection.dispatch(goldenDefaultEvent("2-0", "done"));
-    await flushPromises();
-
-    expect(fixture.transport.requests.map((req) => req.url)).toEqual([
-      "/api/v1/conversations/123/messages?limit=100",
-      "/api/v1/conversations/123/turns",
-    ]);
-    expect(connection.closed).toBe(true);
-    expect(
-      fixture.storage.values.has(streamSnapshotKey(userId, conversationId)),
-    ).toBe(false);
-    expect(store.stream?.phase).toBe("completed");
   });
 
-  it("tracks live turn usage on submitMessage and streaming, then syncs DB totals", async () => {
+  it("resumes running conversation via turn.events_url with after=0-0 and deduplicates replayed steps", async () => {
     const golden = loadHttpGolden();
-    const fixture = createRuntime([
-      { status: 202, body: JSON.stringify(golden.message_accepted) },
-      { status: 200, body: JSON.stringify(golden.message_list) },
-      { status: 200, body: JSON.stringify(golden.turn_list) },
-    ]);
-    const store = useConversationStreamStore();
-    const turns = useTurnStore();
-
-    await store.submitMessage(
-      userId,
-      conversationId,
-      "你好",
-      "client-msg-1",
-      fixture.runtime,
-    );
-
-    expect(store.stream?.turnId).toBe("789");
-    expect(turns.totalUsageForConversation(conversationId)).toBeNull();
-    expect(turns.usageByRequestMessageId(conversationId)).toEqual({});
-
-    const connection = fixture.factory.latest();
-    connection.dispatch(goldenAgentEvent("1-0", "assistant_persisted"));
-    expect(turns.usageByRequestMessageId(conversationId)).toEqual({
-      "456": { input_tokens: 120, output_tokens: 45, total_tokens: 165 },
-    });
-    expect(turns.totalUsageForConversation(conversationId)).toEqual({
-      input_tokens: 120,
-      output_tokens: 45,
-      total_tokens: 165,
-    });
-
-    connection.dispatch(
-      derivedAgentEvent("2-0", "agent.loop.completed", {
-        final_message_id: "459",
-        usage: { input_tokens: 150, output_tokens: 60, total_tokens: 210 },
-      }),
-    );
-    expect(turns.totalUsageForConversation(conversationId)).toEqual({
-      input_tokens: 150,
-      output_tokens: 60,
-      total_tokens: 210,
-    });
-
-    connection.dispatch(goldenDefaultEvent("3-0", "done"));
-    await flushPromises();
-
-    // Synced back to authoritative DB turn_list usage
-    expect(turns.totalUsageForConversation(conversationId)).toEqual({
-      input_tokens: 120,
-      output_tokens: 45,
-      total_tokens: 165,
-    });
-  });
-
-  it("aggregates active turn usage without fabricating zeros or counting inactive turns", () => {
-    const golden = loadHttpGolden();
-    const baseTurn = parseTurnResponse(
-      (golden.turn_list as { items: unknown[] }).items[0],
-    );
-    const turns = useTurnStore();
-
-    expect(turns.totalUsageForConversation(conversationId)).toBeNull();
-
-    turns.upsertTurn({ ...baseTurn, id: "700", usage: null });
-    expect(turns.usageByRequestMessageId(conversationId)).toEqual({});
-    expect(turns.totalUsageForConversation(conversationId)).toBeNull();
-
-    turns.upsertTurn({
-      ...baseTurn,
-      id: "701",
-      request_message_id: "400",
-      is_active: false,
-      usage: { input_tokens: 999, output_tokens: 999, total_tokens: 1998 },
-    });
-    expect(turns.totalUsageForConversation(conversationId)).toBeNull();
-
-    turns.upsertTurn({
-      ...baseTurn,
-      id: "702",
-      turn_no: "1",
-      request_message_id: "401",
-      is_active: true,
-      usage: { input_tokens: 100, output_tokens: 40, total_tokens: 140 },
-    });
-    turns.upsertTurn({
-      ...baseTurn,
-      id: "703",
-      turn_no: "2",
-      request_message_id: "402",
-      is_active: true,
-      usage: null,
-    });
-    turns.updateUsage(conversationId, "402", {
-      input_tokens: 20,
-      output_tokens: 10,
-      total_tokens: 30,
-    });
-
-    expect(turns.usageByRequestMessageId(conversationId)).toEqual({
-      "401": { input_tokens: 100, output_tokens: 40, total_tokens: 140 },
-      "402": { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
-    });
-    expect(turns.totalUsageForConversation(conversationId)).toEqual({
-      input_tokens: 120,
-      output_tokens: 50,
-      total_tokens: 170,
-    });
-
-    turns.clearConversation(conversationId);
-    expect(turns.totalUsageForConversation(conversationId)).toBeNull();
-  });
-
-  it("loads messages and turns in selectConversation and passes active turnId to resume", async () => {
-    const golden = loadHttpGolden();
-    const runningConversation = {
-      ...parseConversationResponse(golden.conversation_detail),
-      agent_status: "running" as const,
-    };
     const runningTurn = {
       ...parseTurnResponse((golden.turn_list as { items: unknown[] }).items[0]),
       turn_status: "running" as const,
+      final_message: null,
+      final_message_id: null,
       usage: null,
+    };
+    const runningConversation = {
+      ...parseConversationResponse(golden.conversation_detail),
+      agent_status: "running" as const,
+      active_turn_id: runningTurn.id,
     };
     const session = useSessionStore();
     session.user = {
@@ -346,62 +411,62 @@ describe("conversation stream store orchestration", () => {
       role: "user",
     };
     const conversations = useConversationStore();
-    const messages = useMessageStore();
     const turns = useTurnStore();
     const stream = useConversationStreamStore();
 
-    vi.spyOn(conversations, "select").mockResolvedValue(runningConversation);
-    vi.spyOn(messages, "loadAll").mockImplementation(async () => {
-      messages.byConversation[conversationId] = [
-        {
-          id: requestMessageId,
-          conversation_id: conversationId,
-          sequence_no: "1",
-          role: "user",
-          content: "你好",
-          tool_calls: null,
-          tool_call_id: null,
-          request_message_id: null,
-          created_at: "2026-07-25T12:00:00Z",
-        },
-      ];
+    vi.spyOn(conversations, "select").mockImplementation(async () => {
+      conversations.current = runningConversation;
+      return runningConversation;
     });
-    const loadTurns = vi
-      .spyOn(turns, "loadForConversation")
-      .mockImplementation(async () => {
-        turns.upsertTurn(runningTurn);
-      });
-    const resume = vi.spyOn(stream, "resume").mockImplementation(() => undefined);
+    vi.spyOn(turns, "loadLatest").mockImplementation(async () => {
+      turns.upsertTurn(runningTurn);
+      return {
+        items: [runningTurn],
+        next_cursor: null,
+        active_turn_id: runningTurn.id,
+      };
+    });
+    const resumeTurn = vi
+      .spyOn(stream, "resumeTurn")
+      .mockImplementation(() => undefined);
 
     const facade = useConversationStreaming();
     await facade.selectConversation(conversationId);
 
-    expect(loadTurns).toHaveBeenCalledWith(conversationId);
-    expect(resume).toHaveBeenCalledWith(
-      userId,
+    expect(resumeTurn).toHaveBeenCalledWith(
       conversationId,
-      requestMessageId,
-      runningConversation.events_url,
+      runningTurn.id,
+      runningTurn.events_url,
       expect.anything(),
-      "789",
     );
+
+    // Verify duplicate step replay deduplicates cleanly by message.id
+    const persistedStep = parseTurnMessagesResponse(golden.turn_messages).items[0];
+    if (persistedStep === undefined) {
+      throw new Error("HTTP golden turn_messages.items[0] is missing.");
+    }
+    turns.appendStepMessage(conversationId, runningTurn.id, persistedStep);
+    turns.appendStepMessage(conversationId, runningTurn.id, persistedStep);
+    expect(turns.forConversation(conversationId)[0]?.messages).toHaveLength(1);
   });
 
   it("does not overwrite current conversation when switching away while reset refresh is in flight", async () => {
     const golden = loadHttpGolden();
+    const firstTurn = (golden.turn_list as { items: unknown[] }).items[0];
     const conversationA = {
       ...parseConversationResponse(golden.conversation_detail),
       agent_status: "running" as const,
+      active_turn_id: turnId,
     };
     const conversationAIdle = {
       ...conversationA,
       agent_status: "idle" as const,
+      active_turn_id: null,
     };
     const conversationB = {
       ...conversationAIdle,
       id: parseEntityId("124", "conversation B"),
       title: "Conversation B",
-      events_url: "/api/v1/conversations/124/events",
     };
 
     const conversations = useConversationStore();
@@ -410,25 +475,17 @@ describe("conversation stream store orchestration", () => {
 
     const pendingRefreshA = deferred<typeof conversationAIdle>();
     const fixture = createRuntime([
-      { status: 200, body: JSON.stringify(golden.message_list) },
-      { status: 200, body: JSON.stringify(golden.turn_list) },
+      { status: 200, body: JSON.stringify(firstTurn) },
+      { status: 200, body: JSON.stringify(golden.turn_messages) },
     ]);
     vi.spyOn(fixture.runtime.api, "getConversation").mockImplementation(
       () => pendingRefreshA.promise,
     );
 
     const store = useConversationStreamStore();
-    store.start(
-      userId,
-      conversationA.id,
-      requestMessageId,
-      eventsUrl,
-      fixture.runtime,
-      parseEntityId("789", "turn"),
-    );
+    store.startTurn(conversationA.id, turnId, eventsUrl, fixture.runtime);
     fixture.factory.latest().dispatch(goldenAgentEvent("2-0", "stream_reset"));
 
-    // User switches to Conversation B before A's refresh resolves.
     conversations.current = conversationB;
     pendingRefreshA.resolve(conversationAIdle);
     await flushPromises();
@@ -437,25 +494,44 @@ describe("conversation stream store orchestration", () => {
     expect(
       conversations.items.find((item) => item.id === conversationA.id)?.agent_status,
     ).toBe("idle");
+  });
 
-    // User switches to a new draft (current === null) while A's refresh is in flight.
-    conversations.current = conversationA;
-    const pendingDraftRefresh = deferred<typeof conversationAIdle>();
-    vi.spyOn(fixture.runtime.api, "getConversation").mockImplementation(
-      () => pendingDraftRefresh.promise,
+  it("guards against duplicate concurrent loadOlder calls", async () => {
+    const golden = loadHttpGolden();
+    const baseTurn = parseTurnResponse(
+      (golden.turn_list as { items: unknown[] }).items[0],
     );
-    const refreshPromise = conversations.refresh(
-      conversationA.id,
-      fixture.runtime.api,
-    );
-    conversations.clearCurrent();
-    pendingDraftRefresh.resolve(conversationAIdle);
-    await refreshPromise;
+    const pendingOlder = deferred<TurnListResponse>();
+    const api = new ApiClient(new RecordingHttpTransport([]));
+    const listTurns = vi.spyOn(api, "listTurns").mockImplementation((_cid, query) => {
+      if (query?.cursor !== undefined) {
+        return pendingOlder.promise;
+      }
+      return Promise.resolve(
+        parseTurnListResponse({
+          items: [baseTurn],
+          next_cursor: "cur_older",
+          active_turn_id: null,
+        }),
+      );
+    });
+    vi.spyOn(api, "listTurnMessages").mockResolvedValue({ items: [] });
 
-    expect(conversations.current).toBeNull();
-    expect(
-      conversations.items.find((item) => item.id === conversationA.id)?.agent_status,
-    ).toBe("idle");
+    const turns = useTurnStore();
+    await turns.loadLatest(conversationId, api);
+    await flushPromises();
+
+    const firstOlder = turns.loadOlder(conversationId, api);
+    const secondOlder = turns.loadOlder(conversationId, api);
+    expect(listTurns).toHaveBeenCalledTimes(2);
+
+    pendingOlder.resolve({
+      items: [],
+      next_cursor: null,
+      active_turn_id: null,
+    });
+    await Promise.all([firstOlder, secondOlder]);
+    expect(listTurns).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -480,20 +556,16 @@ function createRuntime(
 ): Readonly<{
   runtime: ConversationStreamRuntime;
   factory: FakeEventSourceFactory;
-  storage: MemorySnapshotStorage;
   transport: RecordingHttpTransport;
 }> {
   const factory = new FakeEventSourceFactory();
-  const storage = new MemorySnapshotStorage();
   const transport = new RecordingHttpTransport(responses);
   return {
     runtime: new ConversationStreamRuntime(
       new ApiClient(transport),
       new EventStreamClient(factory),
-      new StreamSnapshotRepository(storage),
     ),
     factory,
-    storage,
     transport,
   };
 }

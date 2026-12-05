@@ -11,8 +11,10 @@ import ComposerScript from "@/components/AppChatComposer.vue";
 import ConversationItemScript from "@/components/AppConversationItem.vue";
 import MessageListScript from "@/components/AppMessageList.vue";
 import ShellScript from "@/components/AppShell.vue";
+import type { TurnViewModel } from "@/stores";
 import {
   parseConversationResponse,
+  parseTurnResponse,
   type ConversationSummary,
 } from "@/types";
 
@@ -211,10 +213,15 @@ const InteractiveShellHost = defineComponent({
 
 const InteractiveMessageList = defineComponent({
   props: {
-    messages: { type: Array, required: true },
+    turns: { type: Array as PropType<readonly TurnViewModel[]>, required: true },
     streamingMessages: { type: Array, required: true },
     tools: { type: Array, required: true },
     loading: { type: Boolean, required: true },
+    hasMore: { type: Boolean, default: false },
+    loadingOlder: { type: Boolean, default: false },
+  },
+  emits: {
+    "load-older": (): boolean => true,
   },
   setup(props, context) {
     const bindings = runScriptSetup(MessageListScript, props, context);
@@ -226,6 +233,8 @@ const InteractiveMessageList = defineComponent({
           invokeBinding(bindings, "updateFollowPreference"),
         onFollow: (): unknown =>
           invokeBinding(bindings, "scrollToLatestIfFollowing"),
+        onLoadOlderClick: (): unknown =>
+          invokeBinding(bindings, "requestLoadOlder"),
       });
   },
 });
@@ -341,17 +350,48 @@ describe("real script-setup component interactions", () => {
     mounted.app.unmount();
   });
 
-  it("auto-scrolls only while the user remains near the bottom", async () => {
-    const mounted = mountForTest(InteractiveMessageList, {
+  it("auto-scrolls only while the user remains near the bottom and emits load-older near top", async () => {
+    const onLoadOlder = vi.fn();
+    const baseTurn = parseTurnResponse(
+      (loadHttpGolden().turn_list as { items: unknown[] }).items[0],
+    );
+    const turn2: TurnViewModel = {
+      ...baseTurn,
+      id: "702",
+      turn_no: "2",
       messages: [],
-      streamingMessages: [],
-      tools: [],
-      loading: false,
+      messagesLoaded: true,
+    };
+    const turn1: TurnViewModel = {
+      ...baseTurn,
+      id: "701",
+      turn_no: "1",
+      messages: [],
+      messagesLoaded: true,
+    };
+    const turnsRef = ref<readonly TurnViewModel[]>([turn2]);
+    const hasMoreRef = ref(true);
+
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(InteractiveMessageList, {
+            turns: turnsRef.value,
+            streamingMessages: [],
+            tools: [],
+            loading: false,
+            hasMore: hasMoreRef.value,
+            loadingOlder: false,
+            onLoadOlder,
+          });
+      },
     });
+    const mounted = mountForTest(Host, {});
     const scroller = findTestNode(mounted.root, "message-scroller");
     await flushPromises();
     expect(scroller.scrollTop).toBe(500);
 
+    // User scrolls away from bottom: auto-scroll stops
     scroller.scrollTop = 100;
     scroller.scrollHeight = 800;
     await trigger(scroller, "onScroll");
@@ -360,12 +400,26 @@ describe("real script-setup component interactions", () => {
     await nextTick();
     expect(scroller.scrollTop).toBe(100);
 
-    scroller.scrollTop = 800;
+    // Clicking or scrolling near top emits load-older
+    await trigger(scroller, "onLoadOlderClick");
+    expect(onLoadOlder).toHaveBeenCalledOnce();
+
+    // Prepending older turn preserves scroll anchor: scrollTop += newScrollHeight - prevScrollHeight
+    scroller.scrollTop = 20;
+    scroller.scrollHeight = 900;
+    turnsRef.value = [turn1, turn2];
+    await Promise.resolve();
+    scroller.scrollHeight = 1_300;
+    await flushPromises();
+    expect(scroller.scrollTop).toBe(420);
+
+    // Scrolling back to bottom re-enables auto-scroll
+    scroller.scrollTop = 1_200;
     await trigger(scroller, "onScroll");
-    scroller.scrollHeight = 1_000;
+    scroller.scrollHeight = 1_500;
     await trigger(scroller, "onFollow");
     await nextTick();
-    expect(scroller.scrollTop).toBe(1_000);
+    expect(scroller.scrollTop).toBe(1_500);
     mounted.app.unmount();
   });
 });

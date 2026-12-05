@@ -61,7 +61,7 @@ watch(
     if (nextId !== null && nextId !== previousId) {
       void workspace.openConversation(nextId);
     } else if (nextId === null && previousId !== null) {
-      workspace.disconnect();
+      workspace.enterDraft();
     }
   },
 );
@@ -100,21 +100,8 @@ onBeforeUnmount(() => {
     <template #header>
       <div class="workspace-header">
         <h2>{{ title }}</h2>
-        <div
-          v-if="workspace.current.value || workspace.conversationTokenUsage.value !== null"
-          class="workspace-header__meta"
-        >
-          <div
-            v-if="workspace.conversationTokenUsage.value !== null"
-            class="workspace-header__usage"
-            data-testid="conversation-token-usage"
-            aria-live="off"
-          >
-            {{
-              `总计 ${workspace.conversationTokenUsage.value.total_tokens} tokens（输入 ${workspace.conversationTokenUsage.value.input_tokens} · 输出 ${workspace.conversationTokenUsage.value.output_tokens}）`
-            }}
-          </div>
-          <span v-if="workspace.current.value" class="workspace-header__status">
+        <div v-if="workspace.current.value" class="workspace-header__meta">
+          <span class="workspace-header__status">
             {{ agentStatusLabels[workspace.current.value.agent_status] }}
           </span>
         </div>
@@ -129,12 +116,14 @@ onBeforeUnmount(() => {
       @action="workspace.recoverStream"
     />
     <AppMessageList
-      :messages="workspace.messages.value"
-      :active-request-message-id="workspace.activeRequestMessageId.value"
+      :turns="workspace.turns.value"
+      :active-turn-id="workspace.activeTurnId.value"
       :streaming-messages="workspace.streamingMessages.value"
       :tools="workspace.tools.value"
-      :turn-usage-by-request-id="workspace.turnUsageByRequestId.value"
-      :loading="workspace.loadingMessages.value"
+      :loading="workspace.loadingTurns.value"
+      :has-more="workspace.hasMoreTurns.value"
+      :loading-older="workspace.loadingOlderTurns.value"
+      @load-older="workspace.loadOlderTurns"
     />
 
     <template #composer>

@@ -4,6 +4,7 @@ from backend.app.db.base import Base, RecordStatus, UserRole
 from backend.app.db.entities import (
     ConversationCursor,
     ConversationRecord,
+    ConversationWithActiveTurn,
     CreateAssistantMessage,
     CreateConversation,
     CreateToolMessage,
@@ -35,6 +36,7 @@ __all__ = [
     "ConversationCursor",
     "ConversationRecord",
     "ConversationRepository",
+    "ConversationWithActiveTurn",
     "CreateAssistantMessage",
     "CreateConversation",
     "CreateToolMessage",

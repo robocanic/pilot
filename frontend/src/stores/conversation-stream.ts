@@ -13,17 +13,11 @@ import {
   type EntityId,
   type IncomingSseEvent,
   parseIncomingSseEvent,
+  type TurnSubmissionResponse,
   ValidationError,
 } from "@/types";
 
 import { useConversationStore } from "./conversations";
-import { useMessageStore } from "./messages";
-import {
-  type BaseSnapshotStorage,
-  SessionSnapshotStorage,
-  StreamSnapshotRepository,
-  streamSnapshotRepository,
-} from "./snapshot";
 import {
   type ConversationStreamState,
   createConversationStreamState,
@@ -41,16 +35,13 @@ export type ConnectionState =
 export class ConversationStreamRuntime {
   public readonly api: ApiClient;
   public readonly eventStreams: BaseEventStreamClient;
-  public readonly snapshots: StreamSnapshotRepository;
 
   public constructor(
     api: ApiClient,
     eventStreams: BaseEventStreamClient,
-    snapshots: StreamSnapshotRepository,
   ) {
     this.api = api;
     this.eventStreams = eventStreams;
-    this.snapshots = snapshots;
   }
 }
 
@@ -58,14 +49,12 @@ type ConversationStreamStoreState = {
   stream: ConversationStreamState | null;
   connectionState: ConnectionState;
   transportError: string | null;
-  activeUserId: EntityId | null;
   subscription: BaseStreamSubscription | null;
 };
 
 export const defaultConversationStreamRuntime = new ConversationStreamRuntime(
   apiClient,
   eventStreamClient,
-  streamSnapshotRepository,
 );
 
 export const useConversationStreamStore = defineStore("conversationStream", {
@@ -73,7 +62,6 @@ export const useConversationStreamStore = defineStore("conversationStream", {
     stream: null,
     connectionState: "disconnected",
     transportError: null,
-    activeUserId: null,
     subscription: null,
   }),
   getters: {
@@ -86,81 +74,54 @@ export const useConversationStreamStore = defineStore("conversationStream", {
       state.stream.phase === "reset",
   },
   actions: {
-    async submitMessage(
-      userId: EntityId,
-      conversationId: EntityId,
+    async submitTurn(
+      conversationId: EntityId | null,
       content: string,
       clientMessageId: string,
       runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
-    ): Promise<void> {
+    ): Promise<TurnSubmissionResponse> {
       this.stop();
-      runtime.snapshots.clear(userId, conversationId);
-      const result = await runtime.api.submitMessage(conversationId, {
+      const result = await runtime.api.submitConversationTurn({
+        conversation_id: conversationId,
         content,
         client_message_id: clientMessageId,
       });
-      const messages = useMessageStore();
       const conversations = useConversationStore();
       const turns = useTurnStore();
-      messages.acceptUserMessage(result.user_message);
       turns.upsertTurn(result.turn);
       conversations.current = result.conversation;
       conversations.upsert(result.conversation);
-      this.start(
-        userId,
-        conversationId,
-        result.user_message.id,
-        result.conversation.events_url,
-        runtime,
-        result.turn.id,
-      );
-    },
-    start(
-      userId: EntityId,
-      conversationId: EntityId,
-      requestMessageId: EntityId,
-      eventsUrl: string,
-      runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
-      turnId: EntityId | null = null,
-    ): void {
-      this.stop();
-      runtime.snapshots.clear(userId, conversationId);
-      this.activeUserId = userId;
-      this.stream = createConversationStreamState(
-        conversationId,
-        requestMessageId,
-        INITIAL_REDIS_STREAM_ID,
-        turnId,
-      );
-      runtime.snapshots.save(userId, this.stream);
-      this.open(eventsUrl, runtime);
-    },
-    resume(
-      userId: EntityId,
-      conversationId: EntityId,
-      requestMessageId: EntityId,
-      eventsUrl: string,
-      runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
-      turnId: EntityId | null = null,
-    ): void {
-      this.stop();
-      this.activeUserId = userId;
-      this.stream =
-        runtime.snapshots.restore(userId, conversationId, requestMessageId, turnId) ??
-        createConversationStreamState(
-          conversationId,
-          requestMessageId,
-          INITIAL_REDIS_STREAM_ID,
-          turnId,
-        );
-      if (this.stream.usage !== null) {
-        useTurnStore().updateUsage(
-          this.stream.conversationId,
-          this.stream.requestMessageId,
-          this.stream.usage,
+      if (result.turn.turn_status === "running") {
+        this.startTurn(
+          result.conversation.id,
+          result.turn.id,
+          result.turn.events_url,
+          runtime,
         );
       }
+      return result;
+    },
+    startTurn(
+      conversationId: EntityId,
+      turnId: EntityId,
+      eventsUrl: string,
+      runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
+    ): void {
+      this.stop();
+      this.stream = createConversationStreamState(
+        conversationId,
+        turnId,
+        INITIAL_REDIS_STREAM_ID,
+      );
       this.open(eventsUrl, runtime);
+    },
+    resumeTurn(
+      conversationId: EntityId,
+      turnId: EntityId,
+      eventsUrl: string,
+      runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
+    ): void {
+      this.startTurn(conversationId, turnId, eventsUrl, runtime);
     },
     open(
       eventsUrl: string,
@@ -197,7 +158,7 @@ export const useConversationStreamStore = defineStore("conversationStream", {
       incoming: IncomingSseEvent,
       runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
     ): void {
-      if (this.stream === null || this.activeUserId === null) {
+      if (this.stream === null) {
         return;
       }
       try {
@@ -208,19 +169,11 @@ export const useConversationStreamStore = defineStore("conversationStream", {
         }
         this.stream = reduction.state;
         if (this.stream.usage !== null && this.stream.usage !== previousUsage) {
-          useTurnStore().updateUsage(
+          useTurnStore().applyTurnUsage(
             this.stream.conversationId,
-            this.stream.requestMessageId,
+            this.stream.turnId,
             this.stream.usage,
           );
-        }
-        const clearsSnapshot = reduction.effects.some(
-          (effect) => effect.type === "clear_snapshot",
-        );
-        if (clearsSnapshot) {
-          runtime.snapshots.clear(this.activeUserId, this.stream.conversationId);
-        } else {
-          runtime.snapshots.save(this.activeUserId, this.stream);
         }
         this.applyEffects(reduction.effects, runtime);
       } catch (error: unknown) {
@@ -235,48 +188,56 @@ export const useConversationStreamStore = defineStore("conversationStream", {
         return;
       }
       const conversationId = this.stream.conversationId;
-      const messages = useMessageStore();
+      const turnId = this.stream.turnId;
       const conversations = useConversationStore();
-      let shouldReloadMessages = false;
+      const turns = useTurnStore();
+      let shouldReloadTurn = false;
       let shouldReloadConversation = false;
-      let shouldReloadTurns = false;
       for (const effect of effects) {
         switch (effect.type) {
           case "persist_message":
-            messages.acceptPersistedMessage(effect.message);
+            turns.appendStepMessage(conversationId, turnId, effect.message);
             break;
-          case "reload_messages":
-            shouldReloadMessages = true;
-            shouldReloadTurns = true;
+          case "complete_turn":
+            turns.markTurnCompleted(conversationId, turnId, effect.data);
+            break;
+          case "fail_turn":
+            turns.markTurnFailed(conversationId, turnId, effect.data);
+            break;
+          case "reload_turn":
+            shouldReloadTurn = true;
             break;
           case "reload_conversation":
             shouldReloadConversation = true;
-            shouldReloadTurns = true;
             break;
           case "close_stream":
             this.closeSubscription();
             break;
-          case "clear_snapshot":
-            break;
           case "set_agent_status":
-            conversations.setAgentStatus(effect.status);
+            conversations.setAgentStatus(
+              effect.status,
+              effect.error ?? null,
+              conversationId,
+            );
             break;
         }
       }
-      this.syncAfterResetOrCompletion(conversationId, runtime, {
-        messages: shouldReloadMessages,
-        conversation: shouldReloadConversation,
-        turns: shouldReloadTurns,
-      });
+      if (shouldReloadTurn || shouldReloadConversation) {
+        this.syncSingleTurnAfterReset(conversationId, turnId, runtime, {
+          turn: shouldReloadTurn,
+          conversation: shouldReloadConversation,
+        });
+      }
     },
     handleCorruptEvent(
       error: unknown,
       runtime: ConversationStreamRuntime = defaultConversationStreamRuntime,
     ): void {
-      if (this.stream === null || this.activeUserId === null) {
+      if (this.stream === null) {
         return;
       }
       const conversationId = this.stream.conversationId;
+      const turnId = this.stream.turnId;
       const message =
         error instanceof ValidationError
           ? error.message
@@ -289,29 +250,27 @@ export const useConversationStreamStore = defineStore("conversationStream", {
         tools: [],
       };
       this.transportError = message;
-      runtime.snapshots.clear(this.activeUserId, conversationId);
       this.closeSubscription();
-      this.syncAfterResetOrCompletion(conversationId, runtime, {
-        messages: true,
+      this.syncSingleTurnAfterReset(conversationId, turnId, runtime, {
+        turn: true,
         conversation: true,
-        turns: true,
       });
     },
-    syncAfterResetOrCompletion(
+    syncSingleTurnAfterReset(
       conversationId: EntityId,
+      turnId: EntityId,
       runtime: ConversationStreamRuntime,
       options: Readonly<{
-        messages: boolean;
+        turn: boolean;
         conversation: boolean;
-        turns: boolean;
       }>,
     ): void {
-      if (options.messages) {
-        void useMessageStore()
-          .loadAll(conversationId, runtime.api)
+      if (options.turn) {
+        void useTurnStore()
+          .reloadTurn(conversationId, turnId, runtime.api)
           .catch((error: unknown) => {
             this.transportError =
-              error instanceof Error ? error.message : "Unable to reload messages.";
+              error instanceof Error ? error.message : "Unable to reload turn.";
           });
       }
       if (options.conversation) {
@@ -324,14 +283,6 @@ export const useConversationStreamStore = defineStore("conversationStream", {
                 : "Unable to reload conversation.";
           });
       }
-      if (options.turns) {
-        void useTurnStore()
-          .loadForConversation(conversationId, runtime.api)
-          .catch((error: unknown) => {
-            this.transportError =
-              error instanceof Error ? error.message : "Unable to reload turns.";
-          });
-      }
     },
     closeSubscription(): void {
       this.subscription?.close();
@@ -341,14 +292,7 @@ export const useConversationStreamStore = defineStore("conversationStream", {
     stop(): void {
       this.closeSubscription();
       this.stream = null;
-      this.activeUserId = null;
       this.transportError = null;
     },
   },
 });
-
-export function createSnapshotRepository(
-  storage: BaseSnapshotStorage,
-): StreamSnapshotRepository {
-  return new StreamSnapshotRepository(storage);
-}

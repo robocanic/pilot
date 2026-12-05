@@ -22,6 +22,8 @@ from pydantic import (
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+DEFAULT_TURN_PAGE_SIZE = 20
+MAX_TURN_PAGE_SIZE = 50
 DEFAULT_CONVERSATION_TITLE = "新对话"
 MAX_CONVERSATION_TITLE_LENGTH = 500
 AUTO_CONVERSATION_TITLE_LENGTH = 80
@@ -57,6 +59,26 @@ class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class CursorPageQuery(ApiModel):
+    """Shared cursor pagination query parameters (`cursor` + `limit`)."""
+
+    cursor: str | None = Field(default=None, max_length=1024)
+    limit: int = Field(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE)
+
+
+class TurnPageQuery(CursorPageQuery):
+    """Turn-list cursor pagination query parameters."""
+
+    limit: int = Field(default=DEFAULT_TURN_PAGE_SIZE, ge=1, le=MAX_TURN_PAGE_SIZE)
+
+
+class CursorPageResponse[ItemT](ApiModel):
+    """Shared cursor-paginated response envelope (`items` + `next_cursor`)."""
+
+    items: tuple[ItemT, ...]
+    next_cursor: str | None
+
+
 class InvalidCursorError(ValueError):
     """An opaque cursor is malformed, altered, or uses an unsupported version."""
 
@@ -68,10 +90,10 @@ class _ConversationCursorPayload(ApiModel):
     id: int = Field(gt=0, le=MAX_DATABASE_ENTITY_ID)
 
 
-class _MessageCursorPayload(ApiModel):
+class _TurnCursorPayload(ApiModel):
     version: int = Field(default=1, ge=1, le=1)
-    kind: str = Field(default="message", pattern=r"^message$")
-    sequence_no: int = Field(gt=0, le=MAX_DATABASE_ENTITY_ID)
+    kind: str = Field(default="turn", pattern=r"^turn$")
+    before_turn_no: int = Field(gt=0, le=MAX_DATABASE_ENTITY_ID)
 
 
 def encode_conversation_cursor(cursor: ConversationCursor) -> str:
@@ -92,19 +114,19 @@ def decode_conversation_cursor(token: str) -> ConversationCursor:
     return ConversationCursor(updated_at=payload.updated_at, id=payload.id)
 
 
-def encode_message_cursor(sequence_no: int) -> str:
-    """Encode the last returned Message sequence number."""
-    payload = _MessageCursorPayload(sequence_no=sequence_no)
+def encode_turn_cursor(before_turn_no: int) -> str:
+    """Encode the earliest returned Turn number for reverse turn pagination."""
+    payload = _TurnCursorPayload(before_turn_no=before_turn_no)
     return _encode_payload(payload.model_dump_json().encode())
 
 
-def decode_message_cursor(token: str) -> int:
-    """Validate and decode a Message list cursor."""
+def decode_turn_cursor(token: str) -> int:
+    """Validate and decode a Turn list cursor."""
     try:
-        payload = _MessageCursorPayload.model_validate_json(_decode_payload(token))
+        payload = _TurnCursorPayload.model_validate_json(_decode_payload(token))
     except (UnicodeDecodeError, ValidationError, ValueError) as exc:
-        raise InvalidCursorError("invalid message cursor") from exc
-    return payload.sequence_no
+        raise InvalidCursorError("invalid turn cursor") from exc
+    return payload.before_turn_no
 
 
 def _encode_payload(payload: bytes) -> str:

@@ -1,15 +1,33 @@
-"""Public Phase 1 SSE schemas."""
+"""Public Phase 1 / F8 SSE schemas."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    RootModel,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from backend.app.agent.models import TurnUsage
+
+
+def _serialize_sse_utc_datetime(value: datetime) -> str:
+    normalized = value.astimezone(UTC)
+    return normalized.isoformat().replace("+00:00", "Z")
+
+
+SseUtcDatetime = Annotated[
+    datetime,
+    PlainSerializer(_serialize_sse_utc_datetime, return_type=str),
+]
 
 
 class FrozenSchema(BaseModel):
@@ -114,22 +132,26 @@ class TurnUsageResponse(FrozenSchema):
 
 
 class PublicMessage(FrozenSchema):
-    id: str
-    conversation_id: str
-    sequence_no: str
-    request_message_id: str
+    id: str = Field(pattern=r"^[1-9][0-9]*$")
     turn_id: str = Field(pattern=r"^[1-9][0-9]*$")
+    sequence_no: str = Field(pattern=r"^[1-9][0-9]*$")
     role: Literal["assistant", "tool"]
     content: str | None
     tool_calls: tuple[PublicToolCall, ...] | None = None
     tool_call_id: str | None = None
+    created_at: SseUtcDatetime
 
     @model_validator(mode="after")
     def validate_role_fields(self) -> PublicMessage:
-        if self.role == "assistant" and self.tool_call_id is not None:
-            raise ValueError("assistant messages cannot have tool_call_id")
-        if self.role == "tool" and (self.tool_call_id is None or self.tool_calls is not None):
-            raise ValueError("tool messages require tool_call_id and cannot have tool_calls")
+        if self.role == "assistant":
+            if self.tool_call_id is not None:
+                raise ValueError("assistant messages cannot have tool_call_id")
+            if self.content is None and not self.tool_calls:
+                raise ValueError("assistant messages require content or tool_calls")
+        elif self.tool_call_id is None or self.content is None or self.tool_calls is not None:
+            raise ValueError(
+                "tool messages require content and tool_call_id and cannot have tool_calls"
+            )
         return self
 
 
@@ -171,14 +193,22 @@ class ToolFailedData(ToolCompletedData):
 
 
 class LoopCompletedData(FrozenSchema):
-    final_message_id: str
+    final_message_id: str = Field(pattern=r"^[1-9][0-9]*$")
     usage: TurnUsageResponse | None = None
+    model_calls: int = Field(ge=0)
+    tool_calls: int = Field(ge=0)
+    first_token_at: SseUtcDatetime | None = None
+    finished_at: SseUtcDatetime
 
 
 class LoopFailedData(FrozenSchema):
-    code: str
-    message: str
+    code: str = Field(min_length=1)
+    message: str = Field(min_length=1)
     usage: TurnUsageResponse | None = None
+    model_calls: int = Field(ge=0)
+    tool_calls: int = Field(ge=0)
+    first_token_at: SseUtcDatetime | None = None
+    finished_at: SseUtcDatetime
 
 
 class StreamResetData(FrozenSchema):
@@ -201,10 +231,9 @@ AgentEventData = Annotated[
 class AgentEventEnvelope(FrozenSchema):
     schema_version: Literal[1] = 1
     conversation_id: str = Field(pattern=r"^[1-9][0-9]*$")
-    request_message_id: str = Field(pattern=r"^[1-9][0-9]*$")
     turn_id: str = Field(pattern=r"^[1-9][0-9]*$")
     type: AgentEventType
-    created_at: datetime
+    created_at: SseUtcDatetime
     data: AgentEventData
 
     @model_validator(mode="after")

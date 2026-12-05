@@ -2,48 +2,62 @@ import { computed, type ComputedRef } from "vue";
 
 import {
   defaultConversationStreamRuntime,
-  type DisplayMessage,
+  type TurnViewModel,
   useConversationStore,
   useConversationStreamStore,
-  useMessageStore,
   useSessionStore,
   useTurnStore,
 } from "@/stores";
-import type { EntityId } from "@/types";
+import type { EntityId, TurnSubmissionResponse } from "@/types";
 
 export type ConversationStreamingFacade = Readonly<{
-  messages: ComputedRef<readonly DisplayMessage[]>;
+  turns: ComputedRef<readonly TurnViewModel[]>;
+  hasMoreTurns: ComputedRef<boolean>;
+  loadingTurns: ComputedRef<boolean>;
+  loadingOlderTurns: ComputedRef<boolean>;
   inputEnabled: ComputedRef<boolean>;
-  send: (content: string) => Promise<void>;
+  send: (content: string) => Promise<TurnSubmissionResponse>;
   selectConversation: (conversationId: EntityId) => Promise<void>;
+  loadOlderTurns: () => Promise<void>;
   disconnect: () => void;
 }>;
 
 export function useConversationStreaming(): ConversationStreamingFacade {
   const session = useSessionStore();
   const conversations = useConversationStore();
-  const messages = useMessageStore();
-  const turns = useTurnStore();
+  const turnStore = useTurnStore();
   const stream = useConversationStreamStore();
 
-  const currentMessages = computed<readonly DisplayMessage[]>(() =>
+  const currentTurns = computed<readonly TurnViewModel[]>(() =>
     conversations.current === null
       ? []
-      : messages.forConversation(conversations.current.id),
+      : turnStore.forConversation(conversations.current.id),
   );
-  const inputEnabled = computed(
+  const hasMoreTurns = computed<boolean>(
+    () =>
+      conversations.current !== null &&
+      turnStore.hasMoreForConversation(conversations.current.id),
+  );
+  const loadingTurns = computed<boolean>(
+    () =>
+      conversations.current !== null &&
+      turnStore.isLoadingInitial(conversations.current.id),
+  );
+  const loadingOlderTurns = computed<boolean>(
+    () =>
+      conversations.current !== null &&
+      turnStore.isLoadingOlder(conversations.current.id),
+  );
+  const inputEnabled = computed<boolean>(
     () => conversations.inputEnabled && stream.inputEnabled,
   );
 
-  async function send(content: string): Promise<void> {
-    const user = session.user;
-    const conversation = conversations.current;
-    if (user === null || conversation === null) {
-      throw new Error("A session and conversation are required before sending a message.");
+  async function send(content: string): Promise<TurnSubmissionResponse> {
+    if (session.user === null) {
+      throw new Error("A session is required before sending a message.");
     }
-    await stream.submitMessage(
-      user.id,
-      conversation.id,
+    return await stream.submitTurn(
+      conversations.current?.id ?? null,
       content,
       createClientMessageId(),
     );
@@ -51,35 +65,45 @@ export function useConversationStreaming(): ConversationStreamingFacade {
 
   async function selectConversation(conversationId: EntityId): Promise<void> {
     stream.stop();
-    const conversation = await conversations.select(conversationId);
-    await Promise.all([
-      messages.loadAll(conversationId),
-      turns.loadForConversation(conversationId),
+    const [conversation, turnList] = await Promise.all([
+      conversations.select(conversationId),
+      turnStore.loadLatest(conversationId),
     ]);
-    if (conversation.agent_status !== "running") {
+    const activeTurnId = turnList.active_turn_id ?? conversation.active_turn_id;
+    if (conversation.agent_status !== "running" || activeTurnId === null) {
       return;
     }
-    const user = session.user;
-    const requestMessageId = messages.latestUserMessageId(conversationId);
-    if (user === null || requestMessageId === null) {
-      throw new Error("A running conversation is missing its local session context.");
+    const activeTurn = turnStore
+      .forConversation(conversationId)
+      .find((turn) => turn.id === activeTurnId);
+    if (activeTurn === undefined) {
+      return;
     }
-    const activeTurn = turns.latestActiveTurn(conversationId, requestMessageId);
-    stream.resume(
-      user.id,
+    stream.resumeTurn(
       conversationId,
-      requestMessageId,
-      conversation.events_url,
+      activeTurn.id,
+      activeTurn.events_url,
       defaultConversationStreamRuntime,
-      activeTurn?.id ?? null,
     );
   }
 
+  async function loadOlderTurns(): Promise<void> {
+    const conversation = conversations.current;
+    if (conversation === null) {
+      return;
+    }
+    await turnStore.loadOlder(conversation.id);
+  }
+
   return {
-    messages: currentMessages,
+    turns: currentTurns,
+    hasMoreTurns,
+    loadingTurns,
+    loadingOlderTurns,
     inputEnabled,
     send,
     selectConversation,
+    loadOlderTurns,
     disconnect: () => stream.stop(),
   };
 }

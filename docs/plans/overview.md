@@ -100,17 +100,19 @@ RBAC。具体数据模型、安全边界、HTTP 协议和完成定义以 Phase 1
 `web_fetch` Tool，供 Agent 以 HTTP GET 读取小型公开文本资源并验证同批 Tool 并行执行。
 Phase 1.2 不提供通用浏览器、JavaScript 执行、认证请求、任意重定向、二进制下载或绕过出站安全策略。
 
-### Phase 1 维护修复（`fix-phase1`）：Turn 模型、实时 Token 展示与主 Loop 竞态修复
+### Phase 1 维护修复（`fix-phase1`）：Turn 模型、主 Loop 竞态修复与 Turn-First 协议重构
 
-> 状态：已完成（2026-12-05，P01–P07、最终整分支审查与 7 项全仓门禁全部通过）
+> 状态：已完成（2026-12-05，v1.0 P01–P07 与 v2.0 F8 P08–P12、跨层总 Review 与 7 项全仓门禁全部通过）
 >
 > SPEC：[fix-phase1 SPEC](../specs/fix-phase1/SPEC.md)
 >
-> contracts：[Phase 1 contracts](../contracts/phase1/)（已完成受控修订）
+> contracts：[Phase 1 contracts](../contracts/phase1/)（随 v1.0 / v2.0 完成受控修订）
 >
 > plans：[fix-phase1 计划总览](fix-phase1/00-overview.md)
 
-在进入 Phase 2 前，针对主 Agent Loop 端到端 Review 发现做一次基线加固：引入无物理外键的 `Turn` 领域与持久化模型（并拆除存量 4 个物理外键，全库统一无物理外键；为数据分析、页面实时 Token 展示及未来任意节点重新生成打好底层结构），同时收口 `POST /messages` 与 SSE 跨轮/冷启动竞态、终态 `IDLE` 过早提交竞态、畸形 `invalid_tool_calls` 自愈、异常脱敏日志、主线窗口上下文加载与优雅退出超时。
+在进入 Phase 2 前，针对主 Agent Loop 与前后端对话链路做两轮基线加固：
+- **v1.0（F0–F7 / P01–P07，已完成）**：引入无物理外键的 `Turn` 模型（拆除全库 4 个存量物理外键）、Token 采集与展示、收口主 Loop 冷启动/终态/畸形工具调用/日志/优雅退出等竞态缺陷。
+- **v2.0（F8 / P08–P12，已完成）**：彻底收口为 Turn-First 协议与前端模型——统一 `POST /api/v1/conversations` 取消空会话、`GET /turns` 倒序分页（仅带 `user_message` + `final_message`，不含 `total_usage`）+ 紧接单次批量 `GET /messages?turn_id=...`、`GET .../turns/{turn_id}/events` 按轮 SSE 与终态零全量重载、前端合并为单一 `useTurnStore`、删除 `sessionStorage` 快照、错误内联到失败轮次卡片。
 
 ### Phase 2：Agent 待办
 

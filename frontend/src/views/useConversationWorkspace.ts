@@ -8,12 +8,11 @@ import {
 
 import { useConversationStreaming } from "@/composables";
 import {
-  type DisplayMessage,
   type StreamingAssistant,
   type ToolDisplay,
+  type TurnViewModel,
   useConversationStore,
   useConversationStreamStore,
-  useMessageStore,
   useSessionStore,
   useTurnStore,
 } from "@/stores";
@@ -21,11 +20,10 @@ import type {
   ConversationResponse,
   ConversationSummary,
   EntityId,
-  TurnUsage,
 } from "@/types";
 
 export type WorkspaceStatus = Readonly<{
-  kind: "running" | "reconnecting" | "recovery" | "failed" | "error";
+  kind: "running" | "reconnecting" | "recovery" | "error";
   message: string;
   actionLabel?: string;
 }>;
@@ -33,15 +31,15 @@ export type WorkspaceStatus = Readonly<{
 export type ConversationWorkspace = Readonly<{
   conversations: ComputedRef<readonly ConversationSummary[]>;
   current: ComputedRef<ConversationResponse | null>;
-  messages: ComputedRef<readonly DisplayMessage[]>;
-  activeRequestMessageId: ComputedRef<EntityId | null>;
+  turns: ComputedRef<readonly TurnViewModel[]>;
+  activeTurnId: ComputedRef<EntityId | null>;
   streamingMessages: ComputedRef<readonly StreamingAssistant[]>;
   tools: ComputedRef<readonly ToolDisplay[]>;
-  turnUsageByRequestId: ComputedRef<Readonly<Record<EntityId, TurnUsage>>>;
-  conversationTokenUsage: ComputedRef<TurnUsage | null>;
   loadingConversations: ComputedRef<boolean>;
-  loadingMessages: ComputedRef<boolean>;
+  loadingTurns: ComputedRef<boolean>;
+  loadingOlderTurns: ComputedRef<boolean>;
   hasMoreConversations: ComputedRef<boolean>;
+  hasMoreTurns: ComputedRef<boolean>;
   inputEnabled: ComputedRef<boolean>;
   maxMessageLength: ComputedRef<number>;
   status: ComputedRef<WorkspaceStatus | null>;
@@ -54,8 +52,10 @@ export type ConversationWorkspace = Readonly<{
   renameConversation: (conversationId: EntityId, title: string) => Promise<void>;
   removeConversation: (conversationId: EntityId) => Promise<void>;
   loadMore: () => Promise<void>;
+  loadOlderTurns: () => Promise<void>;
   sendMessage: (content: string) => Promise<void>;
   recoverStream: () => Promise<void>;
+  enterDraft: () => void;
   disconnect: () => void;
 }>;
 
@@ -65,7 +65,6 @@ export function useConversationWorkspace(
 ): ConversationWorkspace {
   const session = useSessionStore();
   const conversations = useConversationStore();
-  const messageStore = useMessageStore();
   const turns = useTurnStore();
   const stream = useConversationStreamStore();
   const streaming = useConversationStreaming();
@@ -73,22 +72,18 @@ export function useConversationWorkspace(
   const submitting = ref(false);
   let latestNavigationToken = 0;
   let navigationQueue: Promise<void> = Promise.resolve();
+  let skipNextOpenConversationId: EntityId | null = null;
 
   const currentId = computed(() => conversations.current?.id ?? null);
-  const streamingMessages = computed(
-    () => stream.stream?.streamingMessages ?? [],
+  const activeTurnId = computed<EntityId | null>(() =>
+    stream.isRunning && stream.stream !== null
+      ? stream.stream.turnId
+      : conversations.current?.active_turn_id ?? null,
   );
-  const tools = computed(() => stream.stream?.tools ?? []);
-  const turnUsageByRequestId = computed<Readonly<Record<EntityId, TurnUsage>>>(() =>
-    currentId.value === null ? {} : turns.usageByRequestMessageId(currentId.value),
+  const streamingMessages = computed(() =>
+    stream.isRunning ? stream.stream?.streamingMessages ?? [] : [],
   );
-  const conversationTokenUsage = computed<TurnUsage | null>(() =>
-    currentId.value === null ? null : turns.totalUsageForConversation(currentId.value),
-  );
-  const loadingMessages = computed(() => {
-    const id = currentId.value;
-    return id !== null && messageStore.loadingConversationIds.includes(id);
-  });
+  const tools = computed(() => (stream.isRunning ? stream.stream?.tools ?? [] : []));
   const isDraftConversation = computed(
     () => currentId.value === null && readConversationId(route) === null,
   );
@@ -109,23 +104,6 @@ export function useConversationWorkspace(
       return {
         kind: "reconnecting",
         message: stream.transportError ?? "正在重新连接实时回复。",
-      };
-    }
-    if (
-      stream.stream?.phase === "failed" ||
-      conversations.current?.agent_status === "failed"
-    ) {
-      const message =
-        conversations.current?.agent_status === "failed"
-          ? conversations.current.last_error?.message ??
-            stream.stream?.error?.message ??
-            "上一次回复未能完成，你可以重新发送消息。"
-          : stream.stream?.error?.message ??
-            conversations.current?.last_error?.message ??
-            "上一次回复未能完成，你可以重新发送消息。";
-      return {
-        kind: "failed",
-        message,
       };
     }
     if (
@@ -164,6 +142,11 @@ export function useConversationWorkspace(
   }
 
   function openConversation(conversationId: EntityId): Promise<void> {
+    if (skipNextOpenConversationId === conversationId) {
+      skipNextOpenConversationId = null;
+      return Promise.resolve();
+    }
+    skipNextOpenConversationId = null;
     const token = ++latestNavigationToken;
     actionError.value = null;
     const operation = navigationQueue.then(async () => {
@@ -172,7 +155,8 @@ export function useConversationWorkspace(
       }
       if (
         conversations.current?.id === conversationId &&
-        conversations.current.agent_status !== "running"
+        (conversations.current.agent_status !== "running" ||
+          (stream.stream?.conversationId === conversationId && stream.isRunning))
       ) {
         return;
       }
@@ -200,6 +184,7 @@ export function useConversationWorkspace(
   }
 
   async function createConversation(): Promise<void> {
+    skipNextOpenConversationId = null;
     invalidateNavigation();
     await navigationQueue;
     actionError.value = null;
@@ -229,6 +214,7 @@ export function useConversationWorkspace(
     const removedCurrent = conversations.current?.id === conversationId;
     try {
       await conversations.remove(conversationId);
+      turns.clearConversation(conversationId);
       if (!removedCurrent) {
         return;
       }
@@ -252,6 +238,15 @@ export function useConversationWorkspace(
     }
   }
 
+  async function loadOlderTurns(): Promise<void> {
+    actionError.value = null;
+    try {
+      await streaming.loadOlderTurns();
+    } catch (error: unknown) {
+      actionError.value = describeError(error, "无法加载更早对话。");
+    }
+  }
+
   async function sendMessage(content: string): Promise<void> {
     if (!inputEnabled.value) {
       actionError.value = "请等待当前回复完成后再发送消息。";
@@ -259,12 +254,13 @@ export function useConversationWorkspace(
     }
     submitting.value = true;
     actionError.value = null;
+    const wasDraft = conversations.current === null;
     try {
-      if (conversations.current === null) {
-        const conversation = await conversations.create();
-        await router.replace(conversationPath(conversation.id));
+      const submission = await streaming.send(content);
+      if (wasDraft) {
+        skipNextOpenConversationId = submission.conversation.id;
+        await router.replace(conversationPath(submission.conversation.id));
       }
-      await streaming.send(content);
     } catch (error: unknown) {
       actionError.value = describeError(
         error,
@@ -281,6 +277,7 @@ export function useConversationWorkspace(
     if (id === null) {
       return;
     }
+    skipNextOpenConversationId = null;
     await openConversation(id);
   }
 
@@ -289,20 +286,24 @@ export function useConversationWorkspace(
     streaming.disconnect();
   }
 
+  function enterDraft(): void {
+    invalidateNavigation();
+    actionError.value = null;
+    conversations.clearCurrent();
+  }
+
   return {
     conversations: computed(() => conversations.items),
     current: computed(() => conversations.current),
-    messages: streaming.messages,
-    activeRequestMessageId: computed(
-      () => stream.stream?.requestMessageId ?? null,
-    ),
+    turns: streaming.turns,
+    activeTurnId,
     streamingMessages,
     tools,
-    turnUsageByRequestId,
-    conversationTokenUsage,
     loadingConversations: computed(() => conversations.loading),
-    loadingMessages,
+    loadingTurns: streaming.loadingTurns,
+    loadingOlderTurns: streaming.loadingOlderTurns,
     hasMoreConversations: computed(() => conversations.nextCursor !== null),
+    hasMoreTurns: streaming.hasMoreTurns,
     inputEnabled,
     maxMessageLength,
     status,
@@ -315,8 +316,10 @@ export function useConversationWorkspace(
     renameConversation,
     removeConversation,
     loadMore,
+    loadOlderTurns,
     sendMessage,
     recoverStream,
+    enterDraft,
     disconnect: invalidateNavigation,
   };
 }

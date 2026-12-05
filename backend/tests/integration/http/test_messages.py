@@ -1,4 +1,4 @@
-"""Message submission transaction, idempotency, quota, and repair integration."""
+"""Unified POST /api/v1/conversations submission, idempotency, conflict, quota, and repair integration."""
 
 from __future__ import annotations
 
@@ -20,14 +20,13 @@ from backend.app.db import (
     ConversationRepository,
     CreateAssistantMessage,
     CreateConversation,
-    CreateUserMessage,
     MessageRepository,
     TurnRepository,
     session_scope,
 )
 from backend.app.services.message_submission import (
-    MessageSubmissionResult,
     MessageSubmissionService,
+    TurnSubmissionResult,
 )
 from fastapi import FastAPI
 from httpx import AsyncClient
@@ -95,54 +94,200 @@ class CommitObservingLauncher(BaseAgentLoopLauncher):
             self._observed.set()
 
 
-async def _create_conversation(client: AsyncClient) -> int:
-    response = await client.post("/api/v1/conversations", json={})
-    assert response.status_code == 201
-    return int(response.json()["id"])
+async def _complete_turn_and_mark_idle(
+    session_factory: AsyncSessionFactory,
+    *,
+    user_id: int = 1,
+    conversation_id: int,
+    turn_id: int,
+    request_message_id: int,
+    reply_text: str = "reply",
+) -> int:
+    async with session_scope(session_factory) as session:
+        messages = MessageRepository(session)
+        turns = TurnRepository(session)
+        conversations = ConversationRepository(session)
+        seq = await messages.next_sequence_no_while_conversation_locked(
+            user_id,
+            conversation_id,
+        )
+        assistant = await messages.create_assistant(
+            user_id,
+            conversation_id,
+            CreateAssistantMessage(
+                sequence_no=seq,
+                request_message_id=request_message_id,
+                turn_id=turn_id,
+                content=reply_text,
+            ),
+        )
+        await turns.mark_completed(
+            user_id,
+            conversation_id,
+            turn_id,
+            final_message_id=assistant.id,
+            first_token_at=None,
+        )
+        await conversations.mark_idle(user_id, conversation_id)
+        return assistant.id
 
 
-async def test_submit_message_commits_then_launches_and_replays_idempotently(
+async def test_submit_new_conversation_commits_launches_and_replays_idempotently(
     http_client: AsyncClient,
     launch_requests: list[AgentLoopLaunchRequest],
     http_session_factory: AsyncSessionFactory,
 ) -> None:
-    conversation_id = await _create_conversation(http_client)
     client_message_id = str(uuid4())
     body = {
         "content": "  First user message  ",
         "client_message_id": client_message_id,
     }
 
-    accepted = await http_client.post(
-        f"/api/v1/conversations/{conversation_id}/messages",
-        json=body,
-    )
-    replay = await http_client.post(
-        f"/api/v1/conversations/{conversation_id}/messages",
-        json=body,
-    )
+    accepted = await http_client.post("/api/v1/conversations", json=body)
+    replay = await http_client.post("/api/v1/conversations", json=body)
 
     assert accepted.status_code == replay.status_code == 202
-    assert accepted.json()["user_message"]["id"] == replay.json()["user_message"]["id"]
-    assert accepted.json()["user_message"]["turn_id"] is None
-    assert accepted.json()["turn"]["id"] == replay.json()["turn"]["id"]
-    assert accepted.json()["conversation"]["agent_status"] == "running"
-    assert accepted.json()["conversation"]["title"] == "First user message"
+    a_body = accepted.json()
+    r_body = replay.json()
+    assert a_body["conversation"]["id"] == r_body["conversation"]["id"]
+    assert a_body["conversation"]["agent_status"] == "running"
+    assert a_body["conversation"]["title"] == "First user message"
+    assert a_body["conversation"]["active_turn_id"] == a_body["turn"]["id"]
+    assert a_body["turn"]["id"] == r_body["turn"]["id"]
+    assert a_body["turn"]["turn_no"] == "1"
+    assert a_body["turn"]["parent_turn_id"] is None
+    assert a_body["turn"]["user_message"]["id"] == a_body["turn"]["request_message_id"]
+    assert a_body["turn"]["user_message"]["content"] == "  First user message  "
+    assert a_body["turn"]["final_message"] is None
+    assert (
+        a_body["turn"]["events_url"]
+        == f"/api/v1/conversations/{a_body['conversation']['id']}/turns/{a_body['turn']['id']}/events"
+    )
     assert len(launch_requests) == 1
     context = launch_requests[0].context
     assert context.user_id == 1
-    assert context.conversation_id == conversation_id
-    assert str(context.request_message_id) == accepted.json()["user_message"]["id"]
-    assert str(context.turn_id) == accepted.json()["turn"]["id"]
+    assert str(context.conversation_id) == a_body["conversation"]["id"]
+    assert str(context.request_message_id) == a_body["turn"]["request_message_id"]
+    assert str(context.turn_id) == a_body["turn"]["id"]
 
     async with http_session_factory() as session:
-        stored = await MessageRepository(session).find_user_by_client_message_id(
+        stored = await MessageRepository(session).find_by_user_client_message_id(
             1,
-            conversation_id,
             UUID(client_message_id),
         )
     assert stored is not None
     assert stored.id == context.request_message_id
+    assert stored.turn_id is None
+
+
+async def test_submit_legacy_post_messages_route_is_removed(
+    http_client: AsyncClient,
+) -> None:
+    created = await http_client.post(
+        "/api/v1/conversations",
+        json={"content": "hello", "client_message_id": str(uuid4())},
+    )
+    assert created.status_code == 202
+    conv_id = created.json()["conversation"]["id"]
+
+    legacy_post = await http_client.post(
+        f"/api/v1/conversations/{conv_id}/messages",
+        json={"content": "legacy", "client_message_id": str(uuid4())},
+    )
+    legacy_events = await http_client.get(f"/api/v1/conversations/{conv_id}/events")
+
+    assert legacy_post.status_code == 405
+    assert legacy_post.json()["error"]["code"] == "method_not_allowed"
+    assert legacy_events.status_code == 404
+    assert legacy_events.json()["error"]["code"] == "route_not_found"
+
+
+async def test_client_message_id_conflicts_across_conversations_and_deleted_conversations(
+    http_client: AsyncClient,
+    http_session_factory: AsyncSessionFactory,
+    launch_requests: list[AgentLoopLaunchRequest],
+) -> None:
+    cid_turn_1 = str(uuid4())
+    first = await http_client.post(
+        "/api/v1/conversations",
+        json={"content": "conv 1 turn 1", "client_message_id": cid_turn_1},
+    )
+    assert first.status_code == 202
+    conv1_id = int(first.json()["conversation"]["id"])
+    t1_id = int(first.json()["turn"]["id"])
+    u1_id = int(first.json()["turn"]["request_message_id"])
+
+    await _complete_turn_and_mark_idle(
+        http_session_factory,
+        conversation_id=conv1_id,
+        turn_id=t1_id,
+        request_message_id=u1_id,
+    )
+
+    cid_turn_2 = str(uuid4())
+    second_turn = await http_client.post(
+        "/api/v1/conversations",
+        json={
+            "conversation_id": str(conv1_id),
+            "content": "conv 1 turn 2",
+            "client_message_id": cid_turn_2,
+        },
+    )
+    assert second_turn.status_code == 202
+    t2_id = int(second_turn.json()["turn"]["id"])
+    u2_id = int(second_turn.json()["turn"]["request_message_id"])
+    assert second_turn.json()["turn"]["turn_no"] == "2"
+    assert second_turn.json()["turn"]["parent_turn_id"] == str(t1_id)
+
+    # Reusing a follow-up client_message_id (sequence_no != 1) with conversation_id=None -> 409 conflict
+    conflict_seq = await http_client.post(
+        "/api/v1/conversations",
+        json={"content": "reuse turn 2 id as new conv", "client_message_id": cid_turn_2},
+    )
+    assert conflict_seq.status_code == 409
+    assert conflict_seq.json()["error"]["code"] == "client_message_id_conflict"
+
+    # Reusing conv1's client_message_id on conv2 -> 409 conflict
+    conv2 = await http_client.post(
+        "/api/v1/conversations",
+        json={"content": "conv 2", "client_message_id": str(uuid4())},
+    )
+    assert conv2.status_code == 202
+    conv2_id = int(conv2.json()["conversation"]["id"])
+    await _complete_turn_and_mark_idle(
+        http_session_factory,
+        conversation_id=conv2_id,
+        turn_id=int(conv2.json()["turn"]["id"]),
+        request_message_id=int(conv2.json()["turn"]["request_message_id"]),
+    )
+    cross_conv_conflict = await http_client.post(
+        "/api/v1/conversations",
+        json={
+            "conversation_id": str(conv2_id),
+            "content": "cross conv reuse",
+            "client_message_id": cid_turn_1,
+        },
+    )
+    assert cross_conv_conflict.status_code == 409
+    assert cross_conv_conflict.json()["error"]["code"] == "client_message_id_conflict"
+
+    # Complete turn 2, delete conv1, then reuse cid_turn_1 with conversation_id=None -> 409 conflict
+    await _complete_turn_and_mark_idle(
+        http_session_factory,
+        conversation_id=conv1_id,
+        turn_id=t2_id,
+        request_message_id=u2_id,
+    )
+    deleted = await http_client.delete(f"/api/v1/conversations/{conv1_id}")
+    assert deleted.status_code == 204
+
+    deleted_reuse = await http_client.post(
+        "/api/v1/conversations",
+        json={"content": "reuse deleted conv id", "client_message_id": cid_turn_1},
+    )
+    assert deleted_reuse.status_code == 409
+    assert deleted_reuse.json()["error"]["code"] == "client_message_id_conflict"
+    assert len(launch_requests) == 3
 
 
 async def test_launcher_observes_committed_message_and_running_state(
@@ -150,11 +295,6 @@ async def test_launcher_observes_committed_message_and_running_state(
     registered_user: None,
 ) -> None:
     del registered_user
-    async with session_scope(http_session_factory) as session:
-        conversation = await ConversationRepository(session).create_for_user(
-            1,
-            CreateConversation(title="commit ordering"),
-        )
     launcher = CommitObservingLauncher(http_session_factory)
     service = MessageSubmissionService(
         http_session_factory,
@@ -167,7 +307,7 @@ async def test_launcher_observes_committed_message_and_running_state(
 
     await service.submit(
         user_id=1,
-        conversation_id=conversation.id,
+        conversation_id=None,
         content="observe committed state",
         client_message_id=uuid4(),
     )
@@ -175,68 +315,40 @@ async def test_launcher_observes_committed_message_and_running_state(
     assert await launcher.wait() == (True, True, True)
 
 
-async def test_message_history_paginates_by_sequence(
-    http_client: AsyncClient,
-    http_session_factory: AsyncSessionFactory,
-) -> None:
-    conversation_id = await _create_conversation(http_client)
-    async with session_scope(http_session_factory) as session:
-        conversations = ConversationRepository(session)
-        messages = MessageRepository(session)
-        await conversations.lock_normal_for_user(1, conversation_id)
-        for sequence_no in range(1, 4):
-            await messages.create_user(
-                1,
-                conversation_id,
-                CreateUserMessage(
-                    sequence_no=sequence_no,
-                    content=f"message-{sequence_no}",
-                    client_message_id=uuid4(),
-                ),
-            )
-
-    first = await http_client.get(
-        f"/api/v1/conversations/{conversation_id}/messages?limit=2"
-    )
-    second = await http_client.get(
-        f"/api/v1/conversations/{conversation_id}/messages",
-        params={"cursor": first.json()["next_cursor"], "limit": 2},
-    )
-
-    assert [item["sequence_no"] for item in first.json()["items"]] == ["1", "2"]
-    assert [item["sequence_no"] for item in second.json()["items"]] == ["3"]
-    assert second.json()["next_cursor"] is None
-
-
 async def test_busy_quota_and_validation_errors_are_stable(
     http_client: AsyncClient,
 ) -> None:
-    conversation_ids = [await _create_conversation(http_client) for _ in range(5)]
-    for conversation_id in conversation_ids[:4]:
+    conversation_ids: list[str] = []
+    for index in range(4):
         response = await http_client.post(
-            f"/api/v1/conversations/{conversation_id}/messages",
-            json={"content": "run", "client_message_id": str(uuid4())},
+            "/api/v1/conversations",
+            json={"content": f"run-{index}", "client_message_id": str(uuid4())},
         )
         assert response.status_code == 202
+        conversation_ids.append(response.json()["conversation"]["id"])
 
     busy = await http_client.post(
-        f"/api/v1/conversations/{conversation_ids[0]}/messages",
-        json={"content": "again", "client_message_id": str(uuid4())},
+        "/api/v1/conversations",
+        json={
+            "conversation_id": conversation_ids[0],
+            "content": "again",
+            "client_message_id": str(uuid4()),
+        },
     )
     quota = await http_client.post(
-        f"/api/v1/conversations/{conversation_ids[4]}/messages",
+        "/api/v1/conversations",
         json={"content": "quota", "client_message_id": str(uuid4())},
     )
     blank = await http_client.post(
-        f"/api/v1/conversations/{conversation_ids[4]}/messages",
+        "/api/v1/conversations",
         json={"content": " ", "client_message_id": str(uuid4())},
     )
     invalid_uuid = await http_client.post(
-        f"/api/v1/conversations/{conversation_ids[4]}/messages",
+        "/api/v1/conversations",
         json={"content": "valid", "client_message_id": "not-a-uuid"},
     )
     too_long = await http_client.post(
-        f"/api/v1/conversations/{conversation_ids[4]}/messages",
+        "/api/v1/conversations",
         json={"content": "x" * 32769, "client_message_id": str(uuid4())},
     )
 
@@ -251,17 +363,38 @@ async def test_busy_quota_and_validation_errors_are_stable(
 async def test_concurrent_submission_starts_at_most_one_loop(
     http_client: AsyncClient,
     launch_requests: list[AgentLoopLaunchRequest],
+    http_session_factory: AsyncSessionFactory,
 ) -> None:
-    conversation_id = await _create_conversation(http_client)
+    created = await http_client.post(
+        "/api/v1/conversations",
+        json={"content": "seed", "client_message_id": str(uuid4())},
+    )
+    assert created.status_code == 202
+    conv_id = int(created.json()["conversation"]["id"])
+    await _complete_turn_and_mark_idle(
+        http_session_factory,
+        conversation_id=conv_id,
+        turn_id=int(created.json()["turn"]["id"]),
+        request_message_id=int(created.json()["turn"]["request_message_id"]),
+    )
+    launch_requests.clear()
 
     first, second = await asyncio.gather(
         http_client.post(
-            f"/api/v1/conversations/{conversation_id}/messages",
-            json={"content": "first", "client_message_id": str(uuid4())},
+            "/api/v1/conversations",
+            json={
+                "conversation_id": str(conv_id),
+                "content": "first",
+                "client_message_id": str(uuid4()),
+            },
         ),
         http_client.post(
-            f"/api/v1/conversations/{conversation_id}/messages",
-            json={"content": "second", "client_message_id": str(uuid4())},
+            "/api/v1/conversations",
+            json={
+                "conversation_id": str(conv_id),
+                "content": "second",
+                "client_message_id": str(uuid4()),
+            },
         ),
     )
 
@@ -269,27 +402,21 @@ async def test_concurrent_submission_starts_at_most_one_loop(
     assert len(launch_requests) == 1
 
 
-async def test_concurrent_idempotent_submission_returns_one_message(
+async def test_concurrent_idempotent_new_conversation_submission_returns_one_turn(
     http_client: AsyncClient,
     launch_requests: list[AgentLoopLaunchRequest],
 ) -> None:
-    conversation_id = await _create_conversation(http_client)
     client_message_id = str(uuid4())
     body = {"content": "same", "client_message_id": client_message_id}
 
     first, second = await asyncio.gather(
-        http_client.post(
-            f"/api/v1/conversations/{conversation_id}/messages",
-            json=body,
-        ),
-        http_client.post(
-            f"/api/v1/conversations/{conversation_id}/messages",
-            json=body,
-        ),
+        http_client.post("/api/v1/conversations", json=body),
+        http_client.post("/api/v1/conversations", json=body),
     )
 
     assert first.status_code == second.status_code == 202
-    assert first.json()["user_message"]["id"] == second.json()["user_message"]["id"]
+    assert first.json()["conversation"]["id"] == second.json()["conversation"]["id"]
+    assert first.json()["turn"]["id"] == second.json()["turn"]["id"]
     assert len(launch_requests) == 1
 
 
@@ -300,16 +427,6 @@ async def test_concurrent_cross_conversation_submissions_respect_user_quota(
     registered_user: None,
 ) -> None:
     del registered_user
-    async with session_scope(http_session_factory) as session:
-        conversations = ConversationRepository(session)
-        first = await conversations.create_for_user(
-            1,
-            CreateConversation(title="first"),
-        )
-        second = await conversations.create_for_user(
-            1,
-            CreateConversation(title="second"),
-        )
     service = MessageSubmissionService(
         http_session_factory,
         recording_launcher,
@@ -320,23 +437,21 @@ async def test_concurrent_cross_conversation_submissions_respect_user_quota(
     )
     barrier = asyncio.Barrier(2)
 
-    async def submit(
-        conversation_id: int,
-    ) -> MessageSubmissionResult | AppError:
+    async def submit(label: str) -> TurnSubmissionResult | AppError:
         await barrier.wait()
         try:
             return await service.submit(
                 user_id=1,
-                conversation_id=conversation_id,
-                content=f"submit {conversation_id}",
+                conversation_id=None,
+                content=f"submit {label}",
                 client_message_id=uuid4(),
             )
         except AppError as exc:
             return exc
 
-    outcomes = await asyncio.gather(submit(first.id), submit(second.id))
+    outcomes = await asyncio.gather(submit("first"), submit("second"))
     accepted = [
-        outcome for outcome in outcomes if isinstance(outcome, MessageSubmissionResult)
+        outcome for outcome in outcomes if isinstance(outcome, TurnSubmissionResult)
     ]
     rejected = [outcome for outcome in outcomes if isinstance(outcome, AppError)]
 
@@ -346,37 +461,38 @@ async def test_concurrent_cross_conversation_submissions_respect_user_quota(
     assert len(launch_requests) == 1
 
 
-async def test_launcher_failure_preserves_message_and_marks_failed(
+async def test_launcher_failure_on_new_conversation_repairs_both_conversation_and_turn(
     http_client: AsyncClient,
     http_app: FastAPI,
     http_session_factory: AsyncSessionFactory,
 ) -> None:
-    conversation_id = await _create_conversation(http_client)
     http_app.state.agent_loop_launcher = FailingLauncher()
 
     response = await http_client.post(
-        f"/api/v1/conversations/{conversation_id}/messages",
+        "/api/v1/conversations",
         json={"content": "persist me", "client_message_id": str(uuid4())},
     )
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "agent_launcher_unavailable"
     async with http_session_factory() as session:
-        conversation = await ConversationRepository(session).get_normal_for_user(
+        conversations = await ConversationRepository(session).list_normal_for_user(
             1,
-            conversation_id,
+            cursor=None,
+            limit=10,
         )
+        assert len(conversations) == 1
+        conversation = conversations[0]
         messages = await MessageRepository(session).list_normal_for_conversation(
             1,
-            conversation_id,
+            conversation.id,
             sequence_cursor=None,
             limit=10,
         )
         turns = await TurnRepository(session).list_active_for_conversation(
             1,
-            conversation_id,
+            conversation.id,
         )
-    assert conversation is not None
     assert conversation.agent_status is AgentStatus.FAILED
     assert conversation.last_error_code == "agent_launcher_unavailable"
     assert len(messages) == 1
@@ -461,80 +577,39 @@ async def test_old_launch_failure_claim_cannot_fail_a_newer_loop(
     assert stored_turn.turn_status is TurnStatus.RUNNING
 
 
-async def test_submit_message_creates_chained_turns_and_idempotent_replay_returns_same_turn(
+async def test_idempotent_replay_after_completion_includes_final_message_and_idle_status(
     http_client: AsyncClient,
     launch_requests: list[AgentLoopLaunchRequest],
     http_session_factory: AsyncSessionFactory,
 ) -> None:
-    conversation_id = await _create_conversation(http_client)
     client_id_1 = str(uuid4())
-    client_id_2 = str(uuid4())
-
     first = await http_client.post(
-        f"/api/v1/conversations/{conversation_id}/messages",
+        "/api/v1/conversations",
         json={"content": "first", "client_message_id": client_id_1},
     )
     assert first.status_code == 202
-    first_body = first.json()
-    t1 = first_body["turn"]
-    assert t1["turn_no"] == "1"
-    assert t1["parent_turn_id"] is None
-    assert t1["request_message_id"] == first_body["user_message"]["id"]
-    assert t1["attempt_no"] == 1
-    assert t1["is_active"] is True
-    assert t1["turn_status"] == "running"
-    assert t1["final_message_id"] is None
-    assert t1["provider"] == "openai_chat_completions"
-    assert t1["model"] == "test-model"
-    assert t1["model_calls"] == 0
-    assert t1["tool_calls"] == 0
-    assert t1["usage"] is None
-    assert t1["error"] is None
-    assert first_body["user_message"]["turn_id"] is None
+    conv_id = int(first.json()["conversation"]["id"])
+    t1_id = int(first.json()["turn"]["id"])
+    u1_id = int(first.json()["turn"]["request_message_id"])
+
+    final_id = await _complete_turn_and_mark_idle(
+        http_session_factory,
+        conversation_id=conv_id,
+        turn_id=t1_id,
+        request_message_id=u1_id,
+        reply_text="first reply",
+    )
 
     replay = await http_client.post(
-        f"/api/v1/conversations/{conversation_id}/messages",
+        "/api/v1/conversations",
         json={"content": "first", "client_message_id": client_id_1},
     )
     assert replay.status_code == 202
-    assert replay.json()["turn"]["id"] == t1["id"]
+    replay_body = replay.json()
+    assert replay_body["conversation"]["agent_status"] == "idle"
+    assert replay_body["conversation"]["active_turn_id"] is None
+    assert replay_body["turn"]["id"] == str(t1_id)
+    assert replay_body["turn"]["turn_status"] == "completed"
+    assert replay_body["turn"]["final_message"]["id"] == str(final_id)
+    assert replay_body["turn"]["final_message"]["content"] == "first reply"
     assert len(launch_requests) == 1
-
-    async with session_scope(http_session_factory) as session:
-        assistant = await MessageRepository(session).create_assistant(
-            1,
-            conversation_id,
-            CreateAssistantMessage(
-                sequence_no=2,
-                request_message_id=int(first_body["user_message"]["id"]),
-                turn_id=int(t1["id"]),
-                content="first reply",
-            ),
-        )
-        await TurnRepository(session).mark_completed(
-            1,
-            conversation_id,
-            int(t1["id"]),
-            final_message_id=assistant.id,
-            first_token_at=None,
-        )
-        await ConversationRepository(session).mark_idle(1, conversation_id)
-
-    second = await http_client.post(
-        f"/api/v1/conversations/{conversation_id}/messages",
-        json={"content": "second", "client_message_id": client_id_2},
-    )
-    assert second.status_code == 202
-    t2 = second.json()["turn"]
-    assert t2["turn_no"] == "2"
-    assert t2["parent_turn_id"] == t1["id"]
-    assert t2["request_message_id"] == second.json()["user_message"]["id"]
-    assert t2["attempt_no"] == 1
-    assert t2["is_active"] is True
-    assert len(launch_requests) == 2
-    assert str(launch_requests[1].context.turn_id) == t2["id"]
-
-    history = await http_client.get(f"/api/v1/conversations/{conversation_id}/messages")
-    assert history.status_code == 200
-    items = history.json()["items"]
-    assert [item["turn_id"] for item in items] == [None, t1["id"], None]

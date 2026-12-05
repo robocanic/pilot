@@ -1,10 +1,17 @@
 import type {
-  DisplayMessage,
   StreamingAssistant,
   ToolDisplay,
   ToolDisplayStatus,
+  TurnViewModel,
 } from "@/stores";
-import type { EntityId, PublicToolCall, TurnUsage } from "@/types";
+import type {
+  ConversationError,
+  EntityId,
+  PublicToolCall,
+  TurnStatus,
+  TurnStepMessageResponse,
+  TurnUsage,
+} from "@/types";
 
 export type MessageListUserEntry = Readonly<{
   kind: "user";
@@ -39,9 +46,12 @@ export type MessageListAgentLoopItem =
 export type MessageListAgentLoopEntry = Readonly<{
   kind: "agent-loop";
   key: string;
-  requestMessageId: string;
+  turnId: EntityId;
+  requestMessageId: EntityId;
   items: readonly MessageListAgentLoopItem[];
   streaming: boolean;
+  turnStatus: TurnStatus;
+  error: ConversationError | null;
   usage: TurnUsage | null;
 }>;
 
@@ -54,176 +64,155 @@ export type PersistedToolError = Readonly<{
   message: string;
 }>;
 
-export function buildMessageListEntries(
-  messages: readonly DisplayMessage[],
+export function buildTurnListEntries(
+  turns: readonly TurnViewModel[],
+  activeTurnId: EntityId | null,
   streamingMessages: readonly StreamingAssistant[],
   liveTools: readonly ToolDisplay[],
-  activeRequestMessageId: EntityId | null = null,
-  turnUsageByRequestId: Readonly<Record<EntityId, TurnUsage>> = {},
 ): readonly MessageListEntry[] {
-  const persistedResults = new Map<string, DisplayMessage>();
-  for (const message of messages) {
-    if (message.role === "tool" && message.tool_call_id !== null) {
-      persistedResults.set(message.tool_call_id, message);
-    }
-  }
-  const liveById = new Map(liveTools.map((tool) => [tool.toolCallId, tool]));
-  const displayedToolIds = new Set<string>();
   const entries: MessageListEntry[] = [];
-  const loopsByRequestId = new Map<string, MutableAgentLoopEntry>();
 
-  function loopFor(requestMessageId: string): MutableAgentLoopEntry {
-    const existing = loopsByRequestId.get(requestMessageId);
-    if (existing !== undefined) {
-      return existing;
+  for (const turn of turns) {
+    entries.push({
+      kind: "user",
+      key: `message:${turn.user_message.id}`,
+      messageId: turn.user_message.id,
+      content: turn.user_message.content,
+    });
+
+    const isActiveTurn = activeTurnId !== null && turn.id === activeTurnId;
+    const turnStreamingMessages = isActiveTurn ? streamingMessages : [];
+    const turnLiveTools = isActiveTurn ? liveTools : [];
+    const stepMessages: readonly TurnStepMessageResponse[] =
+      turn.messages.length > 0
+        ? turn.messages
+        : turn.final_message !== null
+          ? [turn.final_message]
+          : [];
+
+    const persistedResults = new Map<string, TurnStepMessageResponse>();
+    for (const message of stepMessages) {
+      if (message.role === "tool" && message.tool_call_id !== null) {
+        persistedResults.set(message.tool_call_id, message);
+      }
     }
-    const loop: MutableAgentLoopEntry = {
-      kind: "agent-loop",
-      key: `loop:${requestMessageId}`,
-      requestMessageId,
-      items: [],
-      streaming: false,
-      usage: turnUsageByRequestId[requestMessageId] ?? null,
-    };
-    loopsByRequestId.set(requestMessageId, loop);
-    entries.push(loop);
-    return loop;
-  }
+    const liveById = new Map(turnLiveTools.map((tool) => [tool.toolCallId, tool]));
+    const displayedToolIds = new Set<string>();
+    const items: MessageListAgentLoopItem[] = [];
+    let streaming = turn.turn_status === "running";
 
-  for (const message of messages) {
-    if (message.role === "user") {
-      entries.push({
-        kind: "user",
-        key: `message:${message.id}`,
-        messageId: message.id,
-        content: message.content,
-      });
-      continue;
-    }
+    for (const message of stepMessages) {
+      if (message.role === "tool") {
+        const toolCallId = message.tool_call_id;
+        if (toolCallId !== null && !displayedToolIds.has(toolCallId)) {
+          items.push(
+            createToolEntry(
+              toolCallId,
+              null,
+              persistedResults.get(toolCallId) ?? message,
+              liveById.get(toolCallId),
+            ),
+          );
+          displayedToolIds.add(toolCallId);
+        }
+        continue;
+      }
 
-    const loop = loopFor(message.request_message_id ?? message.id);
-    if (message.role === "tool") {
-      const toolCallId = message.tool_call_id;
-      if (toolCallId !== null && !displayedToolIds.has(toolCallId)) {
-        loop.items.push(
+      if (message.content !== null) {
+        items.push({
+          kind: "assistant",
+          key: `message:${message.id}`,
+          messageId: message.id,
+          content: message.content,
+          streaming: false,
+        });
+      }
+      for (const toolCall of message.tool_calls ?? []) {
+        if (displayedToolIds.has(toolCall.id)) {
+          continue;
+        }
+        items.push(
           createToolEntry(
-            toolCallId,
-            null,
-            persistedResults.get(toolCallId) ?? message,
-            liveById.get(toolCallId),
+            toolCall.id,
+            toolCall,
+            persistedResults.get(toolCall.id),
+            liveById.get(toolCall.id),
           ),
         );
-        displayedToolIds.add(toolCallId);
-      }
-      continue;
-    }
-
-    if (message.content !== null) {
-      loop.items.push({
-        kind: "assistant",
-        key: `message:${message.id}`,
-        messageId: message.id,
-        content: message.content,
-        streaming: false,
-      });
-    }
-    for (const toolCall of message.tool_calls ?? []) {
-      if (displayedToolIds.has(toolCall.id)) {
-        continue;
-      }
-      loop.items.push(
-        createToolEntry(
-          toolCall.id,
-          toolCall,
-          persistedResults.get(toolCall.id),
-          liveById.get(toolCall.id),
-        ),
-      );
-      displayedToolIds.add(toolCall.id);
-    }
-  }
-
-  const fallbackRequestMessageId =
-    activeRequestMessageId ??
-    [...messages].reverse().find((message) => message.role === "user")?.id ??
-    null;
-  let liveLoop =
-    streamingMessages.length > 0
-      ? loopFor(fallbackRequestMessageId ?? "active")
-      : null;
-
-  for (const message of streamingMessages) {
-    if (liveLoop === null) {
-      continue;
-    }
-    liveLoop.streaming = true;
-    liveLoop.items.push({
-      kind: "assistant",
-      key: `completion:${message.completionId}`,
-      messageId: message.completionId,
-      content: message.content,
-      streaming: true,
-    });
-    for (const toolCall of message.toolCalls) {
-      if (toolCall.id !== null && displayedToolIds.has(toolCall.id)) {
-        continue;
-      }
-      const toolCallId =
-        toolCall.id ?? `pending:${message.completionId}:${toolCall.index}`;
-      liveLoop.items.push(
-        createToolEntry(
-          toolCallId,
-          {
-            id: toolCallId,
-            type: "function",
-            function: {
-              name: toolCall.name,
-              arguments: toolCall.arguments,
-            },
-          },
-          toolCall.id === null ? undefined : persistedResults.get(toolCall.id),
-          toolCall.id === null ? undefined : liveById.get(toolCall.id),
-        ),
-      );
-      if (toolCall.id !== null) {
         displayedToolIds.add(toolCall.id);
       }
     }
-  }
 
-  for (const liveTool of liveTools) {
-    if (displayedToolIds.has(liveTool.toolCallId)) {
-      continue;
+    for (const message of turnStreamingMessages) {
+      streaming = true;
+      items.push({
+        kind: "assistant",
+        key: `completion:${message.completionId}`,
+        messageId: message.completionId,
+        content: message.content,
+        streaming: true,
+      });
+      for (const toolCall of message.toolCalls) {
+        if (toolCall.id !== null && displayedToolIds.has(toolCall.id)) {
+          continue;
+        }
+        const toolCallId =
+          toolCall.id ?? `pending:${message.completionId}:${toolCall.index}`;
+        items.push(
+          createToolEntry(
+            toolCallId,
+            {
+              id: toolCallId,
+              type: "function",
+              function: {
+                name: toolCall.name,
+                arguments: toolCall.arguments,
+              },
+            },
+            toolCall.id === null ? undefined : persistedResults.get(toolCall.id),
+            toolCall.id === null ? undefined : liveById.get(toolCall.id),
+          ),
+        );
+        if (toolCall.id !== null) {
+          displayedToolIds.add(toolCall.id);
+        }
+      }
     }
-    if (liveLoop === null) {
-      liveLoop = loopFor(fallbackRequestMessageId ?? "active");
+
+    for (const liveTool of turnLiveTools) {
+      if (displayedToolIds.has(liveTool.toolCallId)) {
+        continue;
+      }
+      streaming =
+        streaming ||
+        liveTool.status === "pending" ||
+        liveTool.status === "started";
+      items.push(
+        createToolEntry(
+          liveTool.toolCallId,
+          null,
+          persistedResults.get(liveTool.toolCallId),
+          liveTool,
+        ),
+      );
+      displayedToolIds.add(liveTool.toolCallId);
     }
-    liveLoop.streaming =
-      liveLoop.streaming ||
-      liveTool.status === "pending" ||
-      liveTool.status === "started";
-    liveLoop.items.push(
-      createToolEntry(
-        liveTool.toolCallId,
-        null,
-        persistedResults.get(liveTool.toolCallId),
-        liveTool,
-      ),
-    );
-    displayedToolIds.add(liveTool.toolCallId);
+
+    entries.push({
+      kind: "agent-loop",
+      key: `turn:${turn.id}`,
+      turnId: turn.id,
+      requestMessageId: turn.request_message_id,
+      items,
+      streaming,
+      turnStatus: turn.turn_status,
+      error: turn.error,
+      usage: turn.usage,
+    });
   }
 
   return entries;
 }
-
-type MutableAgentLoopEntry = {
-  kind: "agent-loop";
-  key: string;
-  requestMessageId: string;
-  items: MessageListAgentLoopItem[];
-  streaming: boolean;
-  usage: TurnUsage | null;
-};
 
 export function parsePersistedToolError(
   content: string | null,
@@ -261,7 +250,7 @@ export function parsePersistedToolError(
 function createToolEntry(
   toolCallId: string,
   toolCall: PublicToolCall | null,
-  persistedResult: DisplayMessage | undefined,
+  persistedResult: TurnStepMessageResponse | undefined,
   liveTool: ToolDisplay | undefined,
 ): MessageListToolEntry {
   const persistedError = parsePersistedToolError(

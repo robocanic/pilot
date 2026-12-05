@@ -112,9 +112,8 @@ class Message(AuditMixin, Base):
             "sequence_no",
         ),
         Index(
-            "uq_messages_user_conversation_client_message",
+            "uq_messages_user_client_message",
             "user_id",
-            "conversation_id",
             "client_message_id",
             unique=True,
             postgresql_where=text("client_message_id IS NOT NULL"),

@@ -70,7 +70,7 @@ class LoopRecoveryService:
     ) -> int:
         repaired = 0
         for turn in running_turns:
-            await self._persistence.fail_and_repair(
+            summary = await self._persistence.fail_and_repair(
                 AgentExecutionContext(
                     user_id=turn.user_id,
                     conversation_id=turn.conversation_id,
@@ -80,7 +80,8 @@ class LoopRecoveryService:
                 _RECOVERY_ERROR_CODE,
                 _RECOVERY_ERROR_MESSAGE,
             )
-            repaired += 1
+            if summary is not None:
+                repaired += 1
         return repaired
 
     async def _repair_orphan_conversations(

@@ -1,7 +1,7 @@
-# Pilot Phase 1 维护修复规范：引入 Turn 模型与主 Agent Loop 竞态/异常边界修复
+# Pilot Phase 1 维护修复规范：Turn 模型、主 Agent Loop 竞态修复与 Turn-First 协议重构
 
-> 状态：Implemented（2026-12-05，全部 P01–P07 与 7 项全仓门禁通过）  
-> 规范版本：1.0  
+> 状态：Implemented（2026-12-05，v1.0 F0–F7 / P01–P07 与 v2.0 F8 / P08–P12 及全仓 7 项门禁全部通过）  
+> 规范版本：2.0  
 > 适用阶段：Phase 1 维护修复（`fix-phase1`）  
 > 前置基线：Phase 1（P01–P15）、Phase 1.1（P01–P08）、Phase 1.2（P01）  
 > 仓库路线图：`docs/plans/overview.md`
@@ -100,6 +100,8 @@ Function Tool Call 1 ── 1 Tool Message
 - **软删一致性**：`ConversationRepository.soft_delete_with_messages` 同步将对应 `turns` 置为 `status = 'deleted'`。
 
 ### 2.3 运行时、协议与前端实时 Token 展示
+
+> **v2.0 修订提示**：本节记录 v1.0（P01–P07）阶段保持向后兼容的过渡性契约；由于项目尚未上线，v2.0 的 **第 8 节（F8：Turn-First 对话协议与前端重构）** 将对 HTTP 路由、轮次分页、SSE 路由、会话级总 Token 展示与前端 Store 做进一步彻底收口，二者冲突处以 **第 8 节（F8）** 为准。
 - `AgentExecutionContext` 扩展为 `(user_id, conversation_id, request_message_id, turn_id)`。
 - `ConversationStreamState` 增加 `turn_id: int | None`（指向当前最新生效 Turn）。
 - `POST /api/v1/conversations/{id}/messages` 在同一事务中完成：`user` message 落库 → 创建 `Turn(turn_status=running, parent_turn_id=上一条生效 Turn id, attempt_no=1, is_active=TRUE)` → 同步 `Conversation(agent_status=running)`；响应与 SSE `AgentEventEnvelope` 增量附带 `turn_id`（向后兼容扩展，并同步冻结至 `docs/contracts/phase1/`）。
@@ -314,3 +316,144 @@ Function Tool Call 1 ── 1 Tool Message
 1. **Phase 2（Agent 待办）**：将 `AgentRunner` 当前静态 `system_prompt: str` 演进为按 `AgentExecutionContext` 动态构建上下文的装配器，以便每轮注入当前对话待办。
 2. **Phase 4（OpenSandbox）**：基于 `Turn` 扩展用户主动取消（`POST /conversations/{id}/turns/{turn_id}/cancel`），并重新评估并行 Tool 按数组顺序提交与实时 UI 反馈的权衡。
 3. **Phase 5（多 Provider、可观测性与上下文管理）**：将 `message.content` 的 `str` 假设下沉到 `BaseChatModelAdapter` 归一化层以支持 content blocks；基于 `turns` 表与 OpenTelemetry 建立完整评测/成本分析看板；引入基于 Token 预算的上下文裁剪与压缩。
+
+---
+
+## 8. v2.0 增量收口：Turn-First 对话协议与前端重构（F8）
+
+### 8.1 背景与目标
+
+v1.0（P01–P07）在后端引入了 `turns` 表并收口了主 Loop 竞态，但为了向后兼容 Phase 1 仍保留了“平铺消息 + 旁路 Turn 补丁”的混合形态，存在以下不合理之处：
+
+1. **读写模型割裂**：打开会话需请求 `GET /conversations/{id}` + 循环升序全量 `GET /messages` + 无分页 `GET /turns`，前端按 `request_message_id` 临时拼装轮次，与未来多 attempt Regenerate 冲突。
+2. **升序全量拉取不可扩展**：前端从 `sequence_no = 1` 死循环 `loadAll()` 全量拉取；按消息条数倒序分页会拦腰切碎单轮工具调用。
+3. **终态全量重拉**：每轮 `[DONE]` / `agent.loop.failed` 后都触发全量重拉整个会话的 `messages` 和 `turns`。
+4. **SSE 路由与底层存储脱节**：Redis 已按 `turn_id` 隔离，但 HTTP 路由仍是会话级 `GET /conversations/{id}/events`，刷新恢复需靠猜最后一条 `user` 消息。
+5. **两步建会话易留空会话垃圾**：草稿页先 `POST /conversations` 建空 `"新对话"` 再发消息改标题。
+6. **失败状态展示与轮次脱节**：错误提示挂在会话顶部全局 Banner，而非失败的那一轮 `Turn` 卡片下方。
+7. **`sessionStorage` 快照冗余**：每来一个 token chunk 都要序列化写入 `sessionStorage`，与按 `turn_id` 隔离的 Redis Stream 重放职责重叠。
+
+因项目尚未上线、无历史客户端兼容包袱，本节（**F8**）将以上 7 点一次性彻底收口。
+
+#### 目标（Goals）
+- 前端合并为单一 `useTurnStore`（彻底删除旧平铺 `useMessageStore` 与 `sessionStorage` 快照 `snapshot.ts`）。
+- 实现 **按轮次倒序分页**（`GET /api/v1/conversations/{id}/turns` 默认最近 20 轮，每轮内嵌 `user_message` + `final_message` 保证首屏即刻渲染且不含大体积中间步骤）；前端在每次 `GET /turns` 返回后**紧接着发 1 次批量请求** `GET /api/v1/conversations/{id}/messages?turn_id=...` 补齐本页所有轮次的步骤消息（零 N+1、折叠面板点开即看无等待）。
+- **统一发起对话入口**：复用 `POST /api/v1/conversations`（可选 `conversation_id`），彻底取消“空会话”创建与 `POST .../messages`。
+- **SSE 按 `turn_id` 显式寻址**：`GET /api/v1/conversations/{conversation_id}/turns/{turn_id}/events`，正常结束与失败均**原地收敛当前 `Turn`**（零全量重载），仅 `stream.reset` 时同步单轮。
+- 失败错误内联展示在对应失败 `Turn` 卡片下方；仅展示每轮自身 Token 用量，移除会话顶部的全会话累计 Token 展示与后端 `total_usage` 聚合查询。
+
+#### 非目标与反目标（Non-Goals / Anti-Goals）
+- 不修改 `conversations` 表结构与 `agent_status` 枚举（保留 `idle` / `running` / `failed` 与 `last_error_*` 列）。
+- 不在本阶段实现 Regenerate / Rewind / 分支切换 UI 或并行 side chat；不引入物理外键。
+- 禁止保留旧 `POST /conversations/{id}/messages`、不带 `turn_id` 的平铺 `GET /messages` 或会话级 `GET /conversations/{id}/events`。
+- 禁止在 `GET /turns` 列表返回中间步骤正文或执行全会话 `SUM` 聚合；禁止前端产生按轮 N+1 拉取；禁止在 `[DONE]` / `agent.loop.failed` 触发全量重拉。
+
+### 8.2 备选方案对比与已确认决策
+
+| 方案 | 概述 | 取舍 |
+| --- | --- | --- |
+| **方案 A：彻底 Turn-First 架构（已选定）** | `POST /conversations` 统一发起新对话与续轮；`GET /turns` 倒序分页返回元数据 + `user_message` + `final_message`；紧接单次批量 `GET /messages?turn_id=...` 补齐本页步骤消息；`GET .../turns/{turn_id}/events` 按轮 SSE；单一 `useTurnStore`、删 `sessionStorage` 快照、错误内联到失败 `Turn` 卡片。 | 兼顾列表轻量、首屏快、点开工具零延迟、无 N+1、入口统一与未来多 attempt/side chat 扩展。 |
+| 方案 B：仅改读路径为 Turn 分页 | 只改造 `GET /turns`，保留两步建会话、会话级 `/events`、`sessionStorage` 快照和全局失败 Banner。 | 改动少约 35%，但遗留 4 项坏味道后续仍需二次改契约。 |
+| 方案 C：平铺 `GET /messages` 倒序对齐轮边界 | 维持双接口拉取，仅后端倒序补齐整轮。 | 未解决前端 `request_message_id` 拼装与多 attempt 冲突。 |
+
+**已确认的用户决策**：
+1. 选定 **方案 A**，并合并进 `fix-phase1`（不单独另起 Phase）。
+2. **`conversations` 表结构不变**：保留 `conversations` 表字段及 `agent_status` 枚举，前端把错误信息改挂到失败 `Turn` 卡片下方。
+3. **彻底取消空会话并统一入口**：复用 `POST /api/v1/conversations`（可选 `conversation_id`），移除 `POST /conversations/{id}/messages`。
+4. **轮次列表与步骤消息分离 + 前端自动紧接批量拉取**：`GET /turns` 仅带 `user_message` + `final_message`；前端拿到 `turns` 列表后立即发 1 次批量 `GET /messages?turn_id=...` 补齐该页步骤消息。
+5. **SSE 按 `turn_id` 寻址**：`GET /api/v1/conversations/{conversation_id}/turns/{turn_id}/events`。
+6. **仅展示单轮 Token 用量**：移除会话顶部的全会话累计 Token 展示与 `TurnListResponse.total_usage`。
+
+### 8.3 数据库迁移变更（新增 1 个可逆 Alembic 迁移，无物理外键）
+
+1. **`conversations` 表**：无结构变更。
+2. **`messages` 表 — 收紧 `client_message_id` 幂等唯一索引**：
+   - 删除 `uq_messages_user_conversation_client_message (user_id, conversation_id, client_message_id)`。
+   - 新建用户级唯一索引：
+     ```sql
+     CREATE UNIQUE INDEX uq_messages_user_client_message
+     ON messages (user_id, client_message_id)
+     WHERE client_message_id IS NOT NULL;
+     ```
+   - 保持 `user` 消息 `turn_id IS NULL`、`request_message_id IS NULL`（由 `turns.request_message_id` 指向，兼容未来多 attempt Regenerate）。
+3. **`turns` 表 — 新增活跃轮次倒序分页部分索引**：
+   ```sql
+   CREATE INDEX ix_turns_active_conversation_turn_no_desc
+   ON turns (user_id, conversation_id, turn_no DESC)
+   WHERE status = 'normal' AND is_active = TRUE;
+   ```
+4. **`downgrade()`** 必须完整可逆（还原旧索引、删除新索引）。
+
+### 8.4 公共 HTTP 契约（受控修订 `docs/contracts/phase1/`）
+
+#### 移除的旧路由
+- ~~`POST /api/v1/conversations/{conversation_id}/messages`~~
+- ~~`GET /api/v1/conversations/{conversation_id}/events`~~
+
+#### 最终路由表
+
+| Method | Path | 状态码 | 职责 |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/conversations` | `200` | 分页列出当前用户未删除会话（`ConversationListResponse` 不变） |
+| `POST` | `/api/v1/conversations` | `202` | **统一发起对话入口**：无 `conversation_id` 原子建会话+首轮，有 `conversation_id` 向已有会话发起新轮 |
+| `GET` | `/api/v1/conversations/{conversation_id}` | `200` | 获取会话详情（去掉 `events_url`，新增 `active_turn_id`） |
+| `PATCH` | `/api/v1/conversations/{conversation_id}` | `200` | 重命名会话（响应随 `ConversationResponse` 同步） |
+| `DELETE` | `/api/v1/conversations/{conversation_id}` | `204` | 软删除会话及关联 `turns`/`messages`（不变） |
+| `GET` | `/api/v1/conversations/{conversation_id}/turns` | `200` | 按 `turn_no` 倒序分页查询活跃轮次（内嵌 `user_message` + `final_message` + `active_turn_id`，不含中间步骤与 `total_usage`） |
+| `GET` | `/api/v1/conversations/{conversation_id}/turns/{turn_id}` | `200` | 获取单轮摘要（用于 `stream.reset` 兜底） |
+| `GET` | `/api/v1/conversations/{conversation_id}/messages` | `200` | 按必填 `turn_id` 列表（`?turn_id=...`，1..50 个）批量查询步骤消息（`assistant` / `tool`） |
+| `GET` | `/api/v1/conversations/{conversation_id}/turns/{turn_id}/events` | `200` (SSE) | 订阅指定 `Turn` 的可续接 SSE 事件流 |
+
+#### 核心 Schema 要点
+- **`ConversationResponse`**：删除 `events_url`，新增 `active_turn_id: EntityId | None`（单条 `LEFT JOIN LATERAL` 查询保证与 `agent_status` 同一 MVCC 快照），保留 `agent_status` 与 `last_error`。
+- **`TurnUserMessageResponse`**：`{ id, sequence_no, role: "user", content, created_at }`。
+- **`TurnStepMessageResponse`**：`{ id, turn_id, sequence_no, role: "assistant" | "tool", content, tool_calls, tool_call_id, created_at }`（校验规则同现有 `PublicMessage`；作为 `final_message` 时 `role = "assistant"` 且 `tool_calls = null`）。
+- **`TurnResponse`**：保留既有元字段 + `events_url: "/api/v1/conversations/{cid}/turns/{id}/events"` + `user_message: TurnUserMessageResponse` + `final_message: TurnStepMessageResponse | null`。
+- **`POST /api/v1/conversations`**（请求 `ConversationSubmitRequest`，响应 `202 TurnSubmissionResponse { conversation, turn }`）：
+  - 字段：`conversation_id: EntityId | None = None`、`content: str`（非空且 `<= max_message_length`）、`client_message_id: UUID`、`title: str | None = None`。
+  - 若同时传入非空 `conversation_id` 与非空 `title`，边界校验返回 `422`。
+  - **新建分支（`conversation_id is None`）**：锁 `User` → 查 `(user_id, client_message_id)`（属于正常会话且 `sequence_no == 1` → 幂等 `202` 不重发；属于已删会话或 `sequence_no != 1` → `409 client_message_id_conflict`）→ 查并发配额（`429`）→ 单事务建 `Conversation`（`running`，标题未传时取 `content` 前 80 字符）+ `user` `Message`（`seq=1`）+ `Turn`（`turn_no=1`, `running`）→ 提交后启动 Loop（失败则修复并返回 `503`）。
+  - **续轮分支（`conversation_id is not None`）**：锁 `User` → 锁 `Conversation`（缺失 `404`）→ 查 `(user_id, client_message_id)`（同会话正常消息 → 幂等 `202` 不重发；跨会话或已删 → `409 client_message_id_conflict`）→ 忙检查（`409 conversation_agent_busy`）→ 配额检查（`429`）→ 单事务插 `user` `Message` + `Turn` + `mark_running` → 提交后启动 Loop（失败则修复并返回 `503`）。
+- **`GET /api/v1/conversations/{conversation_id}/turns`**：
+  - Query：`cursor: str | None`（SHA-256 不透明游标 `{"version": 1, "kind": "turn", "before_turn_no": <int>}`，非法 `422`）、`limit: int = 20`（`1 <= limit <= 50`）。
+  - 全仓所有分页接口统一采用共享请求模型 `CursorPageQuery(cursor?, limit)` 与共享泛型响应基类 `CursorPageResponse[T] { items, next_cursor }`（以 `next_cursor != null` 表示是否有更多页，不冗余返回 `has_more`）。
+  - 单事务查 `limit + 1` 条活跃 `Turn`（`turn_no DESC`）→ 计算 `next_cursor` → 反转为 `turn_no ASC` → 批量查 `user_messages`、`final_messages` 与 `active_turn_id`（严格 O(页大小)，不做全会话聚合）。
+  - 响应 `TurnListResponse(CursorPageResponse[TurnResponse])`：`{ items: TurnResponse[], next_cursor: str | null, active_turn_id: EntityId | null }`。
+- **`GET /api/v1/conversations/{conversation_id}/messages`**：
+  - Query：`turn_id: list[EntityId]`（必填，1..50 个，重复去重，缺省/超限 `422`）。
+  - 校验会话存在（`404`）后，批量查 `WHERE user_id = :u AND conversation_id = :c AND status = 'normal' AND turn_id = ANY(:turn_ids) ORDER BY sequence_no ASC`，返回 `TurnMessagesResponse { items: TurnStepMessageResponse[] }`（跨会话或已删 `turn_id` 不返回数据）。
+
+### 8.5 SSE 事件协议与流式服务简化
+
+- 路由：`GET /api/v1/conversations/{conversation_id}/turns/{turn_id}/events`（校验 `(user_id, conversation_id, turn_id)` 归属与 `normal`，缺失返回 `404`）。
+- `ConversationStreamingService` 绑定固定 `turn_id`，移除 `latest.turn_id != target_turn_id` 跨轮切换分支，直接依据该 `Turn` 的 `turn_status` 判定冷启动等待（`running` + `0-0`）、终态 `[DONE]` 无停顿 25ms 排空及 `stream.reset`。
+- **`AgentEventEnvelope`**：移除冗余 `request_message_id`，保留 `schema_version: 1`、`conversation_id`、`turn_id`、`type`、`created_at`、`data`。
+- **`PublicMessage`**：与 `TurnStepMessageResponse` 对齐（`id`, `turn_id`, `sequence_no`, `role`, `content`, `tool_calls`, `tool_call_id`, `created_at`）。
+- **`LoopCompletedData` & `LoopFailedData`**：补齐 `model_calls`、`tool_calls`、`first_token_at`、`finished_at`（成功路径取统一 UTC `finished_at` 同时写入事件与 `complete_turn`；失败路径取 `fail_and_repair` 返回的 `TurnRecord` 构造事件），使前端收到终态后**原地收敛当前 `Turn`，零全量重载**。
+
+### 8.6 前端架构与交互
+
+1. **删除文件**：删除 `frontend/src/stores/messages.ts` 与 `frontend/src/stores/snapshot.ts`。
+2. **`useTurnStore`（单一内容真相源）**：
+   - 维护每会话的 `items: TurnViewModel[]`（`TurnResponse` + `messages: TurnStepMessageResponse[]` + `messagesLoaded: boolean`，按 `turn_no ASC` 排序）、分页状态（`nextCursor`, `hasMore`, `loadingInitial`, `loadingOlder`, `loadingMessages`, `error`）与 `activeTurnId`。
+   - `loadLatest(conversationId)`：先调 `GET /turns` 立即写入 store 渲染首屏；若 `items.length > 0`，紧接着发 **1 次** 批量 `GET /messages?turn_id=...` 按 `turn_id` 幂等合并回填步骤消息（防切会话过期覆盖，且与流式 `agent.message.persisted` 按 `message.id` 幂等合并）。
+   - `loadOlder(conversationId)`：携带 `nextCursor` 拉取更早 20 轮前置拼接，再紧接 1 次批量 `GET /messages?turn_id=...` 补齐；前置插入前后保持 `scrollTop` 锚定防跳动。
+   - `reloadTurn(conversationId, turnId)`：并行调用 `GET .../turns/{turn_id}` + `GET .../messages?turn_id={turn_id}` 原地刷新单轮（仅 `stream.reset` 兜底）。
+3. **`useConversationStreamStore`**：
+   - 按 `(conversationId, turnId)` 订阅，彻底去掉 `snapshots`、`requestMessageId` 和 `reload_messages`。
+   - `submitTurn(conversationId: EntityId | null, content, clientMessageId)` 统一调 `POST /api/v1/conversations`；草稿页收到 `202` 后 `router.replace("/c/" + conversation.id)`，路由 watcher 跳过重复 `openConversation`。
+   - `[DONE]` 与 `agent.loop.failed` 原地更新 `useTurnStore` 与 `useConversationStore`，**零 HTTP 重载**；刷新运行中会话时直接通过 `turn.events_url`（`after=0-0`）由 Redis Stream 重放恢复。
+4. **UI 变更**：
+   - 移除顶部会话累计 Token 展示（`[data-testid="conversation-token-usage"]`），仅保留每轮卡片底部的单轮实时/历史 Token 展示（`usage === null` 时隐藏）。
+   - 失败错误内联展示在失败 `Turn` 卡片下方（语义化 `role="alert"` + 图标与文案）；顶部 `AppStatusBanner` 不再展示 `failed` 历史错误横幅。
+
+### 8.7 F8 留给实施阶段（Builder）的细节与完成定义（DoD）
+
+- **Builder 自主决策项**：Repository 内部 SQL 拆分与 Mapper 命名、前端轮次子组件拆分与滚动哨兵阈值、路由文件组织方式（合并 `messages.py` 或保留分组，遵循 `Router -> Service -> Repository`）、E2E 用例文件组织。
+- **F8 完成定义**：
+  1. `docs/contracts/phase1/` 与 `docs/specs/phase1/SPEC.md` 完成受控修订，OpenAPI 契约测试确认旧 `POST .../messages` 与会话级 `/events` 已移除。
+  2. 新 Alembic 迁移在真实 PostgreSQL 上通过 `upgrade -> downgrade -> upgrade` 验证，全库 0 个物理外键。
+  3. 真实 PostgreSQL + 真实 Redis 测试覆盖：`POST /conversations` 新建/续轮/幂等/`422` 互斥/`409` 冲突/`429` 配额/`503` 修复；`GET /turns` 倒序分页与 `active_turn_id`；`GET /turns/{turn_id}` 单轮查询；`GET /messages?turn_id=...` 批量与越权隔离；`GET /turns/{turn_id}/events` 独立轮次 SSE、终态元数据与 `stream.reset`。
+  4. 前端单测覆盖：`useTurnStore` 倒序分页前置合并、紧接 `GET /turns` 的单次批量 `GET /messages` 补齐、终态零重载原地收敛、无 `sessionStorage` 依赖、内联轮次错误展示、无顶部会话累计 Token。
+  5. Playwright E2E 覆盖：草稿页与续轮统一入口、超 1 页长对话首屏 + 折叠卡片点开无额外请求 + 向上翻页、终态零全量重载、内联错误、运行中刷新页面通过 `turns/{turn_id}/events?after=0-0` 恢复。
+  6. 全仓 7 项门禁全绿（`ruff`、`mypy`、`pytest`、`typecheck`、`vitest`、`vite build` + `build-frontend.sh`、Playwright E2E）。

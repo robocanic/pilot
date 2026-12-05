@@ -1,13 +1,13 @@
 """Frozen data model, Base interface, and wire-contract tests."""
 
 import inspect
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from backend.app import agent
 from backend.app.agent import (
     AgentExecutionContext,
-    AgentStatus,
     BaseAgentEventSink,
     BaseAgentEventSinkFactory,
     BaseAgentLoopLauncher,
@@ -18,7 +18,6 @@ from backend.app.agent import (
     BaseToolExecutor,
     BaseToolRegistry,
     CompatibilityProfile,
-    ConversationStreamState,
     InternalMessagePersisted,
     MessageRole,
     OutboundStreamEvent,
@@ -26,6 +25,8 @@ from backend.app.agent import (
     ProviderConfig,
     ProviderName,
     TurnStatus,
+    TurnStreamState,
+    TurnTerminalSummary,
     TurnUsage,
 )
 from backend.app.schemas import (
@@ -83,6 +84,8 @@ def test_agent_package_exports_frozen_contracts() -> None:
         "PersistedMessage",
         "ToolInvocation",
         "TurnStatus",
+        "TurnStreamState",
+        "TurnTerminalSummary",
         "TurnUsage",
     }
     assert expected <= set(agent.__all__)
@@ -184,8 +187,16 @@ async def test_recording_fakes_are_explicit_base_implementations() -> None:
     )
     assert persisted == response
     assert cumulative == step_usage
-    assert await persistence.complete_turn(context, final_message_id=2) == step_usage
-    assert await persistence.fail_and_repair(context, "err", "failed") == step_usage
+    completed = await persistence.complete_turn(context, final_message_id=2)
+    assert completed.turn_status is TurnStatus.COMPLETED
+    assert completed.final_message_id == 2
+    assert completed.usage == step_usage
+    assert completed.model_calls == 1
+    failed = await persistence.fail_and_repair(context, "err", "failed")
+    assert failed is not None
+    assert failed.turn_status is TurnStatus.FAILED
+    assert failed.error_code == "err"
+    assert failed.usage == step_usage
     assert persistence.calls == [
         "load:1:10",
         "assistant:1:10:ai_1:chatcmpl_agent_01",
@@ -226,14 +237,42 @@ def test_agent_domain_models_expose_turn_stream_and_usage_fields() -> None:
     )
     assert config.stream_usage is False
 
-    stream_state = ConversationStreamState(
+    stream_state = TurnStreamState(
         user_id=1,
         conversation_id=2,
-        request_message_id=3,
         turn_id=4,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
     assert stream_state.turn_id == 4
+    assert stream_state.turn_status is TurnStatus.RUNNING
+
+    finished_at = datetime(2026, 7, 25, 12, 0, 3, tzinfo=UTC)
+    summary = TurnTerminalSummary(
+        turn_status=TurnStatus.COMPLETED,
+        final_message_id=9,
+        model_calls=2,
+        tool_calls=1,
+        usage=TurnUsage(input_tokens=12, output_tokens=8, total_tokens=20),
+        first_token_at=None,
+        finished_at=finished_at,
+    )
+    assert summary.final_message_id == 9
+    with pytest.raises(ValidationError):
+        TurnTerminalSummary(
+            turn_status=TurnStatus.RUNNING,
+            final_message_id=None,
+            model_calls=0,
+            tool_calls=0,
+            finished_at=finished_at,
+        )
+    with pytest.raises(ValidationError):
+        TurnTerminalSummary(
+            turn_status=TurnStatus.FAILED,
+            final_message_id=None,
+            model_calls=0,
+            tool_calls=0,
+            finished_at=finished_at,
+        )
 
     assistant = PersistedMessage(
         id=2,
@@ -244,7 +283,9 @@ def test_agent_domain_models_expose_turn_stream_and_usage_fields() -> None:
         content="ok",
         request_message_id=1,
         turn_id=4,
+        created_at=finished_at,
     )
+    assert assistant.created_at == finished_at
     usage = TurnUsage(input_tokens=12, output_tokens=8, total_tokens=20)
     persisted_event = InternalMessagePersisted(
         message=assistant,
@@ -415,77 +456,65 @@ def test_persisted_message_enforces_turn_id_by_role() -> None:
     assert tool.turn_id == 9
 
 
-def test_fix_phase1_golden_fixtures_define_turn_and_usage() -> None:
+def test_f8_golden_fixtures_define_turn_first_contract() -> None:
     http_golden = load_json_fixture("http-golden.json")
     sse_golden = load_json_fixture("sse-golden.json")
     trace_golden = load_json_fixture("agent-trace-golden.json")
 
-    message_accepted = http_golden["message_accepted"]
-    assert isinstance(message_accepted, dict)
-    assert "turn" in message_accepted
-    user_message = message_accepted["user_message"]
-    assert isinstance(user_message, dict)
-    assert user_message["turn_id"] is None
+    conversation_detail = http_golden["conversation_detail"]
+    assert isinstance(conversation_detail, dict)
+    assert "events_url" not in conversation_detail
+    assert "active_turn_id" in conversation_detail
+
+    turn_accepted = http_golden["turn_accepted"]
+    assert isinstance(turn_accepted, dict)
+    assert set(turn_accepted.keys()) == {"conversation", "turn"}
+    accepted_turn = turn_accepted["turn"]
+    assert isinstance(accepted_turn, dict)
+    assert accepted_turn["events_url"] == "/api/v1/conversations/123/turns/789/events"
+    assert isinstance(accepted_turn["user_message"], dict)
+    assert accepted_turn["final_message"] is None
 
     turn_list = http_golden["turn_list"]
     assert isinstance(turn_list, dict)
-    assert turn_list["total_usage"] == {
-        "input_tokens": 120,
-        "output_tokens": 45,
-        "total_tokens": 165,
-    }
+    assert "total_usage" not in turn_list
+    assert set(turn_list.keys()) == {"items", "next_cursor", "active_turn_id"}
 
-    assistant_persisted = sse_golden["assistant_persisted"]
-    assert isinstance(assistant_persisted, dict)
-    assert assistant_persisted["turn_id"] == "789"
-    assistant_data = assistant_persisted["data"]
-    assert isinstance(assistant_data, dict)
-    assert assistant_data["usage"] == {
-        "input_tokens": 120,
-        "output_tokens": 45,
-        "total_tokens": 165,
-    }
+    turn_messages = http_golden["turn_messages"]
+    assert isinstance(turn_messages, dict)
+    step_items = turn_messages["items"]
+    assert isinstance(step_items, list)
+    assert step_items[0]["turn_id"] == "789"
 
-    tool_persisted = sse_golden["tool_persisted"]
-    assert isinstance(tool_persisted, dict)
-    assert tool_persisted["turn_id"] == "789"
-    tool_data = tool_persisted["data"]
-    assert isinstance(tool_data, dict)
-    assert tool_data["usage"] is None
-
-    stream_reset = sse_golden["stream_reset"]
-    assert isinstance(stream_reset, dict)
-    assert stream_reset["turn_id"] == "789"
+    for key in (
+        "assistant_persisted",
+        "tool_persisted",
+        "loop_completed",
+        "loop_failed",
+        "stream_reset",
+    ):
+        envelope = sse_golden[key]
+        assert isinstance(envelope, dict)
+        assert "request_message_id" not in envelope
+        assert envelope["turn_id"] == "789"
 
     loop_completed = sse_golden["loop_completed"]
     assert isinstance(loop_completed, dict)
-    assert loop_completed["turn_id"] == "789"
     loop_completed_data = loop_completed["data"]
     assert isinstance(loop_completed_data, dict)
     assert loop_completed_data["final_message_id"] == "459"
-    assert loop_completed_data["usage"] == {
-        "input_tokens": 120,
-        "output_tokens": 45,
-        "total_tokens": 165,
-    }
+    assert loop_completed_data["model_calls"] == 2
+    assert loop_completed_data["tool_calls"] == 1
+    assert loop_completed_data["finished_at"] == "2026-07-25T12:00:03Z"
 
     loop_failed = sse_golden["loop_failed"]
     assert isinstance(loop_failed, dict)
-    assert loop_failed["turn_id"] == "789"
     loop_failed_data = loop_failed["data"]
     assert isinstance(loop_failed_data, dict)
-    assert loop_failed_data["usage"] is None
+    assert loop_failed_data["model_calls"] == 1
+    assert loop_failed_data["tool_calls"] == 0
+    assert loop_failed_data["finished_at"] == "2026-07-25T12:00:03Z"
 
-    persisted_messages = trace_golden["persisted_messages"]
-    assert isinstance(persisted_messages, list)
-    assert persisted_messages[0]["turn_id"] is None
-    assert persisted_messages[1]["turn_id"] == "789"
-    assert persisted_messages[2]["turn_id"] == "789"
     events = trace_golden["events"]
     assert isinstance(events, list)
-    assert events[0]["turn_id"] == "789"
-    assert events[0]["data"]["usage"] == {
-        "input_tokens": 120,
-        "output_tokens": 45,
-        "total_tokens": 165,
-    }
+    assert all("request_message_id" not in event for event in events)

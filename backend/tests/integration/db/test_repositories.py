@@ -14,13 +14,15 @@ from backend.app.agent import (
     ProviderState,
     ToolCallFunction,
     TurnStatus,
+    TurnStreamState,
     TurnUsage,
 )
-from backend.app.api.dependencies import RepositoryConversationStreamAccess
 from backend.app.db import (
     AsyncSessionFactory,
+    Conversation,
     ConversationCursor,
     ConversationRepository,
+    ConversationWithActiveTurn,
     CreateAssistantMessage,
     CreateConversation,
     CreateToolMessage,
@@ -1262,19 +1264,45 @@ async def test_soft_delete_conversation_marks_turns_and_messages_deleted(
     assert message_statuses == [RecordStatus.DELETED, RecordStatus.DELETED]
 
 
-async def test_stream_access_reads_conversation_and_latest_active_turn_in_one_statement(
+async def test_create_running_for_user_and_get_normal_with_active_turn(
     database_engine: AsyncEngine,
-    session_factory: AsyncSessionFactory,
     db_session: AsyncSession,
 ) -> None:
     conversations = ConversationRepository(db_session)
     messages = MessageRepository(db_session)
     turns = TurnRepository(db_session)
-    async with db_session.begin():
-        conversation_id = await _create_user_and_conversation(db_session, user_id=1)
-        await ensure_test_user(db_session, user_id=2, display_name="Other User")
 
-    access = RepositoryConversationStreamAccess(session_factory)
+    async with db_session.begin():
+        await ensure_test_user(db_session, user_id=1, display_name="User 1")
+        await ensure_test_user(db_session, user_id=2, display_name="User 2")
+        created = await conversations.create_running_for_user(
+            1,
+            CreateConversation(title="Atomic Running Conversation"),
+        )
+        assert created.agent_status is AgentStatus.RUNNING
+        assert created.agent_started_at is not None
+        assert created.agent_finished_at is None
+        assert created.last_error_code is None
+        assert created.last_error_message is None
+        assert created.status is RecordStatus.NORMAL
+
+        user_msg = await messages.create_user(
+            1,
+            created.id,
+            CreateUserMessage(sequence_no=1, content="start", client_message_id=uuid4()),
+        )
+        running_turn = await turns.create_running(
+            1,
+            created.id,
+            CreateTurn(
+                turn_no=1,
+                parent_turn_id=None,
+                request_message_id=user_msg.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+
     executed_statements: list[str] = []
 
     def _on_before_cursor_execute(
@@ -1291,104 +1319,578 @@ async def test_stream_access_reads_conversation_and_latest_active_turn_in_one_st
 
     event.listen(database_engine.sync_engine, "before_cursor_execute", _on_before_cursor_execute)
     try:
-        # Other user cannot see the conversation.
-        assert await access.get_stream_state(2, conversation_id) is None
+        loaded = await conversations.get_normal_with_active_turn(1, created.id)
+        assert isinstance(loaded, ConversationWithActiveTurn)
+        assert loaded.conversation.id == created.id
+        assert loaded.conversation.agent_status is AgentStatus.RUNNING
+        assert loaded.active_turn_id == running_turn.id
         assert len(executed_statements) == 1
+        assert "LATERAL" in executed_statements[0].upper()
 
-        # Conversation without turns returns IDLE with null turn_id and request_message_id.
-        executed_statements.clear()
-        empty_state = await access.get_stream_state(1, conversation_id)
-        assert empty_state is not None
-        assert empty_state.agent_status is AgentStatus.IDLE
-        assert empty_state.turn_id is None
-        assert empty_state.request_message_id is None
-        assert len(executed_statements) == 1
-
-        # Create active Turn 1, inactive Turn 2, and active Turn 3; verify Turn 3 is returned.
-        async with db_session.begin():
-            req1 = await messages.create_user(
-                1,
-                conversation_id,
-                CreateUserMessage(sequence_no=1, content="first", client_message_id=uuid4()),
-            )
-            turn1 = await turns.create_running(
-                1,
-                conversation_id,
-                CreateTurn(
-                    turn_no=1,
-                    parent_turn_id=None,
-                    request_message_id=req1.id,
-                    provider="openai",
-                    model="gpt-4o-mini",
-                ),
-            )
-            a1 = await messages.create_assistant(
-                1,
-                conversation_id,
-                CreateAssistantMessage(
-                    sequence_no=2,
-                    request_message_id=req1.id,
-                    turn_id=turn1.id,
-                    content="reply1",
-                ),
-            )
-            await turns.mark_completed(
-                1,
-                conversation_id,
-                turn1.id,
-                final_message_id=a1.id,
-                first_token_at=None,
-            )
-            # Inactive turn with higher turn_no must be ignored even when completed.
-            inactive_turn = await turns.create_running(
-                1,
-                conversation_id,
-                CreateTurn(
-                    turn_no=3,
-                    parent_turn_id=turn1.id,
-                    request_message_id=req1.id,
-                    attempt_no=2,
-                    is_active=False,
-                    provider="openai",
-                    model="gpt-4o-mini",
-                ),
-            )
-            await turns.mark_completed(
-                1,
-                conversation_id,
-                inactive_turn.id,
-                final_message_id=a1.id,
-                first_token_at=None,
-            )
-            req2 = await messages.create_user(
-                1,
-                conversation_id,
-                CreateUserMessage(sequence_no=3, content="second", client_message_id=uuid4()),
-            )
-            turn2 = await turns.create_running(
-                1,
-                conversation_id,
-                CreateTurn(
-                    turn_no=2,
-                    parent_turn_id=turn1.id,
-                    request_message_id=req2.id,
-                    provider="openai",
-                    model="gpt-4o-mini",
-                ),
-            )
-            assert await conversations.mark_running(1, conversation_id) is not None
-
-        executed_statements.clear()
-        running_state = await access.get_stream_state(1, conversation_id)
-        assert running_state is not None
-        assert running_state.agent_status is AgentStatus.RUNNING
-        assert running_state.turn_id == turn2.id
-        assert running_state.request_message_id == req2.id
-        assert len(executed_statements) == 1
-        assert "LEFT JOIN LATERAL" in executed_statements[0]
+        assert await conversations.get_normal_with_active_turn(2, created.id) is None
+        assert await turns.get_running_turn_id(1, created.id) == running_turn.id
+        assert await turns.get_running_turn_id(2, created.id) is None
     finally:
         event.remove(
             database_engine.sync_engine,
             "before_cursor_execute",
             _on_before_cursor_execute,
         )
+
+    await db_session.rollback()
+    async with db_session.begin():
+        final_msg = await messages.create_assistant(
+            1,
+            created.id,
+            CreateAssistantMessage(
+                sequence_no=2,
+                request_message_id=user_msg.id,
+                turn_id=running_turn.id,
+                content="done",
+            ),
+        )
+        await turns.mark_completed(
+            1,
+            created.id,
+            running_turn.id,
+            final_message_id=final_msg.id,
+            first_token_at=None,
+        )
+        # An inactive running turn must NOT be reported as active_turn_id.
+        inactive_running = await turns.create_running(
+            1,
+            created.id,
+            CreateTurn(
+                turn_no=2,
+                parent_turn_id=running_turn.id,
+                request_message_id=user_msg.id,
+                attempt_no=2,
+                is_active=False,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        await turns.mark_completed(
+            1,
+            created.id,
+            inactive_running.id,
+            final_message_id=final_msg.id,
+            first_token_at=None,
+        )
+        await conversations.mark_idle(1, created.id)
+
+    idle_loaded = await conversations.get_normal_with_active_turn(1, created.id)
+    assert idle_loaded is not None
+    assert idle_loaded.conversation.agent_status is AgentStatus.IDLE
+    assert idle_loaded.active_turn_id is None
+    assert await turns.get_running_turn_id(1, created.id) is None
+
+    await db_session.rollback()
+    async with db_session.begin():
+        assert await conversations.soft_delete_with_messages(1, created.id) is not None
+    assert await conversations.get_normal_with_active_turn(1, created.id) is None
+
+
+async def test_user_scoped_client_message_id_lookup_and_cross_conversation_uniqueness(
+    db_session: AsyncSession,
+) -> None:
+    conversations = ConversationRepository(db_session)
+    messages = MessageRepository(db_session)
+    shared_client_id = uuid4()
+
+    async with db_session.begin():
+        conv1_id = await _create_user_and_conversation(db_session, user_id=1, title="Conv 1")
+        conv2 = await conversations.create_for_user(1, CreateConversation(title="Conv 2"))
+        other_user_conv_id = await _create_user_and_conversation(
+            db_session,
+            user_id=2,
+            title="User 2 Conv",
+        )
+        user1_msg = await messages.create_user(
+            1,
+            conv1_id,
+            CreateUserMessage(
+                sequence_no=1,
+                content="hello user 1",
+                client_message_id=shared_client_id,
+            ),
+        )
+        # Different user may reuse the exact same client_message_id.
+        user2_msg = await messages.create_user(
+            2,
+            other_user_conv_id,
+            CreateUserMessage(
+                sequence_no=1,
+                content="hello user 2",
+                client_message_id=shared_client_id,
+            ),
+        )
+
+    found_user1 = await messages.find_by_user_client_message_id(1, shared_client_id)
+    found_user2 = await messages.find_by_user_client_message_id(2, shared_client_id)
+    assert found_user1 == user1_msg
+    assert found_user2 == user2_msg
+    assert await messages.find_by_user_client_message_id(1, uuid4()) is None
+    await db_session.rollback()
+
+    # Same user inserting same client_message_id into a DIFFERENT conversation raises IntegrityError
+    # on uq_messages_user_client_message.
+    with pytest.raises(IntegrityError) as exc_info:
+        async with db_session.begin():
+            await messages.create_user(
+                1,
+                conv2.id,
+                CreateUserMessage(
+                    sequence_no=1,
+                    content="cross-conversation duplicate",
+                    client_message_id=shared_client_id,
+                ),
+            )
+    assert "uq_messages_user_client_message" in str(exc_info.value)
+
+    # Soft-deleting conv1 still allows find_by_user_client_message_id to locate the deleted row
+    # so MessageSubmissionService can distinguish replay vs 409 client_message_id_conflict.
+    async with db_session.begin():
+        assert await conversations.soft_delete_with_messages(1, conv1_id) is not None
+
+    deleted_found = await messages.find_by_user_client_message_id(1, shared_client_id)
+    assert deleted_found is not None
+    assert deleted_found.id == user1_msg.id
+    assert deleted_found.conversation_id == conv1_id
+    assert deleted_found.status is RecordStatus.DELETED
+
+
+async def test_list_active_page_desc_and_batch_message_queries_enforce_isolation(
+    db_session: AsyncSession,
+) -> None:
+    conversations = ConversationRepository(db_session)
+    messages = MessageRepository(db_session)
+    turns = TurnRepository(db_session)
+    tool_call = PersistedToolCall(
+        id="call_batch",
+        function=ToolCallFunction(name="lookup", arguments='{"k":"v"}'),
+    )
+
+    async with db_session.begin():
+        conv1_id = await _create_user_and_conversation(db_session, user_id=1, title="Conv 1")
+        conv2 = await conversations.create_for_user(1, CreateConversation(title="Conv 2"))
+        other_user_conv_id = await _create_user_and_conversation(
+            db_session,
+            user_id=2,
+            title="Other User Conv",
+        )
+
+        # Turn 1 (active, normal) with assistant tool call, tool result, and final assistant.
+        u1 = await messages.create_user(
+            1,
+            conv1_id,
+            CreateUserMessage(sequence_no=1, content="q1", client_message_id=uuid4()),
+        )
+        t1 = await turns.create_running(
+            1,
+            conv1_id,
+            CreateTurn(
+                turn_no=1,
+                parent_turn_id=None,
+                request_message_id=u1.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        t1_a1 = await messages.create_assistant(
+            1,
+            conv1_id,
+            CreateAssistantMessage(
+                sequence_no=2,
+                request_message_id=u1.id,
+                turn_id=t1.id,
+                tool_calls=(tool_call,),
+            ),
+        )
+        t1_tool = await messages.create_tool(
+            1,
+            conv1_id,
+            CreateToolMessage(
+                sequence_no=3,
+                request_message_id=u1.id,
+                turn_id=t1.id,
+                tool_call_id="call_batch",
+                content='{"ok":true}',
+            ),
+        )
+        t1_final = await messages.create_assistant(
+            1,
+            conv1_id,
+            CreateAssistantMessage(
+                sequence_no=4,
+                request_message_id=u1.id,
+                turn_id=t1.id,
+                content="a1",
+            ),
+        )
+        await turns.mark_completed(
+            1,
+            conv1_id,
+            t1.id,
+            final_message_id=t1_final.id,
+            first_token_at=None,
+        )
+
+        # Turn 2 (inactive, is_active=False) - must be skipped by list_active_page_desc.
+        t2_inactive = await turns.create_running(
+            1,
+            conv1_id,
+            CreateTurn(
+                turn_no=2,
+                parent_turn_id=t1.id,
+                request_message_id=u1.id,
+                attempt_no=2,
+                is_active=False,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        t2_msg = await messages.create_assistant(
+            1,
+            conv1_id,
+            CreateAssistantMessage(
+                sequence_no=5,
+                request_message_id=u1.id,
+                turn_id=t2_inactive.id,
+                content="inactive reply",
+            ),
+        )
+        await turns.mark_completed(
+            1,
+            conv1_id,
+            t2_inactive.id,
+            final_message_id=t2_msg.id,
+            first_token_at=None,
+        )
+
+        # Turn 3 (soft-deleted turn) - must be skipped by list_active_page_desc and step queries.
+        u3 = await messages.create_user(
+            1,
+            conv1_id,
+            CreateUserMessage(sequence_no=6, content="q3", client_message_id=uuid4()),
+        )
+        t3_deleted = await turns.create_running(
+            1,
+            conv1_id,
+            CreateTurn(
+                turn_no=3,
+                parent_turn_id=t1.id,
+                request_message_id=u3.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        t3_msg = await messages.create_assistant(
+            1,
+            conv1_id,
+            CreateAssistantMessage(
+                sequence_no=7,
+                request_message_id=u3.id,
+                turn_id=t3_deleted.id,
+                content="deleted turn reply",
+            ),
+        )
+        await turns.mark_completed(
+            1,
+            conv1_id,
+            t3_deleted.id,
+            final_message_id=t3_msg.id,
+            first_token_at=None,
+        )
+        await db_session.execute(
+            update(Turn).where(Turn.id == t3_deleted.id).values(status=RecordStatus.DELETED)
+        )
+
+        # Turn 4 (active, normal)
+        u4 = await messages.create_user(
+            1,
+            conv1_id,
+            CreateUserMessage(sequence_no=8, content="q4", client_message_id=uuid4()),
+        )
+        t4 = await turns.create_running(
+            1,
+            conv1_id,
+            CreateTurn(
+                turn_no=4,
+                parent_turn_id=t1.id,
+                request_message_id=u4.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        t4_final = await messages.create_assistant(
+            1,
+            conv1_id,
+            CreateAssistantMessage(
+                sequence_no=9,
+                request_message_id=u4.id,
+                turn_id=t4.id,
+                content="a4",
+            ),
+        )
+        await turns.mark_completed(
+            1,
+            conv1_id,
+            t4.id,
+            final_message_id=t4_final.id,
+            first_token_at=None,
+        )
+
+        # Turn 5 (active, normal, running) + a soft-deleted step message inside t5
+        u5 = await messages.create_user(
+            1,
+            conv1_id,
+            CreateUserMessage(sequence_no=10, content="q5", client_message_id=uuid4()),
+        )
+        t5 = await turns.create_running(
+            1,
+            conv1_id,
+            CreateTurn(
+                turn_no=5,
+                parent_turn_id=t4.id,
+                request_message_id=u5.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        t5_deleted_msg = await messages.create_assistant(
+            1,
+            conv1_id,
+            CreateAssistantMessage(
+                sequence_no=11,
+                request_message_id=u5.id,
+                turn_id=t5.id,
+                content="soft-deleted step",
+            ),
+        )
+        await db_session.execute(
+            update(Message)
+            .where(Message.id == t5_deleted_msg.id)
+            .values(status=RecordStatus.DELETED)
+        )
+
+        # Cross-conversation and cross-user turns/messages to verify zero leakage.
+        c2_u1 = await messages.create_user(
+            1,
+            conv2.id,
+            CreateUserMessage(sequence_no=1, content="c2 q1", client_message_id=uuid4()),
+        )
+        c2_t1 = await turns.create_running(
+            1,
+            conv2.id,
+            CreateTurn(
+                turn_no=1,
+                parent_turn_id=None,
+                request_message_id=c2_u1.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        c2_a1 = await messages.create_assistant(
+            1,
+            conv2.id,
+            CreateAssistantMessage(
+                sequence_no=2,
+                request_message_id=c2_u1.id,
+                turn_id=c2_t1.id,
+                content="c2 secret",
+            ),
+        )
+
+        u2_req = await messages.create_user(
+            2,
+            other_user_conv_id,
+            CreateUserMessage(sequence_no=1, content="user2 q", client_message_id=uuid4()),
+        )
+        u2_turn = await turns.create_running(
+            2,
+            other_user_conv_id,
+            CreateTurn(
+                turn_no=1,
+                parent_turn_id=None,
+                request_message_id=u2_req.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+        u2_ans = await messages.create_assistant(
+            2,
+            other_user_conv_id,
+            CreateAssistantMessage(
+                sequence_no=2,
+                request_message_id=u2_req.id,
+                turn_id=u2_turn.id,
+                content="user2 secret",
+            ),
+        )
+
+    # list_active_page_desc: returns [5, 4] then [1], skipping turn 2 (inactive) & 3 (deleted).
+    page1 = await turns.list_active_page_desc(1, conv1_id, before_turn_no=None, limit=2)
+    assert [turn.turn_no for turn in page1] == [5, 4]
+
+    page2 = await turns.list_active_page_desc(
+        1,
+        conv1_id,
+        before_turn_no=page1[-1].turn_no,
+        limit=2,
+    )
+    assert [turn.turn_no for turn in page2] == [1]
+
+    page3 = await turns.list_active_page_desc(
+        1,
+        conv1_id,
+        before_turn_no=page2[-1].turn_no,
+        limit=2,
+    )
+    assert page3 == ()
+    assert await turns.list_active_page_desc(1, conv1_id, before_turn_no=None, limit=0) == ()
+    assert await turns.list_active_page_desc(2, conv1_id, before_turn_no=None, limit=10) == ()
+
+    # list_by_ids: enforces tenant + conversation + normal status + sequence_no ASC.
+    assert await messages.list_by_ids(1, conv1_id, ()) == ()
+    by_ids = await messages.list_by_ids(
+        1,
+        conv1_id,
+        (t4_final.id, u1.id, t4_final.id, t5_deleted_msg.id, c2_a1.id, u2_ans.id),
+    )
+    assert [msg.id for msg in by_ids] == [u1.id, t4_final.id]
+    assert await messages.list_by_ids(2, conv1_id, (u1.id, t4_final.id)) == ()
+
+    # list_step_messages_for_turns: returns strictly normal messages for requested normal turns
+    # in (user_id, conversation_id) ordered by sequence_no ASC, ignoring cross-conv/deleted turns.
+    assert await messages.list_step_messages_for_turns(1, conv1_id, ()) == ()
+    steps = await messages.list_step_messages_for_turns(
+        1,
+        conv1_id,
+        (t4.id, t1.id, t3_deleted.id, t5.id, c2_t1.id, u2_turn.id),
+    )
+    assert [msg.id for msg in steps] == [t1_a1.id, t1_tool.id, t1_final.id, t4_final.id]
+    assert [msg.sequence_no for msg in steps] == [2, 3, 4, 9]
+    assert await messages.list_step_messages_for_turns(2, conv1_id, (t1.id, t4.id)) == ()
+
+
+async def test_get_turn_stream_state_and_mark_completed_explicit_finished_at(
+    database_engine: AsyncEngine,
+    db_session: AsyncSession,
+) -> None:
+    conversations = ConversationRepository(db_session)
+    messages = MessageRepository(db_session)
+    turns = TurnRepository(db_session)
+    explicit_finished_at = datetime(2026, 12, 5, 12, 34, 56, 123456, tzinfo=UTC)
+
+    async with db_session.begin():
+        conv1_id = await _create_user_and_conversation(db_session, user_id=1, title="Conv 1")
+        conv2 = await conversations.create_for_user(1, CreateConversation(title="Conv 2"))
+        await ensure_test_user(db_session, user_id=2, display_name="User 2")
+
+        u1 = await messages.create_user(
+            1,
+            conv1_id,
+            CreateUserMessage(sequence_no=1, content="hello", client_message_id=uuid4()),
+        )
+        t1 = await turns.create_running(
+            1,
+            conv1_id,
+            CreateTurn(
+                turn_no=1,
+                parent_turn_id=None,
+                request_message_id=u1.id,
+                provider="openai",
+                model="gpt-4o-mini",
+            ),
+        )
+
+    executed_statements: list[str] = []
+
+    def _on_before_cursor_execute(
+        conn: object,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: object,
+        executemany: bool,
+    ) -> None:
+        del conn, cursor, parameters, context, executemany
+        if statement.strip().upper() != "SELECT 1":
+            executed_statements.append(statement)
+
+    event.listen(database_engine.sync_engine, "before_cursor_execute", _on_before_cursor_execute)
+    try:
+        state = await turns.get_turn_stream_state(1, conv1_id, t1.id)
+        assert state == TurnStreamState(
+            user_id=1,
+            conversation_id=conv1_id,
+            turn_id=t1.id,
+            turn_status=TurnStatus.RUNNING,
+        )
+        assert len(executed_statements) == 1
+        assert "JOIN" in executed_statements[0].upper()
+
+        # Wrong user or wrong conversation returns None.
+        assert await turns.get_turn_stream_state(2, conv1_id, t1.id) is None
+        assert await turns.get_turn_stream_state(1, conv2.id, t1.id) is None
+    finally:
+        event.remove(
+            database_engine.sync_engine,
+            "before_cursor_execute",
+            _on_before_cursor_execute,
+        )
+
+    # mark_completed with explicit finished_at stores the exact UTC timestamp.
+    await db_session.rollback()
+    async with db_session.begin():
+        final_msg = await messages.create_assistant(
+            1,
+            conv1_id,
+            CreateAssistantMessage(
+                sequence_no=2,
+                request_message_id=u1.id,
+                turn_id=t1.id,
+                content="completed",
+            ),
+        )
+        completed = await turns.mark_completed(
+            1,
+            conv1_id,
+            t1.id,
+            final_message_id=final_msg.id,
+            first_token_at=None,
+            finished_at=explicit_finished_at,
+        )
+    assert completed is not None
+    assert completed.turn_status is TurnStatus.COMPLETED
+    assert completed.finished_at == explicit_finished_at
+
+    completed_state = await turns.get_turn_stream_state(1, conv1_id, t1.id)
+    assert completed_state == TurnStreamState(
+        user_id=1,
+        conversation_id=conv1_id,
+        turn_id=t1.id,
+        turn_status=TurnStatus.COMPLETED,
+    )
+
+    # Soft-deleting ONLY the turn causes get_turn_stream_state to return None.
+    await db_session.rollback()
+    async with db_session.begin():
+        await db_session.execute(
+            update(Turn).where(Turn.id == t1.id).values(status=RecordStatus.DELETED)
+        )
+    assert await turns.get_turn_stream_state(1, conv1_id, t1.id) is None
+
+    # Restore turn to normal, then soft-delete ONLY the conversation -> returns None.
+    await db_session.rollback()
+    async with db_session.begin():
+        await db_session.execute(
+            update(Turn).where(Turn.id == t1.id).values(status=RecordStatus.NORMAL)
+        )
+        await db_session.execute(
+            update(Conversation)
+            .where(Conversation.id == conv1_id)
+            .values(status=RecordStatus.DELETED)
+        )
+    assert await turns.get_turn_stream_state(1, conv1_id, t1.id) is None

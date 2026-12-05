@@ -7,13 +7,14 @@ from datetime import datetime
 from backend.app.agent.models import (
     AgentExecutionContext,
     AgentLoopLaunchRequest,
-    ConversationStreamState,
     OutboundStreamEvent,
     PersistedMessage,
     ProviderConfig,
     ProviderState,
     ToolExecutionResult,
     ToolInvocation,
+    TurnStreamState,
+    TurnTerminalSummary,
     TurnUsage,
 )
 from langchain_core.language_models import BaseChatModel
@@ -70,7 +71,8 @@ class BaseMessagePersistence(ABC):
         *,
         final_message_id: int,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
+        finished_at: datetime | None = None,
+    ) -> TurnTerminalSummary:
         """Atomically complete the turn and flip conversation status to idle."""
 
     @abstractmethod
@@ -81,8 +83,8 @@ class BaseMessagePersistence(ABC):
         message: str,
         *,
         first_token_at: datetime | None = None,
-    ) -> TurnUsage | None:
-        """Fail the loop, repair persisted dangling Tool Calls, and return cumulative usage."""
+    ) -> TurnTerminalSummary | None:
+        """Fail the loop, repair persisted dangling Tool Calls, and return terminal summary."""
 
 
 class BaseToolRegistry(ABC):
@@ -120,12 +122,13 @@ class BaseAgentLoopLauncher(ABC):
 
 class BaseConversationStreamAccess(ABC):
     @abstractmethod
-    async def get_stream_state(
+    async def get_turn_stream_state(
         self,
         user_id: int,
         conversation_id: int,
-    ) -> ConversationStreamState | None:
-        """Return only the ownership and close-state data needed by SSE."""
+        turn_id: int,
+    ) -> TurnStreamState | None:
+        """Return ownership and status for one fixed turn stream."""
 
 
 class BaseCompletionIdFactory(ABC):

@@ -25,6 +25,10 @@ ConversationIdPath = Annotated[
     EntityId,
     Path(pattern=r"^[1-9][0-9]*$", max_length=20),
 ]
+TurnIdPath = Annotated[
+    EntityId,
+    Path(pattern=r"^[1-9][0-9]*$", max_length=20),
+]
 
 
 def build_events_router(
@@ -33,12 +37,13 @@ def build_events_router(
     current_session_dependency: CurrentSessionDependency | None = None,
     route_prefix: str = "/api/v1",
 ) -> APIRouter:
-    """Build the router for later inclusion by the integration plan."""
+    """Build the per-turn resumable SSE events router."""
     identity = current_session_dependency or get_authenticated_session
     router = APIRouter(route_class=ErrorEnvelopeRoute)
 
-    async def get_conversation_events(
+    async def get_turn_events(
         conversation_id: ConversationIdPath,
+        turn_id: TurnIdPath,
         request: Request,
         authenticated: Annotated[AuthenticatedSession | int, Depends(identity)],
         after: Annotated[str | None, Query()] = None,
@@ -60,11 +65,12 @@ def build_events_router(
         state = await service.get_state(
             user_id=user_id,
             conversation_id=int(conversation_id),
+            turn_id=int(turn_id),
         )
         if state is None:
             raise AppError(
-                code="conversation_not_found",
-                message="The conversation was not found.",
+                code="turn_not_found",
+                message="The turn was not found.",
                 http_status=HTTPStatus.NOT_FOUND,
             )
         validator: Callable[[], Awaitable[bool]] | None = None
@@ -96,11 +102,11 @@ def build_events_router(
         )
 
     router.add_api_route(
-        f"{route_prefix}/conversations/{{conversation_id}}/events",
-        get_conversation_events,
+        f"{route_prefix}/conversations/{{conversation_id}}/turns/{{turn_id}}/events",
+        get_turn_events,
         methods=["GET"],
         response_class=StreamingResponse,
-        tags=["conversations"],
+        tags=["turns"],
         include_in_schema=False,
     )
     document_error_responses(

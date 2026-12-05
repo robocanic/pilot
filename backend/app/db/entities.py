@@ -52,6 +52,11 @@ class ConversationRecord(DatabaseModel):
     updated_at: datetime
 
 
+class ConversationWithActiveTurn(DatabaseModel):
+    conversation: ConversationRecord
+    active_turn_id: int | None = Field(default=None, gt=0)
+
+
 class TurnRecord(DatabaseModel):
     id: int = Field(gt=0)
     user_id: int = Field(gt=0)

@@ -7,10 +7,8 @@ import {
 } from "@/api";
 import { BaseHttpTransport, type HttpRequest, type HttpResponse } from "@/api/http";
 import {
-  BaseSnapshotStorage,
   useConversationStore,
   useConversationStreamStore,
-  useMessageStore,
   useSessionStore,
   useTurnStore,
 } from "@/stores";
@@ -129,28 +127,6 @@ export class FixtureReplay {
   }
 }
 
-export class MemorySnapshotStorage extends BaseSnapshotStorage {
-  public readonly values = new Map<string, string>();
-  public readonly removed: string[] = [];
-
-  public override get(key: string): string | null {
-    return this.values.get(key) ?? null;
-  }
-
-  public override set(key: string, value: string): void {
-    this.values.set(key, value);
-  }
-
-  public override remove(key: string): void {
-    this.values.delete(key);
-    this.removed.push(key);
-  }
-
-  public override keys(): readonly string[] {
-    return [...this.values.keys()];
-  }
-}
-
 export class RecordingHttpTransport extends BaseHttpTransport {
   public readonly requests: HttpRequest[] = [];
   readonly #responses: HttpResponse[];
@@ -164,7 +140,7 @@ export class RecordingHttpTransport extends BaseHttpTransport {
     this.requests.push(request);
     const response = this.#responses.shift();
     if (response === undefined) {
-      throw new Error("No fake HTTP response remains.");
+      throw new Error(`No fake HTTP response remains for ${request.method} ${request.url}.`);
     }
     return response;
   }
@@ -174,7 +150,6 @@ export function createFakeStoreHarness(): Readonly<{
   pinia: Pinia;
   session: ReturnType<typeof useSessionStore>;
   conversations: ReturnType<typeof useConversationStore>;
-  messages: ReturnType<typeof useMessageStore>;
   turns: ReturnType<typeof useTurnStore>;
   stream: ReturnType<typeof useConversationStreamStore>;
 }> {
@@ -184,7 +159,6 @@ export function createFakeStoreHarness(): Readonly<{
     pinia,
     session: useSessionStore(),
     conversations: useConversationStore(),
-    messages: useMessageStore(),
     turns: useTurnStore(),
     stream: useConversationStreamStore(),
   };

@@ -1,12 +1,11 @@
 import {
   type EntityId,
-  type MessageRole,
   parseEntityId,
   parseNullableTurnUsage,
-  parsePublicToolCall,
-  type PublicToolCall,
+  parseTurnStepMessageResponse,
+  readNullableDateTime,
+  type TurnStepMessageResponse,
   type TurnUsage,
-  validateMessageRole,
 } from "./api";
 import {
   assertOnlyKeys,
@@ -15,7 +14,6 @@ import {
   readLiteral,
   readNonEmptyString,
   readNonNegativeInteger,
-  readNullableString,
   readRecord,
   readString,
   type UnknownRecord,
@@ -77,22 +75,11 @@ export type OpenAIChatCompletionChunk = Readonly<{
   ];
 }>;
 
-export type PublicStreamMessage = Readonly<{
-  id: EntityId;
-  conversation_id: EntityId;
-  sequence_no: string;
-  request_message_id: EntityId;
-  turn_id: EntityId;
-  role: Exclude<MessageRole, "user">;
-  content: string | null;
-  tool_calls: readonly PublicToolCall[] | null;
-  tool_call_id: string | null;
-}>;
+export type PublicStreamMessage = TurnStepMessageResponse;
 
 type AgentEnvelopeBase<Type extends AgentEventType, Data> = Readonly<{
   schema_version: 1;
   conversation_id: EntityId;
-  request_message_id: EntityId;
   turn_id: EntityId;
   type: Type;
   created_at: string;
@@ -148,6 +135,10 @@ export type AgentToolFailed = AgentEnvelopeBase<
 export type LoopCompletedData = Readonly<{
   final_message_id: EntityId;
   usage: TurnUsage | null;
+  model_calls: number;
+  tool_calls: number;
+  first_token_at: string | null;
+  finished_at: string;
 }>;
 
 export type AgentLoopCompleted = AgentEnvelopeBase<
@@ -159,6 +150,10 @@ export type LoopFailedData = Readonly<{
   code: string;
   message: string;
   usage: TurnUsage | null;
+  model_calls: number;
+  tool_calls: number;
+  first_token_at: string | null;
+  finished_at: string;
 }>;
 
 export type AgentLoopFailed = AgentEnvelopeBase<
@@ -201,7 +196,6 @@ export type ParsedStreamEvent =
     }>;
 
 const REDIS_STREAM_ID_PATTERN = /^(?:0|[1-9][0-9]*)-(?:0|[1-9][0-9]*)$/u;
-const SEQUENCE_PATTERN = /^[1-9][0-9]*$/u;
 
 export function parseRedisStreamId(value: unknown, path: string): RedisStreamId {
   const result = readString(value, path);
@@ -311,67 +305,9 @@ export function parseOpenAIChatCompletionChunk(
   };
 }
 
-function parseStreamMessage(value: unknown, path: string): PublicStreamMessage {
-  const record = readRecord(value, path);
-  assertOnlyKeys(
-    record,
-    [
-      "id",
-      "conversation_id",
-      "sequence_no",
-      "request_message_id",
-      "turn_id",
-      "role",
-      "content",
-      "tool_calls",
-      "tool_call_id",
-    ],
-    path,
-  );
-  const role = readLiteral(record.role, ["assistant", "tool"], `${path}.role`);
-  const content = readNullableString(record.content, `${path}.content`);
-  const toolCallId = readNullableString(record.tool_call_id, `${path}.tool_call_id`);
-  const requestMessageId = parseEntityId(
-    record.request_message_id,
-    `${path}.request_message_id`,
-  );
-  const turnId = parseEntityId(record.turn_id, `${path}.turn_id`);
-  const toolCalls =
-    record.tool_calls === null
-      ? null
-      : readArray(record.tool_calls, `${path}.tool_calls`).map((item, index) =>
-          parsePublicToolCall(item, `${path}.tool_calls[${index}]`),
-        );
-  validateMessageRole(
-    role,
-    content,
-    toolCalls,
-    toolCallId,
-    requestMessageId,
-    turnId,
-    path,
-  );
-  const sequenceNo = readString(record.sequence_no, `${path}.sequence_no`);
-  if (!SEQUENCE_PATTERN.test(sequenceNo)) {
-    throw new ValidationError(`${path}.sequence_no must be a positive decimal string`);
-  }
-  return {
-    id: parseEntityId(record.id, `${path}.id`),
-    conversation_id: parseEntityId(record.conversation_id, `${path}.conversation_id`),
-    sequence_no: sequenceNo,
-    request_message_id: requestMessageId,
-    turn_id: turnId,
-    role,
-    content,
-    tool_calls: toolCalls,
-    tool_call_id: toolCallId,
-  };
-}
-
 type CommonEnvelope = Readonly<{
   schema_version: 1;
   conversation_id: EntityId;
-  request_message_id: EntityId;
   turn_id: EntityId;
   created_at: string;
 }>;
@@ -383,10 +319,6 @@ function parseCommonEnvelope(record: UnknownRecord): CommonEnvelope {
   return {
     schema_version: 1,
     conversation_id: parseEntityId(record.conversation_id, "agent event.conversation_id"),
-    request_message_id: parseEntityId(
-      record.request_message_id,
-      "agent event.request_message_id",
-    ),
     turn_id: parseEntityId(record.turn_id, "agent event.turn_id"),
     created_at: readDateTime(record.created_at, "agent event.created_at"),
   };
@@ -399,7 +331,6 @@ export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
     [
       "schema_version",
       "conversation_id",
-      "request_message_id",
       "turn_id",
       "type",
       "created_at",
@@ -470,7 +401,18 @@ export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
         },
       };
     case "agent.loop.completed":
-      assertOnlyKeys(data, ["final_message_id", "usage"], "agent event.data");
+      assertOnlyKeys(
+        data,
+        [
+          "final_message_id",
+          "usage",
+          "model_calls",
+          "tool_calls",
+          "first_token_at",
+          "finished_at",
+        ],
+        "agent event.data",
+      );
       return {
         ...common,
         type,
@@ -480,10 +422,35 @@ export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
             "agent event.data.final_message_id",
           ),
           usage: parseNullableTurnUsage(data.usage, "agent event.data.usage"),
+          model_calls: readNonNegativeInteger(
+            data.model_calls,
+            "agent event.data.model_calls",
+          ),
+          tool_calls: readNonNegativeInteger(
+            data.tool_calls,
+            "agent event.data.tool_calls",
+          ),
+          first_token_at: readNullableDateTime(
+            data.first_token_at,
+            "agent event.data.first_token_at",
+          ),
+          finished_at: readDateTime(data.finished_at, "agent event.data.finished_at"),
         },
       };
     case "agent.loop.failed":
-      assertOnlyKeys(data, ["code", "message", "usage"], "agent event.data");
+      assertOnlyKeys(
+        data,
+        [
+          "code",
+          "message",
+          "usage",
+          "model_calls",
+          "tool_calls",
+          "first_token_at",
+          "finished_at",
+        ],
+        "agent event.data",
+      );
       return {
         ...common,
         type,
@@ -491,6 +458,19 @@ export function parseAgentEventEnvelope(value: unknown): AgentEventEnvelope {
           code: readNonEmptyString(data.code, "agent event.data.code"),
           message: readNonEmptyString(data.message, "agent event.data.message"),
           usage: parseNullableTurnUsage(data.usage, "agent event.data.usage"),
+          model_calls: readNonNegativeInteger(
+            data.model_calls,
+            "agent event.data.model_calls",
+          ),
+          tool_calls: readNonNegativeInteger(
+            data.tool_calls,
+            "agent event.data.tool_calls",
+          ),
+          first_token_at: readNullableDateTime(
+            data.first_token_at,
+            "agent event.data.first_token_at",
+          ),
+          finished_at: readDateTime(data.finished_at, "agent event.data.finished_at"),
         },
       };
     case "agent.stream.reset":
@@ -523,7 +503,10 @@ function parseMessagePersisted(
     ["assistant", "tool"],
     "agent event.data.message_kind",
   );
-  const message = parseStreamMessage(data.message, "agent event.data.message");
+  const message = parseTurnStepMessageResponse(data.message, "agent event.data.message");
+  if (message.turn_id !== common.turn_id) {
+    throw new ValidationError("persisted message turn_id does not match envelope turn_id");
+  }
   if (kind === "assistant") {
     if (message.role !== "assistant" || data.tool_call_id !== null) {
       throw new ValidationError("assistant persisted event discriminator is inconsistent");

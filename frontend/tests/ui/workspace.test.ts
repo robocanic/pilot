@@ -2,13 +2,11 @@ import { createMemoryHistory } from "vue-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAppRouter } from "@/router";
-import type { DisplayMessage } from "@/stores";
 import {
   parseConversationResponse,
   parseEntityId,
-  parseMessageSubmissionResponse,
   parseRedisStreamId,
-  type TurnResponse,
+  parseTurnSubmissionResponse,
 } from "@/types";
 import { useConversationWorkspace } from "@/views";
 
@@ -22,47 +20,64 @@ beforeEach(() => {
 });
 
 describe("conversation workspace orchestration", () => {
-  it("keeps a new conversation local until the first message is sent", async () => {
+  it("submits draft first turn once via submitTurn, routes to /c/:id, and skips redundant openConversation", async () => {
     const harness = createFakeStoreHarness();
     const router = createAppRouter(createMemoryHistory());
     await router.push("/");
     const workspace = useConversationWorkspace(router, router.currentRoute.value);
-    const conversation = parseConversationResponse(
-      loadHttpGolden().conversation_detail,
-    );
+    const accepted = parseTurnSubmissionResponse(loadHttpGolden().turn_accepted);
 
-    vi.spyOn(harness.conversations, "create").mockImplementation(async () => {
-      harness.conversations.current = conversation;
-      harness.conversations.items = [conversation];
-      return conversation;
-    });
     harness.session.user = {
       id: userId,
       email: "developer@example.com",
       display_name: "Developer",
       role: "user",
     };
-    harness.session.config = {
-      max_message_length: 16_000,
-    };
+    harness.session.config = { max_message_length: 16_000 };
     harness.session.csrfToken = "A".repeat(43);
     harness.session.status = "authenticated";
-    const submit = vi.spyOn(harness.stream, "submitMessage").mockResolvedValue();
+
+    const submitTurn = vi
+      .spyOn(harness.stream, "submitTurn")
+      .mockImplementation(async () => {
+        harness.turns.upsertTurn(accepted.turn);
+        harness.conversations.current = accepted.conversation;
+        harness.conversations.upsert(accepted.conversation);
+        harness.stream.stream = {
+          conversationId: accepted.conversation.id,
+          turnId: accepted.turn.id,
+          lastEventId: parseRedisStreamId("0-0", "cursor"),
+          seenEventIds: [],
+          streamingMessages: [],
+          tools: [],
+          usage: null,
+          phase: "running",
+          error: null,
+          loopCompleted: false,
+          pendingCompletion: null,
+          receivedDone: false,
+        };
+        return accepted;
+      });
+    const selectSpy = vi.spyOn(harness.conversations, "select");
+    const stopSpy = vi.spyOn(harness.stream, "stop");
 
     await workspace.createConversation();
     expect(router.currentRoute.value.fullPath).toBe("/");
-    expect(harness.conversations.create).not.toHaveBeenCalled();
     expect(harness.conversations.items).toHaveLength(0);
 
-    await workspace.sendMessage("Hello");
+    stopSpy.mockClear();
+    await workspace.sendMessage("你好");
+
+    expect(submitTurn).toHaveBeenCalledOnce();
+    expect(submitTurn).toHaveBeenCalledWith(null, "你好", expect.any(String));
     expect(router.currentRoute.value.fullPath).toBe("/c/123");
-    expect(harness.conversations.create).toHaveBeenCalledOnce();
-    expect(submit).toHaveBeenCalledWith(
-      userId,
-      conversation.id,
-      "Hello",
-      expect.any(String),
-    );
+
+    // Simulate route watcher firing openConversation("123") right after draft router.replace
+    await workspace.openConversation("123");
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(harness.stream.stream?.phase).toBe("running");
   });
 
   it("opens the root route as an unsaved draft even when history exists", async () => {
@@ -79,9 +94,7 @@ describe("conversation workspace orchestration", () => {
       display_name: "Developer",
       role: "user" as const,
     };
-    const config = {
-      max_message_length: 16_000,
-    };
+    const config = { max_message_length: 16_000 };
     vi.spyOn(harness.session, "load").mockImplementation(async () => {
       const result = { user: currentUser, csrf_token: "A".repeat(43), config };
       harness.session.acceptAuthenticated(result);
@@ -112,11 +125,15 @@ describe("conversation workspace orchestration", () => {
     const select = vi
       .spyOn(harness.conversations, "select")
       .mockResolvedValue(conversation);
-    vi.spyOn(harness.messages, "loadAll").mockResolvedValue();
-    vi.spyOn(harness.turns, "loadForConversation").mockResolvedValue();
+    const loadLatest = vi.spyOn(harness.turns, "loadLatest").mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      active_turn_id: null,
+    });
     harness.conversations.current = null;
     await workspace.openConversation(conversation.id);
     expect(select).toHaveBeenCalledWith(conversation.id);
+    expect(loadLatest).toHaveBeenCalledWith(conversation.id);
 
     const rename = vi
       .spyOn(harness.conversations, "rename")
@@ -141,6 +158,7 @@ describe("conversation workspace orchestration", () => {
     const conversation = {
       ...parseConversationResponse(loadHttpGolden().conversation_detail),
       agent_status: "running" as const,
+      active_turn_id: "789",
     };
     harness.conversations.current = conversation;
     harness.conversations.items = [conversation];
@@ -156,40 +174,39 @@ describe("conversation workspace orchestration", () => {
     );
   });
 
-  it("shows the accepted user message immediately and blocks a duplicate send", async () => {
+  it("shows the accepted turn immediately and blocks a duplicate send", async () => {
     const harness = createFakeStoreHarness();
     const router = createAppRouter(createMemoryHistory());
     await router.push("/c/123");
     const workspace = useConversationWorkspace(router, router.currentRoute.value);
-    const accepted = parseMessageSubmissionResponse(
-      loadHttpGolden().message_accepted,
-    );
+    const accepted = parseTurnSubmissionResponse(loadHttpGolden().turn_accepted);
     harness.session.user = {
       id: userId,
       email: "developer@example.com",
       display_name: "Developer",
       role: "user",
     };
-    harness.session.config = {
-      max_message_length: 16_000,
-    };
+    harness.session.config = { max_message_length: 16_000 };
     harness.session.csrfToken = "A".repeat(43);
     harness.session.status = "authenticated";
     harness.conversations.current = {
       ...accepted.conversation,
       agent_status: "idle",
+      active_turn_id: null,
     };
     harness.conversations.items = [harness.conversations.current];
-    vi.spyOn(harness.stream, "submitMessage").mockImplementation(async () => {
-      harness.messages.acceptUserMessage(accepted.user_message);
+    vi.spyOn(harness.stream, "submitTurn").mockImplementation(async () => {
+      harness.turns.upsertTurn(accepted.turn);
       harness.conversations.current = accepted.conversation;
+      return accepted;
     });
 
-    await workspace.sendMessage("Hello");
+    await workspace.sendMessage("你好");
 
-    const displayed: readonly DisplayMessage[] =
-      harness.messages.forConversation(accepted.conversation.id);
-    expect(displayed.at(-1)?.content).toBe(accepted.user_message.content);
+    const displayed = harness.turns.forConversation(accepted.conversation.id);
+    expect(displayed.at(-1)?.user_message.content).toBe(
+      accepted.turn.user_message.content,
+    );
     expect(workspace.submitting.value).toBe(false);
 
     harness.conversations.current = accepted.conversation;
@@ -198,7 +215,7 @@ describe("conversation workspace orchestration", () => {
     );
   });
 
-  it("restores input after a failed loop and exposes the failure", async () => {
+  it("restores input after a failed loop and does NOT show a global failed status banner", async () => {
     const harness = createFakeStoreHarness();
     const router = createAppRouter(createMemoryHistory());
     await router.push("/c/123");
@@ -212,10 +229,7 @@ describe("conversation workspace orchestration", () => {
     harness.conversations.items = [conversation];
 
     expect(workspace.inputEnabled.value).toBe(true);
-    expect(workspace.status.value).toEqual({
-      kind: "failed",
-      message: "Response failed safely.",
-    });
+    expect(workspace.status.value).toBeNull();
   });
 
   it("exposes reconnecting transport state without enabling another send", async () => {
@@ -226,6 +240,7 @@ describe("conversation workspace orchestration", () => {
     const conversation = {
       ...parseConversationResponse(loadHttpGolden().conversation_detail),
       agent_status: "running" as const,
+      active_turn_id: "789",
     };
     harness.conversations.current = conversation;
     harness.conversations.items = [conversation];
@@ -251,7 +266,6 @@ describe("conversation workspace orchestration", () => {
       ...conversationA,
       id: parseEntityId("124", "conversation B"),
       title: "Conversation B",
-      events_url: "/api/v1/conversations/124/events",
     };
     const pendingA = deferred<typeof conversationA>();
     const select = vi
@@ -265,8 +279,11 @@ describe("conversation workspace orchestration", () => {
         harness.conversations.upsert(selected);
         return selected;
       });
-    vi.spyOn(harness.messages, "loadAll").mockResolvedValue();
-    vi.spyOn(harness.turns, "loadForConversation").mockResolvedValue();
+    const loadLatest = vi.spyOn(harness.turns, "loadLatest").mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      active_turn_id: null,
+    });
     const stop = vi.spyOn(harness.stream, "stop");
 
     const openingA = workspace.openConversation(conversationA.id);
@@ -281,69 +298,13 @@ describe("conversation workspace orchestration", () => {
       conversationA.id,
       conversationB.id,
     ]);
+    expect(loadLatest.mock.calls.map(([id]) => id)).toEqual([
+      conversationA.id,
+      conversationB.id,
+    ]);
     expect(harness.conversations.current?.id).toBe(conversationB.id);
-    expect(harness.messages.loadAll).toHaveBeenCalledWith(conversationA.id);
-    expect(harness.messages.loadAll).toHaveBeenCalledWith(conversationB.id);
     expect(stop.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(workspace.actionError.value).toBeNull();
-  });
-
-  it("updates conversation cumulative token usage live and ignores null-usage turns", async () => {
-    const harness = createFakeStoreHarness();
-    const router = createAppRouter(createMemoryHistory());
-    const conversation = parseConversationResponse(
-      loadHttpGolden().conversation_detail,
-    );
-    await router.push(`/c/${conversation.id}`);
-    const workspace = useConversationWorkspace(router, router.currentRoute.value);
-    harness.conversations.current = conversation;
-    harness.conversations.items = [conversation];
-
-    const firstRequestId = parseEntityId("456", "first request");
-    const secondRequestId = parseEntityId("500", "second request");
-    const turn1: TurnResponse = {
-      id: parseEntityId("700", "turn 1"),
-      conversation_id: conversation.id,
-      turn_no: "1",
-      parent_turn_id: null,
-      request_message_id: firstRequestId,
-      attempt_no: 1,
-      is_active: true,
-      turn_status: "completed",
-      final_message_id: null,
-      provider: "openai",
-      model: "gpt-test",
-      model_calls: 1,
-      tool_calls: 0,
-      usage: null,
-      error: null,
-      started_at: "2026-07-26T00:00:00Z",
-      first_token_at: null,
-      finished_at: "2026-07-26T00:00:01Z",
-    };
-    harness.turns.upsertTurn(turn1);
-
-    expect(workspace.conversationTokenUsage.value).toBeNull();
-    expect(workspace.turnUsageByRequestId.value).toEqual({});
-
-    harness.turns.updateUsage(conversation.id, secondRequestId, {
-      input_tokens: 100,
-      output_tokens: 50,
-      total_tokens: 150,
-    });
-
-    expect(workspace.conversationTokenUsage.value).toEqual({
-      input_tokens: 100,
-      output_tokens: 50,
-      total_tokens: 150,
-    });
-    expect(workspace.turnUsageByRequestId.value).toEqual({
-      [secondRequestId]: {
-        input_tokens: 100,
-        output_tokens: 50,
-        total_tokens: 150,
-      },
-    });
   });
 
   it("surfaces explicit recovery status and reconnect action when reset leaves conversation running", async () => {
@@ -352,6 +313,7 @@ describe("conversation workspace orchestration", () => {
     const conversation = {
       ...parseConversationResponse(loadHttpGolden().conversation_detail),
       agent_status: "running" as const,
+      active_turn_id: "789",
     };
     await router.push(`/c/${conversation.id}`);
     const workspace = useConversationWorkspace(router, router.currentRoute.value);
@@ -360,7 +322,6 @@ describe("conversation workspace orchestration", () => {
     const eventId = parseRedisStreamId("2-0", "eventId");
     harness.stream.stream = {
       conversationId: conversation.id,
-      requestMessageId: parseEntityId("456", "request"),
       turnId: parseEntityId("789", "turn"),
       lastEventId: eventId,
       seenEventIds: [eventId],
@@ -370,9 +331,10 @@ describe("conversation workspace orchestration", () => {
       phase: "reset",
       error: {
         code: "stream_missing",
-        message: "The live stream was reset; messages were reloaded.",
+        message: "The live stream was reset; turn state was reloaded.",
       },
       loopCompleted: false,
+      pendingCompletion: null,
       receivedDone: false,
     };
 
@@ -385,6 +347,7 @@ describe("conversation workspace orchestration", () => {
     const idleConversation = {
       ...conversation,
       agent_status: "idle" as const,
+      active_turn_id: null,
     };
     const select = vi
       .spyOn(harness.conversations, "select")
@@ -392,8 +355,11 @@ describe("conversation workspace orchestration", () => {
         harness.conversations.current = idleConversation;
         return idleConversation;
       });
-    vi.spyOn(harness.messages, "loadAll").mockResolvedValue();
-    vi.spyOn(harness.turns, "loadForConversation").mockResolvedValue();
+    vi.spyOn(harness.turns, "loadLatest").mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      active_turn_id: null,
+    });
 
     await workspace.recoverStream();
 
@@ -402,44 +368,19 @@ describe("conversation workspace orchestration", () => {
     expect(workspace.inputEnabled.value).toBe(true);
   });
 
-  it("prefers conversation last_error.message over generic stream reset text when failed", async () => {
+  it("enterDraft disconnects streaming and clears conversations.current", async () => {
     const harness = createFakeStoreHarness();
     const router = createAppRouter(createMemoryHistory());
-    const conversation = {
-      ...parseConversationResponse(loadHttpGolden().conversation_detail),
-      agent_status: "failed" as const,
-      last_error: {
-        code: "agent_model_failed",
-        message: "Authoritative provider failure message.",
-      },
-    };
-    await router.push(`/c/${conversation.id}`);
+    await router.push("/c/123");
     const workspace = useConversationWorkspace(router, router.currentRoute.value);
+    const conversation = parseConversationResponse(loadHttpGolden().conversation_detail);
     harness.conversations.current = conversation;
-    harness.conversations.items = [conversation];
-    const eventId = parseRedisStreamId("2-0", "eventId");
-    harness.stream.stream = {
-      conversationId: conversation.id,
-      requestMessageId: parseEntityId("456", "request"),
-      turnId: parseEntityId("789", "turn"),
-      lastEventId: eventId,
-      seenEventIds: [eventId],
-      streamingMessages: [],
-      tools: [],
-      usage: null,
-      phase: "reset",
-      error: {
-        code: "terminal_stream_missing",
-        message: "The live stream was reset; messages were reloaded.",
-      },
-      loopCompleted: false,
-      receivedDone: false,
-    };
 
-    expect(workspace.status.value).toEqual({
-      kind: "failed",
-      message: "Authoritative provider failure message.",
-    });
+    workspace.enterDraft();
+
+    expect(harness.conversations.current).toBeNull();
+    expect(workspace.current.value).toBeNull();
+    expect(workspace.activeTurnId.value).toBeNull();
   });
 });
 

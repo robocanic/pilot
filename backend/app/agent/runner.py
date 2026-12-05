@@ -204,6 +204,7 @@ class AgentRunner:
                 middleware=(persistence, limits, tool_execution),
             )
             completion_window: _CompletionWindow | None = None
+            tool_calls_count = 0
             async for raw_item in graph.astream(
                 _agent_input(initial_messages),
                 stream_mode=_STREAM_MODES,
@@ -251,6 +252,11 @@ class AgentRunner:
                         completion_window = None
                 elif mode == "custom":
                     internal = InternalAgentEvent.model_validate(payload)
+                    if (
+                        isinstance(internal.root, InternalMessagePersisted)
+                        and internal.root.message.role is MessageRole.TOOL
+                    ):
+                        tool_calls_count += 1
                     await outbound.append(
                         self._to_outbound_internal(context, internal)
                     )
@@ -274,6 +280,7 @@ class AgentRunner:
                 if persistence.cumulative_usage is not None
                 else None
             )
+            finished_at = self._clock.now()
             await outbound.append(
                 self._agent_event(
                     context,
@@ -281,7 +288,12 @@ class AgentRunner:
                     LoopCompletedData(
                         final_message_id=str(persistence.final_message_id),
                         usage=completed_usage,
+                        model_calls=persistence.model_calls,
+                        tool_calls=tool_calls_count,
+                        first_token_at=first_token_at,
+                        finished_at=finished_at,
                     ),
+                    created_at=finished_at,
                 )
             )
             await outbound.append(
@@ -293,8 +305,11 @@ class AgentRunner:
                 context,
                 final_message_id=persistence.final_message_id,
                 first_token_at=first_token_at,
+                finished_at=finished_at,
             )
         except asyncio.CancelledError:
+            if on_before_complete is not None:
+                on_before_complete()
             await self._repair_cancelled(context, first_token_at=first_token_at)
             raise
         except Exception as exc:
@@ -316,8 +331,10 @@ class AgentRunner:
                     "exception_type": type(exc).__name__,
                 },
             )
+            if on_before_complete is not None:
+                on_before_complete()
             try:
-                failed_usage = await self._persistence.fail_and_repair(
+                terminal_summary = await self._persistence.fail_and_repair(
                     context,
                     code,
                     safe_message,
@@ -344,6 +361,22 @@ class AgentRunner:
                 raise AgentRunnerFatalError(
                     "The Agent fatal boundary could not repair persistence."
                 ) from repair_exc
+            if terminal_summary is not None:
+                failed_usage = (
+                    TurnUsageResponse.from_domain(terminal_summary.usage)
+                    if terminal_summary.usage is not None
+                    else None
+                )
+                failed_model_calls = terminal_summary.model_calls
+                failed_tool_calls = terminal_summary.tool_calls
+                failed_first_token_at = terminal_summary.first_token_at
+                failed_finished_at = terminal_summary.finished_at
+            else:
+                failed_usage = None
+                failed_model_calls = 0
+                failed_tool_calls = 0
+                failed_first_token_at = first_token_at
+                failed_finished_at = self._clock.now()
             await outbound.append(
                 self._agent_event(
                     context,
@@ -351,12 +384,13 @@ class AgentRunner:
                     LoopFailedData(
                         code=code,
                         message=safe_message,
-                        usage=(
-                            TurnUsageResponse.from_domain(failed_usage)
-                            if failed_usage is not None
-                            else None
-                        ),
+                        usage=failed_usage,
+                        model_calls=failed_model_calls,
+                        tool_calls=failed_tool_calls,
+                        first_token_at=failed_first_token_at,
+                        finished_at=failed_finished_at,
                     ),
+                    created_at=failed_finished_at,
                 )
             )
 
@@ -449,7 +483,10 @@ class AgentRunner:
                     completion_id=value.completion_id,
                     tool_call_id=persisted.tool_call_id,
                     usage=usage,
-                    message=_public_message(persisted),
+                    message=_public_message(
+                        persisted,
+                        fallback_created_at=self._clock.now(),
+                    ),
                 ),
             )
         if isinstance(value, InternalToolStarted):
@@ -504,15 +541,16 @@ class AgentRunner:
             | LoopCompletedData
             | LoopFailedData
         ),
+        *,
+        created_at: datetime | None = None,
     ) -> OutboundStreamEvent:
         return OutboundStreamEvent(
             root=OutboundAgentEvent(
                 data=AgentEventEnvelope(
                     conversation_id=str(context.conversation_id),
-                    request_message_id=str(context.request_message_id),
                     turn_id=str(context.turn_id),
                     type=event_type,
-                    created_at=self._clock.now(),
+                    created_at=created_at if created_at is not None else self._clock.now(),
                     data=data,
                 )
             )
@@ -690,7 +728,11 @@ def _to_openai_chunk(
     )
 
 
-def _public_message(message: PersistedMessage) -> PublicMessage:
+def _public_message(
+    message: PersistedMessage,
+    *,
+    fallback_created_at: datetime,
+) -> PublicMessage:
     tool_calls = (
         tuple(
             PublicToolCall(
@@ -705,11 +747,6 @@ def _public_message(message: PersistedMessage) -> PublicMessage:
         if message.tool_calls is not None
         else None
     )
-    if message.request_message_id is None:
-        raise AgentPersistenceError(
-            "agent_persisted_message_invalid",
-            "An Agent message omitted its request identifier.",
-        )
     if message.turn_id is None:
         raise AgentPersistenceError(
             "agent_persisted_message_invalid",
@@ -726,14 +763,17 @@ def _public_message(message: PersistedMessage) -> PublicMessage:
         )
     return PublicMessage(
         id=str(message.id),
-        conversation_id=str(message.conversation_id),
-        sequence_no=str(message.sequence_no),
-        request_message_id=str(message.request_message_id),
         turn_id=str(message.turn_id),
+        sequence_no=str(message.sequence_no),
         role=public_role,
         content=message.content,
         tool_calls=tool_calls,
         tool_call_id=message.tool_call_id,
+        created_at=(
+            message.created_at
+            if message.created_at is not None
+            else fallback_created_at
+        ),
     )
 
 

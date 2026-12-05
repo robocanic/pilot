@@ -10,13 +10,12 @@ from uuid import uuid4
 
 from backend.app.agent import (
     AgentExecutionContext,
-    AgentStatus,
     BaseAgentEventSink,
     BaseAgentEventSinkFactory,
     BaseAgentLoopLauncher,
     BaseCompletionIdFactory,
     BaseConversationStreamAccess,
-    ConversationStreamState,
+    TurnStreamState,
 )
 from backend.app.api.security import (
     mark_clear_session_cookie,
@@ -29,6 +28,7 @@ from backend.app.common.config import Settings
 from backend.app.common.errors import AppError
 from backend.app.db import (
     AsyncSessionFactory,
+    TurnRepository,
     UserRecord,
     session_scope,
 )
@@ -42,7 +42,6 @@ from backend.app.services.message_submission import MessageSubmissionService
 from backend.app.services.streaming import RedisAgentEventSink
 from fastapi import FastAPI, Request
 from redis.asyncio import Redis
-from sqlalchemy import text
 
 CurrentUserIdDependency = Callable[[Request], Awaitable[int]]
 CurrentSessionDependency = Callable[[Request], Awaitable[AuthenticatedSession | int]]
@@ -180,53 +179,17 @@ class RepositoryConversationStreamAccess(BaseConversationStreamAccess):
         self._session_factory = session_factory
 
     @override
-    async def get_stream_state(
+    async def get_turn_stream_state(
         self,
         user_id: int,
         conversation_id: int,
-    ) -> ConversationStreamState | None:
+        turn_id: int,
+    ) -> TurnStreamState | None:
         async with session_scope(self._session_factory) as session:
-            result = await session.execute(
-                text(
-                    """
-                    SELECT
-                        c.agent_status,
-                        t.id AS turn_id,
-                        t.request_message_id
-                    FROM conversations AS c
-                    LEFT JOIN LATERAL (
-                        SELECT id, request_message_id
-                        FROM turns
-                        WHERE user_id = :user_id
-                            AND conversation_id = c.id
-                            AND status = 'normal'
-                            AND is_active = TRUE
-                        ORDER BY turn_no DESC, id DESC
-                        LIMIT 1
-                    ) AS t ON TRUE
-                    WHERE c.id = :conversation_id
-                        AND c.user_id = :user_id
-                        AND c.status = 'normal'
-                    """
-                ),
-                {
-                    "user_id": user_id,
-                    "conversation_id": conversation_id,
-                },
-            )
-            row = result.mappings().one_or_none()
-            if row is None:
-                return None
-            turn_id = row["turn_id"]
-            request_message_id = row["request_message_id"]
-            return ConversationStreamState(
-                user_id=user_id,
-                conversation_id=conversation_id,
-                request_message_id=(
-                    int(request_message_id) if request_message_id is not None else None
-                ),
-                turn_id=int(turn_id) if turn_id is not None else None,
-                agent_status=AgentStatus(str(row["agent_status"])),
+            return await TurnRepository(session).get_turn_stream_state(
+                user_id,
+                conversation_id,
+                turn_id,
             )
 
 

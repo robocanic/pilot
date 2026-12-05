@@ -8,22 +8,28 @@ type ScenarioStatus = Readonly<{
   model_call_count: number;
 }>;
 
-type StoredSnapshot = Readonly<{
-  last_event_id: string;
-  streaming_messages: readonly Readonly<{ content: string }>[];
-}>;
-
-type MessageItem = Readonly<{
-  role: "user" | "assistant" | "tool";
+type StepMessageItem = Readonly<{
+  turn_id: string;
+  role: "assistant" | "tool";
   content: string | null;
   tool_call_id: string | null;
 }>;
 
-type MessageList = Readonly<{
-  items: readonly MessageItem[];
+type TurnList = Readonly<{
+  items: readonly Readonly<{
+    id: string;
+    turn_status: string;
+    user_message: Readonly<{ content: string }>;
+    final_message: Readonly<{ content: string | null }> | null;
+  }>[];
 }>;
 
-test("refresh resumes the tool loop once and converges to PostgreSQL facts", async ({
+test.beforeEach(async ({ request }) => {
+  const response = await request.post("/_test/e2e/reset");
+  expect(response.ok()).toBe(true);
+});
+
+test("refresh resumes the tool loop via per-turn SSE after=0-0 without sessionStorage and converges to PostgreSQL facts", async ({
   page,
 }) => {
   await page.goto("/");
@@ -32,6 +38,14 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   await expect(page.getByTestId("desktop-layout")).toBeVisible();
   await page.getByTestId("new-conversation").click();
   await expect(page).toHaveURL(/\/$/u);
+
+  const postConversationRequests: string[] = [];
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (req.method() === "POST" && url.pathname === "/api/v1/conversations") {
+      postConversationRequests.push(url.pathname);
+    }
+  });
 
   const composer = page.getByTestId("composer");
   const editor = composer.getByRole("textbox", {
@@ -44,6 +58,7 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   await sendButton.click();
   await expect(page).toHaveURL(/\/c\/[1-9][0-9]*$/u);
   const conversationId = conversationIdFrom(page);
+  expect(postConversationRequests).toHaveLength(1);
 
   const toolCard = page.getByTestId("tool-card");
   await expect(toolCard).toBeVisible();
@@ -89,19 +104,18 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
       model_call_count: 2,
     });
 
-  const beforeRefresh = await readStoredSnapshot(page);
-  expect(beforeRefresh.last_event_id).not.toBe("0-0");
-  expect(
-    beforeRefresh.streaming_messages.some((message) =>
-      message.content.includes("Final answer"),
-    ),
-  ).toBe(true);
+  // Zero sessionStorage streaming snapshots in F8.
+  expect(await streamSnapshotKeys(page)).toEqual([]);
+
+  const turnsBeforeReload = await readTurns(request, conversationId);
+  const turnId = turnsBeforeReload.items[0]?.id;
+  expect(turnId).toBeDefined();
 
   const resumedRequest = page.waitForRequest((candidate) => {
     const url = new URL(candidate.url());
     return (
-      url.pathname === `/api/v1/conversations/${conversationId}/events` &&
-      url.searchParams.get("after") === beforeRefresh.last_event_id
+      url.pathname === `/api/v1/conversations/${conversationId}/turns/${turnId}/events` &&
+      url.searchParams.get("after") === "0-0"
     );
   });
   await page.reload();
@@ -109,6 +123,18 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
   await expect(page.getByText("Final answer", { exact: false })).toBeVisible();
   await expect(page.getByTestId("agent-loop")).toHaveCount(1);
   await expect(page.getByTestId("tool-card")).toHaveCount(1);
+
+  const turnsRequestsAfterRelease: string[] = [];
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (
+      req.method() === "GET" &&
+      (url.pathname === `/api/v1/conversations/${conversationId}/turns` ||
+        url.pathname === `/api/v1/conversations/${conversationId}/messages`)
+    ) {
+      turnsRequestsAfterRelease.push(url.pathname);
+    }
+  });
 
   const released = await request.post("/_test/e2e/release");
   expect(released.ok()).toBe(true);
@@ -122,6 +148,9 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
     })
     .toBe("idle");
 
+  // Completing a turn settles in-place with zero full-conversation reload requests.
+  expect(turnsRequestsAfterRelease).toEqual([]);
+
   const status = await readScenarioStatus(request);
   expect(status).toMatchObject({
     final_chunk_paused: true,
@@ -131,23 +160,22 @@ test("refresh resumes the tool loop once and converges to PostgreSQL facts", asy
     model_call_count: 2,
   });
 
-  const facts = await readMessages(request, conversationId);
-  expect(facts.items.map((message) => message.role)).toEqual([
-    "user",
+  const stepMessages = await readStepMessages(request, conversationId, turnId!);
+  expect(stepMessages.map((message) => message.role)).toEqual([
     "assistant",
     "tool",
     "assistant",
   ]);
-  expect(facts.items.filter((message) => message.role === "tool")).toHaveLength(1);
-  expect(facts.items[2]?.tool_call_id).toBe("call-e2e-echo");
+  expect(stepMessages[1]?.tool_call_id).toBe("call-e2e-echo");
 
   const replay = await request.get(
-    `/api/v1/conversations/${conversationId}/events?after=0-0`,
+    `/api/v1/conversations/${conversationId}/turns/${turnId}/events?after=0-0`,
   );
   expect(replay.ok()).toBe(true);
   const replayBody = await replay.text();
   expect(replayBody.match(/data: \[DONE\]/gu)).toHaveLength(1);
   expect(replayBody).not.toContain("provider_state");
+  expect(replayBody).not.toContain("request_message_id");
 
   await page.reload();
   await expect(page.getByTestId("message")).toHaveCount(1);
@@ -193,49 +221,62 @@ async function readScenarioStatus(request: APIRequestContext): Promise<ScenarioS
   };
 }
 
-async function readStoredSnapshot(page: Page): Promise<StoredSnapshot> {
-  const serialized = await page.evaluate(() => {
-    const key = Object.keys(window.sessionStorage).find((candidate) =>
-      candidate.startsWith("pilot:stream:v1:"),
-    );
-    return key === undefined ? null : window.sessionStorage.getItem(key);
-  });
-  if (serialized === null) {
-    throw new Error("Expected a persisted stream snapshot before refresh.");
-  }
-  const value: unknown = JSON.parse(serialized);
-  if (!isRecord(value) || typeof value.last_event_id !== "string") {
-    throw new Error("The stream snapshot does not contain a Redis cursor.");
-  }
-  if (!Array.isArray(value.streaming_messages)) {
-    throw new Error("The stream snapshot does not contain streaming messages.");
-  }
-  const streamingMessages = value.streaming_messages.map((item) => {
-    if (!isRecord(item) || typeof item.content !== "string") {
-      throw new Error("The stream snapshot contains an invalid streaming message.");
-    }
-    return { content: item.content };
-  });
-  return {
-    last_event_id: value.last_event_id,
-    streaming_messages: streamingMessages,
-  };
-}
-
 async function streamSnapshotKeys(page: Page): Promise<readonly string[]> {
   return page.evaluate(() =>
     Object.keys(window.sessionStorage).filter((candidate) =>
-      candidate.startsWith("pilot:stream:v1:"),
+      candidate.startsWith("pilot:stream:"),
     ),
   );
 }
 
-async function readMessages(
+async function readTurns(
   request: APIRequestContext,
   conversationId: string,
-): Promise<MessageList> {
+): Promise<TurnList> {
+  const response = await request.get(`/api/v1/conversations/${conversationId}/turns`);
+  expect(response.ok()).toBe(true);
+  const value: unknown = await response.json();
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new Error("The Turns API response is invalid.");
+  }
+  return {
+    items: value.items.map((item) => {
+      if (
+        !isRecord(item) ||
+        typeof item.id !== "string" ||
+        typeof item.turn_status !== "string" ||
+        !isRecord(item.user_message) ||
+        typeof item.user_message.content !== "string"
+      ) {
+        throw new Error("The Turns API returned an invalid item.");
+      }
+      const finalMsg =
+        item.final_message === null
+          ? null
+          : isRecord(item.final_message) &&
+              (item.final_message.content === null ||
+                typeof item.final_message.content === "string")
+            ? { content: item.final_message.content }
+            : (() => {
+                throw new Error("Invalid final_message.");
+              })();
+      return {
+        id: item.id,
+        turn_status: item.turn_status,
+        user_message: { content: item.user_message.content },
+        final_message: finalMsg,
+      };
+    }),
+  };
+}
+
+async function readStepMessages(
+  request: APIRequestContext,
+  conversationId: string,
+  turnId: string,
+): Promise<readonly StepMessageItem[]> {
   const response = await request.get(
-    `/api/v1/conversations/${conversationId}/messages`,
+    `/api/v1/conversations/${conversationId}/messages?turn_id=${encodeURIComponent(turnId)}`,
   );
   expect(response.ok()).toBe(true);
   const body = await response.text();
@@ -244,30 +285,29 @@ async function readMessages(
   if (!isRecord(value) || !Array.isArray(value.items)) {
     throw new Error("The Message API response is invalid.");
   }
-  return {
-    items: value.items.map((item) => {
-      if (!isRecord(item)) {
-        throw new Error("The Message API returned a non-object item.");
-      }
-      const role = item.role;
-      if (role !== "user" && role !== "assistant" && role !== "tool") {
-        throw new Error("The Message API returned an invalid role.");
-      }
-      const content = item.content;
-      const toolCallId = item.tool_call_id;
-      if (content !== null && typeof content !== "string") {
-        throw new Error("The Message API returned invalid content.");
-      }
-      if (toolCallId !== null && typeof toolCallId !== "string") {
-        throw new Error("The Message API returned an invalid tool_call_id.");
-      }
-      return {
-        role,
-        content,
-        tool_call_id: toolCallId,
-      };
-    }),
-  };
+  return value.items.map((item) => {
+    if (!isRecord(item) || typeof item.turn_id !== "string") {
+      throw new Error("The Message API returned an invalid step item.");
+    }
+    const role = item.role;
+    if (role !== "assistant" && role !== "tool") {
+      throw new Error("The Message API returned an invalid step role.");
+    }
+    const content = item.content;
+    const toolCallId = item.tool_call_id;
+    if (content !== null && typeof content !== "string") {
+      throw new Error("The Message API returned invalid content.");
+    }
+    if (toolCallId !== null && typeof toolCallId !== "string") {
+      throw new Error("The Message API returned invalid tool_call_id.");
+    }
+    return {
+      turn_id: item.turn_id,
+      role,
+      content,
+      tool_call_id: toolCallId,
+    };
+  });
 }
 
 function readAgentStatus(value: unknown): string {

@@ -279,3 +279,59 @@ async def test_concurrent_running_turns_for_same_conversation_rejected_by_partia
     release_first.set()
     first_id, _ = await asyncio.gather(first_task, second_task)
     assert first_id > 0
+
+
+async def test_concurrent_cross_conversation_client_message_id_has_one_winner(
+    session_factory: AsyncSessionFactory,
+) -> None:
+    first_conv_id, second_conv_id = await _seed_two_conversations(session_factory)
+    shared_client_id = uuid4()
+    first_inserted = asyncio.Event()
+    second_started = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def insert_in_first() -> int:
+        async with session_factory() as session, session.begin():
+            created = await MessageRepository(session).create_user(
+                1,
+                first_conv_id,
+                CreateUserMessage(
+                    sequence_no=1,
+                    content="first",
+                    client_message_id=shared_client_id,
+                ),
+            )
+            first_inserted.set()
+            await release_first.wait()
+            return created.id
+
+    async def insert_in_second() -> None:
+        await first_inserted.wait()
+        async with session_factory() as session:
+            with pytest.raises(IntegrityError):
+                async with session.begin():
+                    second_started.set()
+                    await MessageRepository(session).create_user(
+                        1,
+                        second_conv_id,
+                        CreateUserMessage(
+                            sequence_no=1,
+                            content="second",
+                            client_message_id=shared_client_id,
+                        ),
+                    )
+
+    first_task = asyncio.create_task(insert_in_first())
+    second_task = asyncio.create_task(insert_in_second())
+    await second_started.wait()
+    release_first.set()
+    winner_id, _ = await asyncio.gather(first_task, second_task)
+
+    async with session_factory() as session:
+        winner = await MessageRepository(session).find_by_user_client_message_id(
+            1,
+            shared_client_id,
+        )
+    assert winner is not None
+    assert winner.id == winner_id
+    assert winner.conversation_id == first_conv_id

@@ -10,10 +10,10 @@ from typing import cast
 import pytest
 from backend.app.agent import (
     AgentExecutionContext,
-    AgentStatus,
     BaseConversationStreamAccess,
-    ConversationStreamState,
     OutboundStreamEvent,
+    TurnStatus,
+    TurnStreamState,
 )
 from backend.app.api.dependencies import RedisAgentEventSinkFactory
 from backend.app.schemas import (
@@ -24,7 +24,12 @@ from backend.app.schemas import (
     OpenAIChatCompletionChunk,
     StreamResetReason,
 )
-from backend.app.schemas.sse import LoopCompletedData, LoopStartedData, TurnUsageResponse
+from backend.app.schemas.sse import (
+    LoopCompletedData,
+    LoopFailedData,
+    LoopStartedData,
+    TurnUsageResponse,
+)
 from backend.app.services import (
     ConversationEventStore,
     ConversationStreamingService,
@@ -140,18 +145,20 @@ class FakeStreamRedis:
 
 
 class FakeConversationStreamAccess(BaseConversationStreamAccess):
-    def __init__(self, state: ConversationStreamState | None) -> None:
+    def __init__(self, state: TurnStreamState | None) -> None:
         self.state = state
 
-    async def get_stream_state(
+    async def get_turn_stream_state(
         self,
         user_id: int,
         conversation_id: int,
-    ) -> ConversationStreamState | None:
+        turn_id: int,
+    ) -> TurnStreamState | None:
         if (
             self.state is None
             or self.state.user_id != user_id
             or self.state.conversation_id != conversation_id
+            or self.state.turn_id != turn_id
         ):
             return None
         return self.state
@@ -178,7 +185,6 @@ def _chunk_event(content: str = "hello") -> OutboundStreamEvent:
 def _started_event(
     *,
     conversation_id: int = 123,
-    request_message_id: int = 456,
     turn_id: int = 789,
 ) -> OutboundStreamEvent:
     return OutboundStreamEvent.model_validate(
@@ -186,7 +192,6 @@ def _started_event(
             "kind": "agent_event",
             "data": AgentEventEnvelope(
                 conversation_id=str(conversation_id),
-                request_message_id=str(request_message_id),
                 turn_id=str(turn_id),
                 type=AgentEventType.LOOP_STARTED,
                 created_at=datetime(2026, 7, 25, tzinfo=UTC),
@@ -199,19 +204,18 @@ def _started_event(
 def _completed_event(
     *,
     conversation_id: int = 123,
-    request_message_id: int = 456,
     turn_id: int = 789,
     final_message_id: int = 459,
 ) -> OutboundStreamEvent:
+    ts = datetime(2026, 7, 25, tzinfo=UTC)
     return OutboundStreamEvent.model_validate(
         {
             "kind": "agent_event",
             "data": AgentEventEnvelope(
                 conversation_id=str(conversation_id),
-                request_message_id=str(request_message_id),
                 turn_id=str(turn_id),
                 type=AgentEventType.LOOP_COMPLETED,
-                created_at=datetime(2026, 7, 25, tzinfo=UTC),
+                created_at=ts,
                 data=LoopCompletedData(
                     final_message_id=str(final_message_id),
                     usage=TurnUsageResponse(
@@ -219,6 +223,38 @@ def _completed_event(
                         output_tokens=5,
                         total_tokens=15,
                     ),
+                    model_calls=1,
+                    tool_calls=0,
+                    first_token_at=ts,
+                    finished_at=ts,
+                ),
+            ),
+        }
+    )
+
+
+def _failed_event(
+    *,
+    conversation_id: int = 123,
+    turn_id: int = 789,
+) -> OutboundStreamEvent:
+    ts = datetime(2026, 7, 25, tzinfo=UTC)
+    return OutboundStreamEvent.model_validate(
+        {
+            "kind": "agent_event",
+            "data": AgentEventEnvelope(
+                conversation_id=str(conversation_id),
+                turn_id=str(turn_id),
+                type=AgentEventType.LOOP_FAILED,
+                created_at=ts,
+                data=LoopFailedData(
+                    code="agent_execution_failed",
+                    message="Agent failed.",
+                    usage=None,
+                    model_calls=1,
+                    tool_calls=0,
+                    first_token_at=None,
+                    finished_at=ts,
                 ),
             ),
         }
@@ -278,7 +314,6 @@ def test_default_message_wire_omits_event_line() -> None:
 def test_agent_wire_includes_named_event() -> None:
     envelope = AgentEventEnvelope(
         conversation_id="123",
-        request_message_id="456",
         turn_id="789",
         type=AgentEventType.LOOP_STARTED,
         created_at=datetime(2026, 7, 25, tzinfo=UTC),
@@ -295,6 +330,7 @@ def test_agent_wire_includes_named_event() -> None:
     assert "event: agent.loop.started\n" in wire
     assert "id: 12-1\n" in wire
     assert '"turn_id":"789"' in wire
+    assert "request_message_id" not in wire
 
 
 def test_heartbeat_has_no_business_id() -> None:
@@ -318,17 +354,17 @@ async def test_sink_factory_and_turn_key_validation() -> None:
         turn_id=789,
     )
     sink = factory.for_context(context)
-    await sink.append(_started_event(conversation_id=123, request_message_id=456, turn_id=789))
+    await sink.append(_started_event(conversation_id=123, turn_id=789))
 
     assert "conversation:123:turn:789:events" in fake_redis.streams
     assert fake_redis.ttls["conversation:123:turn:789:events"] == 120
     assert not hasattr(ConversationEventStore, "clear")
 
     with pytest.raises(ValueError, match="turn_id"):
-        await sink.append(_started_event(conversation_id=123, request_message_id=456, turn_id=790))
+        await sink.append(_started_event(conversation_id=123, turn_id=790))
 
     with pytest.raises(ValueError, match="conversation_id"):
-        await sink.append(_started_event(conversation_id=124, request_message_id=456, turn_id=789))
+        await sink.append(_started_event(conversation_id=124, turn_id=789))
 
     with pytest.raises(ValueError, match="cold_start_max_heartbeats"):
         ConversationStreamingService(
@@ -344,12 +380,11 @@ async def test_sink_factory_and_turn_key_validation() -> None:
 async def test_sse_waits_for_cold_start_turn_stream_instead_of_resetting() -> None:
     fake_redis = FakeStreamRedis()
     redis = cast(Redis, fake_redis)
-    state = ConversationStreamState(
+    state = TurnStreamState(
         user_id=91,
         conversation_id=123,
-        request_message_id=456,
         turn_id=789,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
     access = FakeConversationStreamAccess(state)
     service = ConversationStreamingService(
@@ -382,7 +417,7 @@ async def test_sse_waits_for_cold_start_turn_stream_instead_of_resetting() -> No
     await sink.append(_chunk_event("cold-start-ok"))
     await sink.append(_completed_event())
     await sink.append(_done_event())
-    access.state = state.model_copy(update={"agent_status": AgentStatus.IDLE})
+    access.state = state.model_copy(update={"turn_status": TurnStatus.COMPLETED})
 
     frames = await asyncio.wait_for(reader_task, timeout=2.0)
     business_frames = [frame for frame in frames if not frame.startswith(":")]
@@ -399,12 +434,11 @@ async def test_sse_waits_for_cold_start_turn_stream_instead_of_resetting() -> No
 async def test_sse_cold_start_exceeding_max_heartbeats_emits_stream_missing() -> None:
     fake_redis = FakeStreamRedis()
     redis = cast(Redis, fake_redis)
-    state = ConversationStreamState(
+    state = TurnStreamState(
         user_id=91,
         conversation_id=123,
-        request_message_id=456,
         turn_id=789,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
     service = ConversationStreamingService(
         redis,
@@ -425,18 +459,18 @@ async def test_sse_cold_start_exceeding_max_heartbeats_emits_stream_missing() ->
     assert frames[:-1] == [": ping\n\n", ": ping\n\n"]
     assert f'"reason":"{StreamResetReason.STREAM_MISSING.value}"' in frames[-1]
     assert '"turn_id":"789"' in frames[-1]
+    assert "request_message_id" not in frames[-1]
 
 
 @pytest.mark.asyncio
 async def test_sse_nonzero_cursor_with_missing_stream_emits_stream_missing_immediately() -> None:
     fake_redis = FakeStreamRedis()
     redis = cast(Redis, fake_redis)
-    state = ConversationStreamState(
+    state = TurnStreamState(
         user_id=91,
         conversation_id=123,
-        request_message_id=456,
         turn_id=789,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
     service = ConversationStreamingService(
         redis,
@@ -470,17 +504,16 @@ async def test_sse_turn_2_never_reads_retained_turn_1_stream() -> None:
         event_ttl_seconds=120,
         stream_maxlen=100,
     )
-    await turn_1_sink.append(_started_event(request_message_id=456, turn_id=789))
+    await turn_1_sink.append(_started_event(turn_id=789))
     await turn_1_sink.append(_chunk_event("turn-1-body"))
-    await turn_1_sink.append(_completed_event(request_message_id=456, turn_id=789))
+    await turn_1_sink.append(_completed_event(turn_id=789))
     await turn_1_sink.append(_done_event())
 
-    state = ConversationStreamState(
+    state = TurnStreamState(
         user_id=91,
         conversation_id=123,
-        request_message_id=460,
         turn_id=790,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
     access = FakeConversationStreamAccess(state)
     service = ConversationStreamingService(
@@ -509,11 +542,11 @@ async def test_sse_turn_2_never_reads_retained_turn_1_stream() -> None:
         event_ttl_seconds=120,
         stream_maxlen=100,
     )
-    await turn_2_sink.append(_started_event(request_message_id=460, turn_id=790))
+    await turn_2_sink.append(_started_event(turn_id=790))
     await turn_2_sink.append(_chunk_event("turn-2-body"))
-    await turn_2_sink.append(_completed_event(request_message_id=460, turn_id=790, final_message_id=461))
+    await turn_2_sink.append(_completed_event(turn_id=790, final_message_id=461))
     await turn_2_sink.append(_done_event())
-    access.state = state.model_copy(update={"agent_status": AgentStatus.IDLE})
+    access.state = state.model_copy(update={"turn_status": TurnStatus.COMPLETED})
 
     frames = await asyncio.wait_for(reader_task, timeout=2.0)
 
@@ -528,36 +561,7 @@ async def test_sse_turn_2_never_reads_retained_turn_1_stream() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sse_state_without_turn_id_returns_empty_stream() -> None:
-    fake_redis = FakeStreamRedis()
-    redis = cast(Redis, fake_redis)
-    state = ConversationStreamState(
-        user_id=91,
-        conversation_id=123,
-        request_message_id=None,
-        turn_id=None,
-        agent_status=AgentStatus.IDLE,
-    )
-    service = ConversationStreamingService(
-        redis,
-        FakeConversationStreamAccess(state),
-        heartbeat_seconds=0.05,
-        event_ttl_seconds=120,
-    )
-
-    frames = [
-        frame
-        async for frame in service.stream(
-            state=state,
-            cursor=RedisStreamId.parse("0-0"),
-        )
-    ]
-
-    assert frames == []
-
-
-@pytest.mark.asyncio
-async def test_sse_superseded_turn_closes_cleanly_after_terminal() -> None:
+async def test_sse_fixed_turn_stream_stays_isolated_when_newer_turn_starts() -> None:
     fake_redis = FakeStreamRedis()
     redis = cast(Redis, fake_redis)
     turn_1_sink = RedisAgentEventSink(
@@ -567,28 +571,31 @@ async def test_sse_superseded_turn_closes_cleanly_after_terminal() -> None:
         event_ttl_seconds=120,
         stream_maxlen=100,
     )
-    await turn_1_sink.append(_started_event(request_message_id=456, turn_id=789))
-    await turn_1_sink.append(_completed_event(request_message_id=456, turn_id=789))
+    await turn_1_sink.append(_started_event(turn_id=789))
+    await turn_1_sink.append(_chunk_event("turn-1-only"))
+    await turn_1_sink.append(_completed_event(turn_id=789))
     await turn_1_sink.append(_done_event())
 
-    turn_1_state = ConversationStreamState(
-        user_id=91,
+    # Turn 2 has already started and written events on the same conversation.
+    turn_2_sink = RedisAgentEventSink(
+        redis,
         conversation_id=123,
-        request_message_id=456,
-        turn_id=789,
-        agent_status=AgentStatus.RUNNING,
-    )
-    # By the time SSE re-checks DB after reading [DONE], Turn 2 is already RUNNING.
-    turn_2_state = ConversationStreamState(
-        user_id=91,
-        conversation_id=123,
-        request_message_id=460,
         turn_id=790,
-        agent_status=AgentStatus.RUNNING,
+        event_ttl_seconds=120,
+        stream_maxlen=100,
+    )
+    await turn_2_sink.append(_started_event(turn_id=790))
+    await turn_2_sink.append(_chunk_event("turn-2-should-never-leak"))
+
+    turn_1_state = TurnStreamState(
+        user_id=91,
+        conversation_id=123,
+        turn_id=789,
+        turn_status=TurnStatus.COMPLETED,
     )
     service = ConversationStreamingService(
         redis,
-        FakeConversationStreamAccess(turn_2_state),
+        FakeConversationStreamAccess(turn_1_state),
         heartbeat_seconds=0.05,
         event_ttl_seconds=120,
     )
@@ -602,6 +609,8 @@ async def test_sse_superseded_turn_closes_cleanly_after_terminal() -> None:
     ]
 
     assert not any("agent.stream.reset" in frame for frame in frames)
+    assert not any("turn-2-should-never-leak" in frame for frame in frames)
+    assert any("turn-1-only" in frame for frame in frames)
     assert any("data: [DONE]\n\n" in frame for frame in frames)
 
 
@@ -618,12 +627,11 @@ async def test_sse_stream_disappearing_after_first_event_resets_without_cold_sta
     )
     await sink.append(_started_event())
 
-    state = ConversationStreamState(
+    state = TurnStreamState(
         user_id=91,
         conversation_id=123,
-        request_message_id=456,
         turn_id=789,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
     service = ConversationStreamingService(
         redis,
@@ -653,12 +661,11 @@ async def test_sse_stream_disappearing_after_first_event_resets_without_cold_sta
 async def test_sse_cold_start_failing_before_first_event_emits_terminal_stream_missing() -> None:
     fake_redis = FakeStreamRedis()
     redis = cast(Redis, fake_redis)
-    state = ConversationStreamState(
+    state = TurnStreamState(
         user_id=91,
         conversation_id=123,
-        request_message_id=456,
         turn_id=789,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
     access = FakeConversationStreamAccess(state)
     service = ConversationStreamingService(
@@ -680,7 +687,7 @@ async def test_sse_cold_start_failing_before_first_event_emits_terminal_stream_m
 
     reader_task = asyncio.create_task(_collect())
     await asyncio.wait_for(fake_redis.xread_started.wait(), timeout=1.0)
-    access.state = state.model_copy(update={"agent_status": AgentStatus.FAILED})
+    access.state = state.model_copy(update={"turn_status": TurnStatus.FAILED})
 
     frames = await asyncio.wait_for(reader_task, timeout=2.0)
 
@@ -692,16 +699,17 @@ async def test_sse_cold_start_failing_before_first_event_emits_terminal_stream_m
 class SequencedConversationStreamAccess(BaseConversationStreamAccess):
     """Return a scripted sequence of states across successive stream checks."""
 
-    def __init__(self, states: tuple[ConversationStreamState | None, ...]) -> None:
+    def __init__(self, states: tuple[TurnStreamState | None, ...]) -> None:
         self._states = list(states)
         self.calls = 0
 
-    async def get_stream_state(
+    async def get_turn_stream_state(
         self,
         user_id: int,
         conversation_id: int,
-    ) -> ConversationStreamState | None:
-        del user_id, conversation_id
+        turn_id: int,
+    ) -> TurnStreamState | None:
+        del user_id, conversation_id, turn_id
         self.calls += 1
         if len(self._states) > 1:
             return self._states.pop(0)
@@ -724,15 +732,14 @@ async def test_sse_drains_pending_done_promptly_without_heartbeat_stall_or_stray
     await sink.append(_completed_event())
     await sink.append(_done_event())
 
-    running_state = ConversationStreamState(
+    running_state = TurnStreamState(
         user_id=91,
         conversation_id=123,
-        request_message_id=456,
         turn_id=789,
-        agent_status=AgentStatus.RUNNING,
+        turn_status=TurnStatus.RUNNING,
     )
-    idle_state = running_state.model_copy(update={"agent_status": AgentStatus.IDLE})
-    access = SequencedConversationStreamAccess((running_state, idle_state))
+    completed_state = running_state.model_copy(update={"turn_status": TurnStatus.COMPLETED})
+    access = SequencedConversationStreamAccess((running_state, completed_state))
     service = ConversationStreamingService(
         redis,
         access,
@@ -763,3 +770,58 @@ async def test_sse_drains_pending_done_promptly_without_heartbeat_stall_or_stray
     assert "final-body" in frames[1]
     assert "event: agent.loop.completed\n" in frames[2]
     assert "data: [DONE]\n\n" in frames[3]
+
+
+@pytest.mark.asyncio
+async def test_sse_closes_immediately_after_loop_failed_without_heartbeat_stall() -> None:
+    fake_redis = FakeStreamRedis()
+    redis = cast(Redis, fake_redis)
+    sink = RedisAgentEventSink(
+        redis,
+        conversation_id=123,
+        turn_id=789,
+        event_ttl_seconds=120,
+        stream_maxlen=100,
+    )
+    await sink.append(_started_event())
+    await sink.append(_failed_event())
+
+    failed_state = TurnStreamState(
+        user_id=91,
+        conversation_id=123,
+        turn_id=789,
+        turn_status=TurnStatus.FAILED,
+    )
+    access = FakeConversationStreamAccess(failed_state)
+    service = ConversationStreamingService(
+        redis,
+        access,
+        heartbeat_seconds=15.0,
+        event_ttl_seconds=120,
+    )
+
+    started_at = time.monotonic()
+    frames = await asyncio.wait_for(
+        _collect_stream(service, failed_state),
+        timeout=1.0,
+    )
+    elapsed = time.monotonic() - started_at
+
+    assert elapsed < 0.5
+    assert len(fake_redis.xread_blocks) == 1
+    assert len(frames) == 2
+    assert "event: agent.loop.started\n" in frames[0]
+    assert "event: agent.loop.failed\n" in frames[1]
+
+
+async def _collect_stream(
+    service: ConversationStreamingService,
+    state: TurnStreamState,
+) -> list[str]:
+    return [
+        frame
+        async for frame in service.stream(
+            state=state,
+            cursor=RedisStreamId.parse("0-0"),
+        )
+    ]

@@ -4,10 +4,12 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from backend.app.agent import MessageRole, TurnStatus, TurnUsage
+from backend.app.agent import AgentStatus, MessageRole, TurnStatus, TurnUsage
 from backend.app.db import (
     Base,
     Conversation,
+    ConversationRecord,
+    ConversationWithActiveTurn,
     CreateAssistantMessage,
     CreateUserMessage,
     Message,
@@ -85,8 +87,17 @@ def test_message_model_uses_postgresql_jsonb_and_frozen_indexes() -> None:
         "ix_messages_user_conversation_status_sequence",
         "ix_messages_user_conversation_turn_sequence",
         "uq_messages_turn_tool_call",
-        "uq_messages_user_conversation_client_message",
+        "uq_messages_user_client_message",
     }
+    assert "uq_messages_user_conversation_client_message" not in index_names
+
+    client_msg_index = next(
+        index for index in table.indexes if index.name == "uq_messages_user_client_message"
+    )
+    assert client_msg_index.unique is True
+    assert [col.name for col in client_msg_index.columns] == ["user_id", "client_message_id"]
+    where_clause = client_msg_index.dialect_options["postgresql"]["where"]
+    assert str(where_clause) == "client_message_id IS NOT NULL"
 
 
 def test_turn_model_uses_frozen_indexes_and_constraints() -> None:
@@ -95,10 +106,17 @@ def test_turn_model_uses_frozen_indexes_and_constraints() -> None:
     assert index_names == {
         "uq_turns_active_request_message",
         "uq_turns_conversation_running",
+        "ix_turns_active_conversation_turn_no_desc",
         "ix_turns_user_conversation_status_turn_no_desc",
         "ix_turns_user_conversation_active_parent",
         "ix_turns_analytics_created_status_model",
     }
+    active_page_index = next(
+        index for index in table.indexes if index.name == "ix_turns_active_conversation_turn_no_desc"
+    )
+    assert active_page_index.unique is False
+    active_page_where = active_page_index.dialect_options["postgresql"]["where"]
+    assert str(active_page_where) == "status = 'normal' AND is_active = TRUE"
     constraint_names = {constraint.name for constraint in table.constraints}
     assert {
         "pk_turns",
@@ -249,3 +267,28 @@ def test_public_enums_match_frozen_values() -> None:
     assert [item.value for item in RecordStatus] == ["normal", "deleted"]
     assert [item.value for item in MessageRole] == ["user", "assistant", "tool"]
     assert [item.value for item in TurnStatus] == ["running", "completed", "failed"]
+
+
+def test_conversation_with_active_turn_entity_validation() -> None:
+    now = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    conversation = ConversationRecord(
+        id=1,
+        user_id=10,
+        title="Hello",
+        agent_status=AgentStatus.RUNNING,
+        last_error_code=None,
+        last_error_message=None,
+        agent_started_at=now,
+        agent_finished_at=None,
+        status=RecordStatus.NORMAL,
+        created_at=now,
+        updated_at=now,
+    )
+    wrapped = ConversationWithActiveTurn(conversation=conversation, active_turn_id=42)
+    assert wrapped.active_turn_id == 42
+
+    idle_wrapped = ConversationWithActiveTurn(conversation=conversation, active_turn_id=None)
+    assert idle_wrapped.active_turn_id is None
+
+    with pytest.raises(ValidationError):
+        ConversationWithActiveTurn(conversation=conversation, active_turn_id=0)

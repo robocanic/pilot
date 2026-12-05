@@ -1,7 +1,7 @@
 # Pilot Phase 1 工程规范
 
-> 状态：Implemented（维护中；含 `fix-phase1` 受控修订）  
-> 规范版本：0.8（2026-12-05 受控修订）  
+> 状态：Implemented（维护中；含 `fix-phase1` v1.0 & v2.0 F8 受控修订）  
+> 规范版本：0.9（2026-12-05 F8 Turn-First 受控修订）  
 > 适用阶段：Phase 1 — 对话脚手架  
 > 仓库路线图：`docs/plans/overview.md`
 
@@ -27,7 +27,7 @@
 10. SSE 需要覆盖浏览器刷新、EventSource 断线重连和短暂网络故障，不保证在后端进程重启后继续原 Agent Loop。
 11. Phase 1 实现通用 Tool Registry、参数校验、执行器和 Tool Message 持久化，但不接入 OpenSandbox、待办工具、产物工具和 S3；测试使用无业务副作用的 Fake LangChain Tool。
 12. Phase 1 以 OpenAI-compatible Chat Completions API 作为 Provider 接入基线，以覆盖 OpenAI、DeepSeek、Qwen 等兼容服务；Provider Adapter 必须向 LangChain Agent 提供标准 `BaseChatModel`，Provider 原始响应不得直接透传到业务层或浏览器。
-13. （2026-12-05 受控修订，见 `docs/specs/fix-phase1/SPEC.md`）在领域层、PostgreSQL 与只读 HTTP API 中正式引入 **`Turn`** 实体作为单次 Agent Loop 执行的权威事实记录与分析主表（替换原“不引入独立执行记录”约束）；`Conversation.agent_status`、`last_error_*` 与 `agent_started_at`/`agent_finished_at` 继续作为最新状态的物化摘要并在终态事务中同步维护，用户输入、assistant 输出、Tool Call 和 Tool Result 仍统一以有序 Message 历史表示（`assistant`/`tool` 消息额外关联 `turn_id`），且不引入独立的 ToolCall 表或前端 ToolCall 资源。
+13. （2026-12-05 受控修订，见 `docs/specs/fix-phase1/SPEC.md` v1.0 & v2.0 F8）在领域层、PostgreSQL、HTTP API 与前端中正式采用 **Turn-First** 模型：`POST /api/v1/conversations`（`202`）统一承担新建会话+首轮与已有会话续轮（取消空会话与 `POST /conversations/{id}/messages`）；`GET /api/v1/conversations/{id}/turns` 按 `turn_no` 倒序分页（默认 20、上限 50，内嵌 `user_message` 与 `final_message`，无会话级 `total_usage`）；`GET /api/v1/conversations/{id}/messages?turn_id=...` 按必填 `turn_id` 列表（1..50）批量查询步骤消息；`GET /api/v1/conversations/{id}/turns/{turn_id}` 提供单轮查询；SSE 路由固定按 `turn_id` 寻址（`GET /api/v1/conversations/{id}/turns/{turn_id}/events`），终态事件携带完整计数与时间戳供前端原地收敛（零全量重载）；`Conversation` 保留 `agent_status`、`last_error_*` 表字段并在 `ConversationResponse` 新增 `active_turn_id`、移除 `events_url`。
 14. 浏览器收到的 AI Message 增量采用 OpenAI Chat Completions `chat.completion.chunk` 数据结构；Tool 和 Agent Loop 生命周期使用 `agent.*` 应用事件。
 15. SSE delta 只进入 Redis，不写入 PostgreSQL；每次模型调用形成的完整 assistant Message 和每个 Tool Message 都必须按顺序持久化。
 16. Phase 1 按 `docs/plans/phase1/00-overview.md` 定义的独立 Plan 实施；公共契约和 Fake/Fixture 必须先冻结，后续 Plan 不得在自己的范围内静默修改共享协议。

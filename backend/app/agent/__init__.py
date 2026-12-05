@@ -16,7 +16,6 @@ from backend.app.agent.models import (
     AgentExecutionContext,
     AgentLoopLaunchRequest,
     AgentStatus,
-    ConversationStreamState,
     InternalAgentEvent,
     InternalMessagePersisted,
     InternalToolCompleted,
@@ -35,6 +34,8 @@ from backend.app.agent.models import (
     ToolExecutionResult,
     ToolInvocation,
     TurnStatus,
+    TurnStreamState,
+    TurnTerminalSummary,
     TurnUsage,
 )
 from backend.app.common.provider import CompatibilityProfile, ProviderName
@@ -54,7 +55,6 @@ __all__ = [
     "BaseToolRegistry",
     "CompatibilityProfile",
     "ContextBuildError",
-    "ConversationStreamState",
     "InternalAgentEvent",
     "InternalMessagePersisted",
     "InternalToolCompleted",
@@ -74,6 +74,8 @@ __all__ = [
     "ToolExecutionResult",
     "ToolInvocation",
     "TurnStatus",
+    "TurnStreamState",
+    "TurnTerminalSummary",
     "TurnUsage",
     "build_context",
 ]
